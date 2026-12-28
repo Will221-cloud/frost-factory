@@ -23,10 +23,16 @@
 
 html,
 body,
+#root,
 #app {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   background: var(--bg-deep);
   color: var(--text);
   font-family: var(--font-sans);
@@ -806,3 +812,537 @@ input[type='number'] {
   width: 74px;
   text-align: right;
 }
+
+/* ==========================================================================
+   Independent Prototype Launcher (/)
+   ========================================================================== */
+.launcher {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  touch-action: pan-y;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: radial-gradient(circle at 30% 20%, #172a42 0%, #0b121c 65%);
+}
+
+.launcher-inner {
+  width: min(920px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.launcher-head h1 {
+  font-size: 24px;
+  margin-top: 8px;
+}
+
+.launcher-sub {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.launcher-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.launcher-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--text);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px 20px;
+  min-height: 44px;
+  transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.launcher-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--frost);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.launcher-card.card-a {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.launcher-card h2 {
+  font-size: 18px;
+}
+
+.launcher-card p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  flex: 1;
+}
+
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-cta {
+  margin-top: 4px;
+  font-weight: 700;
+  color: #7dd3fc;
+  font-size: 14px;
+}
+
+.card-a .card-cta {
+  color: #fbbf24;
+}
+
+/* ==========================================================================
+   Prototype A v0.1 — Desktop + Mobile Landscape Dual-Stick HUD
+   ========================================================================== */
+.pa-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #080f18;
+  position: relative;
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.pa-topbar {
+  min-height: 48px;
+  padding: 4px 10px;
+  background: rgba(17, 27, 41, 0.94);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 15;
+  flex-shrink: 0;
+}
+
+.pa-hud-left,
+.pa-hud-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.pa-hp-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(11, 18, 28, 0.7);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  min-height: 36px;
+}
+
+.pa-hp-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fb7185;
+}
+
+.pa-hp-bar {
+  width: 96px;
+  height: 10px;
+  background: #0b121c;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+#pa-hp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #34d399);
+  transition: width 0.1s;
+}
+
+#pa-hp-fill.low {
+  background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.pa-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.pa-pill-sprint {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: #fbbf24;
+  color: #fef08a;
+}
+
+/* Guarantee >= 44x44 CSS px touch hitboxes on all Prototype A buttons */
+.pa-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.pa-btn:hover {
+  border-color: var(--frost);
+  background: #1d2e45;
+}
+
+.pa-btn-primary {
+  background: #d97706;
+  border-color: #fbbf24;
+  color: #fff;
+}
+
+.pa-btn-primary:hover {
+  background: #b45309;
+}
+
+.pa-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.pa-phaser-host {
+  width: 100%;
+  height: 100%;
+}
+
+.pa-phaser-host canvas {
+  display: block;
+}
+
+/* Floating Dual-Stick Visuals (CSS px independent of canvas scale) */
+.pa-stick {
+  position: fixed;
+  width: 132px;
+  height: 132px;
+  margin-left: -66px;
+  margin-top: -66px;
+  border-radius: 50%;
+  border: 2px solid rgba(125, 211, 252, 0.45);
+  background: rgba(15, 23, 42, 0.34);
+  pointer-events: none;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pa-stick-sprint-ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 2px dashed rgba(245, 158, 11, 0.45);
+}
+
+.pa-stick.sprinting {
+  border-color: #fbbf24;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.45);
+}
+
+.pa-stick.sprinting .pa-stick-sprint-ring {
+  border-color: #fde047;
+  border-style: solid;
+}
+
+.pa-stick-deadzone {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(148, 163, 184, 0.65);
+}
+
+.pa-stick.firing {
+  border-color: #fb923c;
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.45);
+}
+
+.pa-stick-knob {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #e0f2fe, #38bdf8);
+  border: 2px solid #fff;
+  opacity: 0.85;
+  will-change: transform;
+}
+
+.pa-knob-aim {
+  background: radial-gradient(circle at 35% 35%, #fef08a, #f97316);
+}
+
+.pa-stick-tag {
+  position: absolute;
+  bottom: -22px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e2ecf8;
+  background: rgba(11, 18, 28, 0.8);
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+/* Bottom Weapon HUD */
+.pa-bottom-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 18;
+  pointer-events: none;
+}
+
+.pa-weapon-card {
+  pointer-events: auto;
+  min-width: 112px;
+  min-height: 44px;
+  padding: 5px 10px;
+  background: rgba(17, 27, 41, 0.88);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.pa-weapon-card.active {
+  border-color: #fbbf24;
+  background: rgba(42, 28, 12, 0.92);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.25);
+}
+
+.pa-weapon-card kbd {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  background: rgba(0, 0, 0, 0.35);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.pa-w-name {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pa-w-ammo {
+  margin-left: auto;
+  color: #fef08a;
+  font-size: 13px;
+}
+
+.pa-reload-chip {
+  background: rgba(217, 119, 6, 0.92);
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+/* Touch Action Buttons (CSS px >= 58x58 — strictly above Apple 44x44 pt HIG) */
+.pa-touch-actions {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  z-index: 26;
+  pointer-events: none;
+}
+
+.pa-touch-actions.visible {
+  display: flex;
+}
+
+.pa-touch-btn {
+  pointer-events: auto;
+  width: 62px;
+  height: 62px;
+  min-width: 58px;
+  min-height: 58px;
+  border-radius: 50%;
+  border: 2px solid rgba(125, 211, 252, 0.7);
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-weight: 700;
+  font-size: 13px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  touch-action: none;
+}
+
+.pa-touch-btn small {
+  font-size: 10px;
+  color: #bae6fd;
+  font-family: var(--font-mono);
+}
+
+.pa-touch-btn:active {
+  transform: scale(0.94);
+}
+
+.pa-touch-reload {
+  border-color: #fbbf24;
+  background: rgba(45, 28, 10, 0.88);
+}
+
+.pa-touch-interact {
+  border-color: #34d399;
+  background: rgba(6, 78, 59, 0.92);
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.55);
+}
+
+.pa-touch-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(11, 18, 28, 0.82);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 19;
+  white-space: nowrap;
+  display: none;
+}
+
+.pa-touch-hint.visible {
+  display: block;
+}
+
+/* Portrait Orientation Guard */
+.pa-portrait-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(8, 15, 24, 0.95);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.pa-portrait-card {
+  max-width: 320px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hi);
+  border-radius: 16px;
+  padding: 24px 20px;
+}
+
+.pa-rotate-icon {
+  font-size: 40px;
+  margin-bottom: 10px;
+}
+
+.pa-portrait-card h2 {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+.pa-portrait-card p {
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.pa-tel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Compact landscape mobile tweaks (e.g. 844x390, 800x360) */
+@media (max-height: 460px) {
+  .pa-topbar {
+    min-height: 44px;
+    padding: 2px 8px;
+  }
+  .pa-hp-bar {
+    width: 64px;
+  }
+  .pa-pill {
+    font-size: 11px;
+    padding: 3px 7px;
+  }
+  .pa-btn {
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  .pa-bottom-hud {
+    bottom: 6px;
+  }
+  .pa-weapon-card {
+    min-width: 96px;
+    padding: 4px 8px;
+  }
+  .pa-touch-actions {
+    gap: 7px;
+  }
+  .pa-touch-btn {
+    width: 56px;
+    height: 56px;
+    min-width: 54px;
+    min-height: 54px;
+    font-size: 12px;
+  }
+}
+
