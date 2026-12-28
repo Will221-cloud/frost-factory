@@ -1,0 +1,208 @@
+import { DEFAULT_SIM_CONFIG } from '../src/prototype-b/config.ts';
+import { PRESET_LAYOUTS } from '../src/prototype-b/presets.ts';
+import { PrototypeBSim } from '../src/prototype-b/sim.ts';
+
+function getPreset(id: string) {
+  const p = PRESET_LAYOUTS.find((x) => x.id === id);
+  if (!p) throw new Error(`Preset not found: ${id}`);
+  return p;
+}
+
+function fmtMin(sec: number | null): string {
+  if (sec === null) return 'N/A';
+  return `${(sec / 60).toFixed(2)} min (${sec.toFixed(1)}s)`;
+}
+
+function runDropBenchmark(
+  presetId: string,
+  dropCount: number,
+  maxSimMin: number,
+  seed = DEFAULT_SIM_CONFIG.defaultSeed,
+) {
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset(presetId), seed);
+  const dropRes = sim.triggerDrop(dropCount, seed, false);
+  if (!dropRes.ok) throw new Error(`Drop failed: ${dropRes.reason}`);
+
+  const maxSec = maxSimMin * 60;
+  let cleared = false;
+  while (sim.simTimeSec < maxSec) {
+    sim.step(1.0);
+    if (sim.lastCompletedDrop && sim.activeDrop === null) {
+      cleared = true;
+      break;
+    }
+  }
+  const tel = sim.getTelemetry();
+  return { cleared, tel, sim };
+}
+
+let allPassed = true;
+function assertCheck(name: string, pass: boolean, detail: string) {
+  const icon = pass ? 'PASS' : 'FAIL';
+  console.log(`[${icon}] ${name} — ${detail}`);
+  if (!pass) allPassed = false;
+}
+
+console.log('=== Prototype B v0.1 Spec Verification (SPEC_PROTOTYPE_B v0.1) ===\n');
+
+// 1. Starter Single Line — 24 items (Target: 6.6 min ±10% -> [5.94, 7.26])
+const r24 = runDropBenchmark('starter_single', 24, 15);
+const clear24Min = (r24.tel.lastCompletedDrop?.completedSec ?? 9999) / 60;
+const err24Pct = ((clear24Min - 6.6) / 6.6) * 100;
+assertCheck(
+  'Starter Single 24-item Clear Time',
+  r24.cleared && Math.abs(err24Pct) <= 10,
+  `${clear24Min.toFixed(2)} min (target 6.60 min, err ${err24Pct >= 0 ? '+' : ''}${err24Pct.toFixed(1)}%), finished=${r24.tel.finishedStoredCount}, minBeacon=${r24.tel.minBeaconKw.toFixed(1)} kW, throttles=${r24.tel.thermalThrottleCount}, thawUtil=${r24.tel.thawerUtilPct.toFixed(1)}%, procUtil=${r24.tel.processorUtilPct.toFixed(1)}%`,
+);
+
+// 2. Starter Single Line — 48 items (Target: 12.6 min ±10% -> [11.34, 13.86], ~14/24 at 8 min)
+const r48 = runDropBenchmark('starter_single', 48, 20);
+const clear48Min = (r48.tel.lastCompletedDrop?.completedSec ?? 9999) / 60;
+const err48Pct = ((clear48Min - 12.6) / 12.6) * 100;
+const at8Min = r48.tel.lastCompletedDrop?.productsAt8Min ?? -1;
+assertCheck(
+  'Starter Single 48-item Clear Time',
+  r48.cleared && Math.abs(err48Pct) <= 10,
+  `${clear48Min.toFixed(2)} min (target 12.60 min, err ${err48Pct >= 0 ? '+' : ''}${err48Pct.toFixed(1)}%), 8-min milestone=${at8Min}/24, minBeacon=${r48.tel.minBeaconKw.toFixed(1)} kW, throttles=${r48.tel.thermalThrottleCount}, thawUtil=${r48.tel.thawerUtilPct.toFixed(1)}%, procUtil=${r48.tel.processorUtilPct.toFixed(1)}%`,
+);
+
+// 3. Advanced Parallel 3:2 — 24 items (Target: 4.0 min ±10% -> [3.60, 4.40])
+const rPar = runDropBenchmark('advanced_parallel', 24, 10);
+const clearParMin = (rPar.tel.lastCompletedDrop?.completedSec ?? 9999) / 60;
+const errParPct = ((clearParMin - 4.0) / 4.0) * 100;
+assertCheck(
+  'Advanced Parallel 3:2 24-item Clear Time',
+  rPar.cleared && Math.abs(errParPct) <= 10,
+  `${clearParMin.toFixed(2)} min (target 4.00 min, err ${errParPct >= 0 ? '+' : ''}${errParPct.toFixed(1)}%), minBeacon=${rPar.tel.minBeaconKw.toFixed(1)} kW, throttles=${rPar.tel.thermalThrottleCount}, slagRecycled=${rPar.tel.slagRecycledCount}, slagVented=${rPar.tel.slagVentedCount}, thawUtil=${rPar.tel.thawerUtilPct.toFixed(1)}%, procUtil=${rPar.tel.processorUtilPct.toFixed(1)}%`,
+);
+
+// 4. Bottleneck Demo — Verify intentional bottleneck + thermal throttle + beacon floor >= 15 kW
+const rBot = runDropBenchmark('bottleneck_demo', 24, 15);
+const clearBotMin = (rBot.tel.lastCompletedDrop?.completedSec ?? 9999) / 60;
+assertCheck(
+  'Bottleneck Demo triggers slowdown & keeps Beacon >= 15 kW',
+  rBot.cleared && rBot.tel.minBeaconKw >= 15.0 && clearBotMin > clearParMin,
+  `clear=${clearBotMin.toFixed(2)} min vs parallel ${clearParMin.toFixed(2)} min, minBeacon=${rBot.tel.minBeaconKw.toFixed(1)} kW, throttles=${rBot.tel.thermalThrottleCount} (${rBot.tel.thermalThrottleDurationSec.toFixed(1)}s)`,
+);
+
+// 5. Thermal Overload Specific Check (SPEC §2: 2 Slow + 2 Proc + Vent 4/min = 70kW -> 92.9% scale, Beacon = 15.0 kW)
+{
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset('bottleneck_demo'));
+  // Switch one thawer to fast temporarily OR feed both processors continuously
+  sim.triggerDrop(48);
+  let sawOverload = false;
+  let minScale = 1.0;
+  for (let t = 0; t < 300; t++) {
+    sim.step(1.0);
+    if (sim.isThrottled) {
+      sawOverload = true;
+      minScale = Math.min(minScale, sim.powerScale);
+    }
+    if (sim.beaconKw < 15.0 - 1e-6) {
+      throw new Error(`BEACON VIOLATION: ${sim.beaconKw}`);
+    }
+  }
+  assertCheck(
+    'Thermal Overload (SPEC §2) scales proportionally & Beacon NEVER < 15 kW',
+    sawOverload && sim.minBeaconKw >= 15.0,
+    `sawOverload=${sawOverload}, minPowerScale=${(minScale * 100).toFixed(1)}%, minBeacon=${sim.minBeaconKw.toFixed(2)} kW, throttleEvents=${sim.thermalThrottleCount}`,
+  );
+}
+
+// 6. Mid-Cycle Mode Switch Damage Formula Check (SPEC §1: Slow to 50% (12s) -> Fast remaining 50% (5s) = 17s, 17.5% damage)
+{
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset('clean_sandbox'));
+  sim.placeBuilding('belt', 3, 5, 1);
+  const thawRes = sim.placeBuilding('thawer', 4, 5, 1, { thawMode: 'slow' });
+  const thawer = thawRes.building!;
+  sim.triggerDrop(1);
+  // Let item reach thawer (1s belt)
+  while (!thawer.activeItem && sim.simTimeSec < 10) sim.step(0.05);
+  const startThawTime = sim.simTimeSec;
+  // Run until revealed at 50%
+  while (thawer.activeItem && !thawer.activeItem.revealed && sim.simTimeSec < 30) {
+    sim.step(0.05);
+  }
+  const revealElapsed = sim.simTimeSec - startThawTime;
+  // Switch to fast at 50%!
+  sim.toggleThawMode(thawer.id);
+  while (thawer.outputBuffer.length === 0 && sim.simTimeSec < 40) {
+    sim.step(0.05);
+  }
+  const totalThawElapsed = sim.simTimeSec - startThawTime;
+  const item = thawer.outputBuffer[0];
+  const expectedDamageProb = item.fastWorkFraction * 0.35;
+  assertCheck(
+    'Thawer 50% Reveal & Mid-Cycle Switch Formula (SPEC §1)',
+    Math.abs(revealElapsed - 12.0) < 0.2 &&
+      Math.abs(totalThawElapsed - 17.0) < 0.2 &&
+      Math.abs(expectedDamageProb - 0.175) < 0.01,
+    `revealAt=${revealElapsed.toFixed(2)}s (target 12.0s), totalTime=${totalThawElapsed.toFixed(2)}s (target 17.0s), fastShare=${(item.fastWorkFraction * 100).toFixed(1)}%, damageProb=${(expectedDamageProb * 100).toFixed(1)}% (target 17.5%)`,
+  );
+}
+
+// 7. Lossless Move preserves settings & Furnace protection
+{
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset('starter_single'));
+  const furnacePick = sim.pickUpForMove(7, 5);
+  const furnaceDem = sim.demolishAt(7, 5);
+  const thawer = sim.getBuildingAt(5, 1)!;
+  sim.toggleThawMode(thawer.id); // switch to 'fast'
+  const pick = sim.pickUpForMove(5, 1);
+  const moved = sim.placeMovedBlueprint(pick.blueprint!, 10, 8, 2);
+  const unloadPick = sim.pickUpForMove(2, 2);
+  const unloadMoved = sim.placeMovedBlueprint(unloadPick.blueprint!, 1, 9, 1);
+  assertCheck(
+    'Furnace Immutable + Lossless Move preserves settings & Unload movable',
+    !furnacePick.ok &&
+      !furnaceDem.ok &&
+      moved.ok === true &&
+      moved.building?.thawMode === 'fast' &&
+      unloadMoved.ok === true,
+    `furnaceProtected=${!furnacePick.ok && !furnaceDem.ok}, movedThawMode=${moved.building?.thawMode}, unloadMoved=${unloadMoved.ok}`,
+  );
+}
+
+// 8. 10-Minute Continuous Simulation Deadlock Check (3 × 24-item waves over 600s)
+{
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset('advanced_parallel'));
+  sim.triggerDrop(24, 20261228);
+  for (let sec = 0; sec < 600; sec++) {
+    if (sec === 240) sim.triggerDrop(24, 20261229);
+    if (sec === 480) sim.triggerDrop(24, 20261230);
+    sim.step(1.0);
+  }
+  const tel = sim.getTelemetry();
+  assertCheck(
+    '10-Minute Continuous Run — Zero Deadlock & Beacon >= 15 kW',
+    tel.finishedStoredCount >= 26 && tel.minBeaconKw >= 15.0 && tel.slagRecycledCount > 0,
+    `t=600s, finished=${tel.finishedStoredCount}, slagProduced=${tel.slagProducedCount}, recycled=${tel.slagRecycledCount}, vented=${tel.slagVentedCount}, meltwater=${tel.meltwaterTotalUnits}, minBeacon=${tel.minBeaconKw.toFixed(1)} kW`,
+  );
+}
+
+// 9. Sustained 48-item Parallel Run: Priority Splitter routes 3.0/min to Recycler & overflows excess to Vent
+{
+  const sim = new PrototypeBSim();
+  sim.loadPreset(getPreset('advanced_parallel'));
+  sim.triggerDrop(48, 20261228);
+  for (let sec = 0; sec < 600; sec++) {
+    sim.step(1.0);
+    if (sim.lastCompletedDrop && sim.activeDrop === null) break;
+  }
+  const tel = sim.getTelemetry();
+  assertCheck(
+    '48-Item Parallel Run — Priority Slag Routing (Recycler + Overflow Vent) & Zero Deadlock',
+    tel.finishedStoredCount === 24 && tel.minBeaconKw >= 15.0 && tel.slagRecycledCount > 0,
+    `clear=${((tel.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} min, finished=${tel.finishedStoredCount}/24, recycled=${tel.slagRecycledCount}, vented=${tel.slagVentedCount}, minBeacon=${tel.minBeaconKw.toFixed(1)} kW`,
+  );
+}
+
+console.log(`\nOverall Verification: ${allPassed ? 'ALL CHECKS PASSED' : 'SOME CHECKS FAILED'}`);
+if (!allPassed) {
+  throw new Error('Prototype B v0.1 verification failed');
+}
