@@ -1247,4 +1247,142 @@ export class PrototypeBSim {
       lastCompletedDrop: this.lastCompletedDrop ? { ...this.lastCompletedDrop } : null,
     };
   }
+
+  /** Export full factory layout, machine buffers, and counters as JSON-serializable data */
+  public exportSerializedState(): {
+    simTimeSec: number;
+    minBeaconKw: number;
+    thermalThrottleCount: number;
+    thermalThrottleDurationSec: number;
+    finishedStoredCount: number;
+    finishedIntactCount: number;
+    finishedSalvageCount: number;
+    finishedTotalValue: number;
+    slagProducedCount: number;
+    slagRecycledCount: number;
+    slagVentedCount: number;
+    meltwaterTotalUnits: number;
+    buildings: Array<{
+      type: Exclude<BuildingType, 'furnace'>;
+      x: number;
+      y: number;
+      dir: Direction;
+      thawMode: ThawMode;
+      splitterMode: SplitterMode;
+      prioritySide: SplitterSide;
+      slagSide: SlagPortSide;
+      inputBuffer: SimItem[];
+      outputBuffer: SimItem[];
+      slagBuffer: SimItem[];
+      transitItem: SimItem | null;
+      activeItem: SimItem | null;
+      activePair: SimItem[] | null;
+      progress: number;
+    }>;
+  } {
+    const list: Array<{
+      type: Exclude<BuildingType, 'furnace'>;
+      x: number;
+      y: number;
+      dir: Direction;
+      thawMode: ThawMode;
+      splitterMode: SplitterMode;
+      prioritySide: SplitterSide;
+      slagSide: SlagPortSide;
+      inputBuffer: SimItem[];
+      outputBuffer: SimItem[];
+      slagBuffer: SimItem[];
+      transitItem: SimItem | null;
+      activeItem: SimItem | null;
+      activePair: SimItem[] | null;
+      progress: number;
+    }> = [];
+
+    for (const b of this.buildings.values()) {
+      if (b.type === 'furnace') continue;
+      list.push({
+        type: b.type,
+        x: b.x,
+        y: b.y,
+        dir: b.dir,
+        thawMode: b.thawMode,
+        splitterMode: b.splitterMode,
+        prioritySide: b.prioritySide,
+        slagSide: b.slagSide,
+        inputBuffer: b.inputBuffer.map((it) => ({ ...it })),
+        outputBuffer: b.outputBuffer.map((it) => ({ ...it })),
+        slagBuffer: b.slagBuffer.map((it) => ({ ...it })),
+        transitItem: b.transitItem ? { ...b.transitItem } : null,
+        activeItem: b.activeItem ? { ...b.activeItem } : null,
+        activePair: b.activePair ? b.activePair.map((it) => ({ ...it })) : null,
+        progress: b.progress,
+      });
+    }
+
+    return {
+      simTimeSec: this.simTimeSec,
+      minBeaconKw: this.minBeaconKw,
+      thermalThrottleCount: this.thermalThrottleCount,
+      thermalThrottleDurationSec: this.thermalThrottleDurationSec,
+      finishedStoredCount: this.finishedStoredCount,
+      finishedIntactCount: this.finishedIntactCount,
+      finishedSalvageCount: this.finishedSalvageCount,
+      finishedTotalValue: this.finishedTotalValue,
+      slagProducedCount: this.slagProducedCount,
+      slagRecycledCount: this.slagRecycledCount,
+      slagVentedCount: this.slagVentedCount,
+      meltwaterTotalUnits: this.meltwaterTotalUnits,
+      buildings: list,
+    };
+  }
+
+  /** Restore serialized factory layout, buffers, and counters */
+  public importSerializedState(
+    data: ReturnType<PrototypeBSim['exportSerializedState']>,
+  ): void {
+    this.grid = this.createEmptyGrid();
+    this.buildings.clear();
+    this.nextBuildingId = 1;
+    this.placeFurnace();
+
+    let maxItemId = 1;
+    const trackIds = (items: Array<SimItem | null>) => {
+      for (const it of items) {
+        if (it && typeof it.id === 'number') maxItemId = Math.max(maxItemId, it.id + 1);
+      }
+    };
+
+    for (const sb of data.buildings) {
+      const placed = this.placeBuilding(sb.type, sb.x, sb.y, sb.dir, {
+        thawMode: sb.thawMode,
+        splitterMode: sb.splitterMode,
+        prioritySide: sb.prioritySide,
+        slagSide: sb.slagSide,
+      });
+      if (!placed.ok || !placed.building) continue;
+      const b = placed.building;
+      b.inputBuffer = (sb.inputBuffer ?? []).map((it) => ({ ...it }));
+      b.outputBuffer = (sb.outputBuffer ?? []).map((it) => ({ ...it }));
+      b.slagBuffer = (sb.slagBuffer ?? []).map((it) => ({ ...it }));
+      b.transitItem = sb.transitItem ? { ...sb.transitItem } : null;
+      b.activeItem = sb.activeItem ? { ...sb.activeItem } : null;
+      b.activePair = sb.activePair ? sb.activePair.map((it) => ({ ...it })) : null;
+      b.progress = Number.isFinite(sb.progress) ? sb.progress : 0;
+      trackIds([...b.inputBuffer, ...b.outputBuffer, ...b.slagBuffer, b.transitItem, b.activeItem, ...(b.activePair ?? [])]);
+    }
+
+    this.nextItemId = Math.max(this.nextItemId, maxItemId);
+    this.simTimeSec = data.simTimeSec ?? 0;
+    this.minBeaconKw = data.minBeaconKw ?? this.config.beaconMaxKw;
+    this.thermalThrottleCount = data.thermalThrottleCount ?? 0;
+    this.thermalThrottleDurationSec = data.thermalThrottleDurationSec ?? 0;
+    this.finishedStoredCount = data.finishedStoredCount ?? 0;
+    this.finishedIntactCount = data.finishedIntactCount ?? 0;
+    this.finishedSalvageCount = data.finishedSalvageCount ?? 0;
+    this.finishedTotalValue = data.finishedTotalValue ?? 0;
+    this.slagProducedCount = data.slagProducedCount ?? 0;
+    this.slagRecycledCount = data.slagRecycledCount ?? 0;
+    this.slagVentedCount = data.slagVentedCount ?? 0;
+    this.meltwaterTotalUnits = data.meltwaterTotalUnits ?? 0;
+  }
 }

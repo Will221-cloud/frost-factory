@@ -105,20 +105,57 @@ export class IntentController {
       this.activeDevice = 'touch';
     }
 
+    const normalizeKeyToCode = (e: KeyboardEvent): string => {
+      if (e.code) return e.code;
+      const k = e.key.toLowerCase();
+      if (k === 'w') return 'KeyW';
+      if (k === 'a') return 'KeyA';
+      if (k === 's') return 'KeyS';
+      if (k === 'd') return 'KeyD';
+      if (k === 'r') return 'KeyR';
+      if (k === 'e') return 'KeyE';
+      if (k === 'q') return 'KeyQ';
+      if (k === '1') return 'Digit1';
+      if (k === '2') return 'Digit2';
+      if (k === 'shift') return 'ShiftLeft';
+      if (k === 'arrowup') return 'ArrowUp';
+      if (k === 'arrowdown') return 'ArrowDown';
+      if (k === 'arrowleft') return 'ArrowLeft';
+      if (k === 'arrowright') return 'ArrowRight';
+      return e.key;
+    };
+
     this.handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      const code = e.code;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      const code = normalizeKeyToCode(e);
+      const k = e.key.toLowerCase();
       this.markDevice('desktop');
       this.keysDown.add(code);
-      if (code === 'KeyR') this.pendingReload = true;
-      else if (code === 'Digit1') this.pendingSwitch = 0;
-      else if (code === 'Digit2') this.pendingSwitch = 1;
-      else if (code === 'KeyQ') this.pendingSwitch = 'toggle';
-      else if (code === 'KeyE') this.pendingInteract = true;
+      if (k === 'w') this.keysDown.add('KeyW');
+      else if (k === 'a') this.keysDown.add('KeyA');
+      else if (k === 's') this.keysDown.add('KeyS');
+      else if (k === 'd') this.keysDown.add('KeyD');
+      else if (k === 'shift') this.keysDown.add('ShiftLeft');
+
+      if (code === 'KeyR' || k === 'r') this.pendingReload = true;
+      else if (code === 'Digit1' || k === '1') this.pendingSwitch = 0;
+      else if (code === 'Digit2' || k === '2') this.pendingSwitch = 1;
+      else if (code === 'KeyQ' || k === 'q') this.pendingSwitch = 'toggle';
+      else if (code === 'KeyE' || k === 'e') this.pendingInteract = true;
     };
 
     this.handleKeyUp = (e: KeyboardEvent) => {
-      this.keysDown.delete(e.code);
+      const code = normalizeKeyToCode(e);
+      const k = e.key.toLowerCase();
+      this.keysDown.delete(code);
+      if (k === 'w') this.keysDown.delete('KeyW');
+      else if (k === 'a') this.keysDown.delete('KeyA');
+      else if (k === 's') this.keysDown.delete('KeyS');
+      else if (k === 'd') this.keysDown.delete('KeyD');
+      else if (k === 'shift') {
+        this.keysDown.delete('ShiftLeft');
+        this.keysDown.delete('ShiftRight');
+      }
     };
 
     this.handleBlur = () => {

@@ -166,10 +166,11 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private reloading = false;
   private reloadElapsedSec = 0;
 
-  // Extraction pad at South-Center
+  // Extraction pad & spawn safe sanctuary at South-Center
   private extractX = 800;
   private extractY = 865;
   private extractHoldElapsed = 0;
+  private spawnSafeSec = 3.5;
 
   // Expedition clock & Cold Front
   private tripElapsedSec = 0;
@@ -199,6 +200,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private fxGfx!: Phaser.GameObjects.Graphics;
   private floatPool: Phaser.GameObjects.Text[] = [];
   private promptLabel!: Phaser.GameObjects.Text;
+  private safeZoneLabel!: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
   private bannerSec = 0;
   private bannerText = '';
@@ -209,11 +211,26 @@ export class SliceExpeditionScene extends Phaser.Scene {
   constructor() {
     super({ key: 'SliceExpeditionScene' });
     this.handleKeyH = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
-      if (e.code === 'KeyH' && !this.externalPaused && !this.finished) {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if ((e.code === 'KeyH' || e.key.toLowerCase() === 'h') && !this.externalPaused && !this.finished) {
         this.useMedkit();
       }
     };
+  }
+
+  public getSafeZoneRadius(): number {
+    return this.worldState.sliceCfg.extractRadiusPx + 24;
+  }
+
+  public isPlayerInSafeZone(): boolean {
+    return (
+      Math.hypot(this.px - this.extractX, this.py - this.extractY) <= this.getSafeZoneRadius() ||
+      this.spawnSafeSec > 0
+    );
+  }
+
+  public getPlayerPosition(): { x: number; y: number } {
+    return { x: this.px, y: this.py };
   }
 
   public initData(
@@ -280,6 +297,18 @@ export class SliceExpeditionScene extends Phaser.Scene {
       .setDepth(20)
       .setVisible(false);
 
+    this.safeZoneLabel = this.add
+      .text(this.extractX, this.extractY + 34, '撤離安全區（敵人禁入）', {
+        fontFamily: 'Noto Sans TC, sans-serif',
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#6ee7b7',
+        backgroundColor: 'rgba(6,78,59,0.75)',
+        padding: { x: 6, y: 2 },
+      })
+      .setOrigin(0.5)
+      .setDepth(16);
+
     this.bannerLabel = this.add
       .text(640, 110, '', {
         fontFamily: 'Inter, Noto Sans TC, sans-serif',
@@ -307,13 +336,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
     const cfg = this.worldState.sliceCfg;
     this.finished = false;
     this.px = this.extractX;
-    this.py = this.extractY - 40;
+    this.py = this.extractY - 12;
     this.aimAngle = -Math.PI / 2;
     this.tripElapsedSec = 0;
     this.coldFrontSurvivedSec = 0;
+    this.spawnSafeSec = 3.5; // >= 3s guaranteed spawn reaction grace
     this.warned8Min = false;
     this.warned10Min = false;
-    this.reinforceTimerSec = 14;
+    this.reinforceTimerSec = 18;
     this.killsTotal = 0;
     this.damageTaken = 0;
     this.extractHoldElapsed = 0;
@@ -548,11 +578,13 @@ export class SliceExpeditionScene extends Phaser.Scene {
       if (this.reloadElapsedSec >= wCfg.reloadSec) {
         this.reloading = false;
         this.reloadElapsedSec = 0;
-        const needed = wCfg.magSize - this.getActiveMag();
-        const loaded = Math.min(needed, this.getActiveReserve());
-        this.setActiveMag(this.getActiveMag() + loaded);
-        this.setActiveReserve(this.getActiveReserve() - loaded);
-        this.sfx.playReloadDone();
+        const reloadRes = this.worldState.dispatch({
+          type: 'RELOAD_WEAPON',
+          weapon: this.weaponId,
+        });
+        if (reloadRes.ok) {
+          this.sfx.playReloadDone();
+        }
       }
     }
 
@@ -710,18 +742,9 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private lootCrate(crate: ScrapCrate): void {
-    let taken = 0;
-    let safePlaced = 0;
-    const remaining: LootCargoItem[] = [];
-    for (const it of crate.items) {
-      const res = this.worldState.dispatch({ type: 'LOOT_ITEM', item: it });
-      if (res.ok) {
-        taken++;
-        if (res.placedInSafe) safePlaced++;
-      } else {
-        remaining.push(it);
-      }
-    }
+    const res = this.worldState.dispatch({ type: 'LOOT_CRATE', items: crate.items });
+    const remaining = res.remainingItems ?? [];
+    const taken = res.taken ?? 0;
     crate.items = remaining;
     if (crate.items.length === 0) crate.looted = true;
 
@@ -731,7 +754,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
         x: crate.x,
         y: crate.y - 24,
         vy: -34,
-        text: safePlaced > 0 ? `+${taken} 凍結料（含安全格）` : `+${taken} 凍結料`,
+        text: res.placedInSafe ? `+${taken} 凍結料（含安全格）` : `+${taken} 凍結料`,
         color: '#7dd3fc',
         life: 1.0,
         maxLife: 1.0,
@@ -782,6 +805,13 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
   private stepEnemies(dt: number): void {
     const cCfg = this.worldState.combatCfg;
+    const safeR = this.getSafeZoneRadius();
+    const playerProtected = this.isPlayerInSafeZone();
+
+    if (this.spawnSafeSec > 0) {
+      this.spawnSafeSec = Math.max(0, this.spawnSafeSec - dt);
+    }
+
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (e.hitFlashSec > 0) e.hitFlashSec = Math.max(0, e.hitFlashSec - dt);
@@ -798,6 +828,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
       let moveY = 0;
       let speed = e.kind === 'crawler' ? cCfg.crawlerMoveSpeedPx : cCfg.shooterMoveSpeedPx;
 
+      // Cancel attack windup if player is protected inside Extraction Safe Zone or spawn grace
+      if (playerProtected && e.windingUp) {
+        e.windingUp = false;
+        e.windupSec = 0;
+      }
+
       if (e.kind === 'crawler') {
         if (e.windingUp) {
           e.windupSec -= dt;
@@ -809,15 +845,28 @@ export class SliceExpeditionScene extends Phaser.Scene {
             e.attackCooldownSec = cCfg.crawlerAttackCooldownSec;
             e.x += e.lungeDirX * 16;
             e.y += e.lungeDirY * 16;
-            if (Math.hypot(this.px - e.x, this.py - e.y) <= cCfg.crawlerAttackRangePx + 14) {
+            if (!playerProtected && Math.hypot(this.px - e.x, this.py - e.y) <= cCfg.crawlerAttackRangePx + 14) {
               this.damagePlayer(cCfg.crawlerDamage, e.x, e.y);
             }
           }
-        } else if (dist <= cCfg.crawlerAttackRangePx && e.attackCooldownSec <= 0) {
+        } else if (!playerProtected && dist <= cCfg.crawlerAttackRangePx && e.attackCooldownSec <= 0) {
           e.windingUp = true;
           e.windupSec = cCfg.crawlerAttackWindupSec;
           e.lungeDirX = dirX;
           e.lungeDirY = dirY;
+        } else if (playerProtected) {
+          // Hold patrol outside the safe perimeter instead of swarming the spawn circle
+          const exDx = e.x - this.extractX;
+          const exDy = e.y - this.extractY;
+          const exDist = Math.max(1, Math.hypot(exDx, exDy));
+          if (exDist < safeR + 130) {
+            moveX = (exDx / exDist) * 0.6 - (exDy / exDist) * e.strafeSign * 0.8;
+            moveY = (exDy / exDist) * 0.6 + (exDx / exDist) * e.strafeSign * 0.8;
+          } else {
+            moveX = -dirY * e.strafeSign * 0.5;
+            moveY = dirX * e.strafeSign * 0.5;
+          }
+          speed *= 0.65;
         } else {
           const st = this.steerAroundCover(e.x, e.y, dirX, dirY, e.radius);
           moveX = st.x;
@@ -833,25 +882,31 @@ export class SliceExpeditionScene extends Phaser.Scene {
           if (e.windupSec <= 0) {
             e.windingUp = false;
             e.attackCooldownSec = cCfg.shooterAttackCooldownSec;
-            const a = Math.atan2(this.py - e.y, this.px - e.x);
-            this.projectiles.push({
-              fromPlayer: false,
-              x: e.x + Math.cos(a) * (e.radius + 8),
-              y: e.y + Math.sin(a) * (e.radius + 8),
-              prevX: e.x,
-              prevY: e.y,
-              vx: Math.cos(a) * cCfg.shooterProjectileSpeedPx,
-              vy: Math.sin(a) * cCfg.shooterProjectileSpeedPx,
-              damage: cCfg.shooterDamage,
-              remainingDist: cCfg.shooterRangePx + 120,
-              color: 0x38bdf8,
-              radius: 6.5,
-            });
-            this.sfx.playEnemyShot();
+            if (!playerProtected) {
+              const a = Math.atan2(this.py - e.y, this.px - e.x);
+              this.projectiles.push({
+                fromPlayer: false,
+                x: e.x + Math.cos(a) * (e.radius + 8),
+                y: e.y + Math.sin(a) * (e.radius + 8),
+                prevX: e.x,
+                prevY: e.y,
+                vx: Math.cos(a) * cCfg.shooterProjectileSpeedPx,
+                vy: Math.sin(a) * cCfg.shooterProjectileSpeedPx,
+                damage: cCfg.shooterDamage,
+                remainingDist: cCfg.shooterRangePx + 120,
+                color: 0x38bdf8,
+                radius: 6.5,
+              });
+              this.sfx.playEnemyShot();
+            }
           }
-        } else if (dist <= cCfg.shooterRangePx && hasLos && e.attackCooldownSec <= 0) {
+        } else if (!playerProtected && dist <= cCfg.shooterRangePx && hasLos && e.attackCooldownSec <= 0) {
           e.windingUp = true;
           e.windupSec = cCfg.shooterWindupSec;
+        } else if (playerProtected) {
+          moveX = -dirY * e.strafeSign * 0.5;
+          moveY = dirX * e.strafeSign * 0.5;
+          speed *= 0.65;
         } else if (!hasLos || dist > cCfg.shooterPreferredRangePx + 50) {
           const st = this.steerAroundCover(e.x, e.y, dirX, dirY, e.radius);
           moveX = st.x;
@@ -889,12 +944,25 @@ export class SliceExpeditionScene extends Phaser.Scene {
         e.x = res.x;
         e.y = res.y;
       }
+
+      // Hard Safe Zone exclusion: enemies may NEVER enter Extraction Safe Zone!
+      const sx = e.x - this.extractX;
+      const sy = e.y - this.extractY;
+      const sDist = Math.hypot(sx, sy);
+      const minSafeDist = safeR + e.radius + 4;
+      if (sDist < minSafeDist) {
+        const nx = sDist > 0.01 ? sx / sDist : 0;
+        const ny = sDist > 0.01 ? sy / sDist : -1;
+        e.x = this.extractX + nx * minSafeDist;
+        e.y = this.extractY + ny * minSafeDist;
+      }
     }
   }
 
   private stepProjectiles(dt: number): void {
     const sCfg = this.worldState.sliceCfg;
     const cCfg = this.worldState.combatCfg;
+    const safeR = this.getSafeZoneRadius();
     const kept: Projectile[] = [];
 
     for (const p of this.projectiles) {
@@ -916,6 +984,15 @@ export class SliceExpeditionScene extends Phaser.Scene {
         continue;
       }
 
+      // Shield-block enemy projectiles at the Extraction Safe Zone boundary
+      if (
+        !p.fromPlayer &&
+        this.segmentHitsCircle(p.prevX, p.prevY, p.x, p.y, this.extractX, this.extractY, safeR)
+      ) {
+        this.spawnSparks(p.x, p.y, 0x34d399, 5);
+        continue;
+      }
+
       let hit = false;
       if (p.fromPlayer) {
         for (let i = this.enemies.length - 1; i >= 0; i--) {
@@ -928,7 +1005,6 @@ export class SliceExpeditionScene extends Phaser.Scene {
               this.killsTotal++;
               this.sfx.playHitmarker(true);
               this.spawnSparks(e.x, e.y, 0xbae6fd, 12);
-              // Chance to drop frozen scrap!
               if (Math.random() < sCfg.enemyDropChance) {
                 this.groundDrops.push({
                   id: this.nextId++,
@@ -966,7 +1042,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private damagePlayer(amount: number, srcX: number, srcY: number): void {
-    if (this.invulnSec > 0 || this.finished) return;
+    if (this.invulnSec > 0 || this.finished || this.isPlayerInSafeZone()) return;
     this.worldState.playerHp = Math.max(0, this.worldState.playerHp - amount);
     this.damageTaken += amount;
     this.invulnSec = this.worldState.combatCfg.playerInvulnSec;
@@ -1176,11 +1252,19 @@ export class SliceExpeditionScene extends Phaser.Scene {
     const synergy = this.worldState.getLiveSynergy();
     const inColdFront = this.tripElapsedSec >= sCfg.coldFrontStartMin * 60;
 
-    // 1. Extraction Pad (Emerald Beacon Zone)
+    // 1. Extraction Pad + Safe Sanctuary Perimeter (Enemies CANNOT enter or attack inside!)
+    const safeR = this.getSafeZoneRadius();
+    g.lineStyle(1.5, 0x34d399, 0.38);
+    g.strokeCircle(this.extractX, this.extractY, safeR);
     g.fillStyle(0x10b981, this.nearExtract ? 0.25 : 0.12);
     g.fillCircle(this.extractX, this.extractY, sCfg.extractRadiusPx);
     g.lineStyle(2.5, 0x34d399, 0.9);
     g.strokeCircle(this.extractX, this.extractY, sCfg.extractRadiusPx);
+    this.safeZoneLabel.setText(
+      this.spawnSafeSec > 0
+        ? `安全區 · 出生保護 ${this.spawnSafeSec.toFixed(1)}s`
+        : '撤離安全區（敵人禁入）',
+    );
     if (this.extractHoldElapsed > 0) {
       const frac = Math.min(1, this.extractHoldElapsed / sCfg.extractHoldSec);
       g.lineStyle(5, 0x6ee7b7, 1);

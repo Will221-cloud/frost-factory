@@ -1788,6 +1788,20 @@ input[type='number'] {
   color: #fdba74;
 }
 
+.slice-base-canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.slice-base-canvas canvas {
+  display: block;
+}
+
 .slice-launch-btn {
   font-size: 13px;
   font-weight: 800;

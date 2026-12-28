@@ -1,14 +1,19 @@
 import { FEATURE_FLAGS } from '../src/prototype-b/config.ts';
 import { SeededRng } from '../src/prototype-b/sim.ts';
-import { SliceWorldState } from '../src/slice/state.ts';
+import { DEFAULT_SLICE_CONFIG } from '../src/slice/config.ts';
+import { SLICE_SAVE_VERSION, SliceWorldState } from '../src/slice/state.ts';
 
 let allOk = true;
+let passCount = 0;
+let totalCount = 0;
 function check(name: string, pass: boolean, detail: string) {
+  totalCount++;
+  if (pass) passCount++;
   console.log(`[${pass ? 'PASS' : 'FAIL'}] ${name} — ${detail}`);
   if (!pass) allOk = false;
 }
 
-console.log('=== Vertical Slice v0.3 End-to-End Verification ===\n');
+console.log('=== Vertical Slice v0.3 Full-Loop Verification ===\n');
 
 // 1. Seeded 16+2 Backpack/Safe Pouch fill test (60% small / 30% med / 10% large -> ~22-26 items)
 {
@@ -31,19 +36,88 @@ console.log('=== Vertical Slice v0.3 End-to-End Verification ===\n');
   );
 }
 
-// 2. Full Single-Player Core Loop + Background Factory Processing During Trip #2
+// 2. Crate Looting (E -> LOOT_CRATE) + Overflow Left in Crate when 16+2 Full
+{
+  const s = new SliceWorldState();
+  const rng = new SeededRng(20261228);
+  s.dispatch({ type: 'START_EXPEDITION' });
+  const crate1 = [
+    s.rollRandomLootItem(() => rng.next()),
+    s.rollRandomLootItem(() => rng.next()),
+    s.rollRandomLootItem(() => rng.next()),
+    s.rollRandomLootItem(() => rng.next()),
+  ];
+  const r1 = s.dispatch({ type: 'LOOT_CRATE', items: crate1 });
+
+  // Fill remaining space until full, then attempt another crate and verify overflow remains
+  for (let k = 0; k < 40; k++) {
+    s.dispatch({ type: 'LOOT_ITEM', item: s.rollRandomLootItem(() => rng.next()) });
+  }
+  const extraCrate = [
+    { ...s.rollRandomLootItem(() => rng.next()), size: 'large' as const, slotCost: 2.0 },
+    { ...s.rollRandomLootItem(() => rng.next()), size: 'large' as const, slotCost: 2.0 },
+  ];
+  const rOverflow = s.dispatch({ type: 'LOOT_CRATE', items: extraCrate });
+
+  check(
+    'Crate Looting (E / LOOT_CRATE) + Full-Bag Overflow Retention',
+    r1.ok &&
+      r1.taken === 4 &&
+      (r1.remainingItems?.length ?? 0) === 0 &&
+      !rOverflow.ok &&
+      (rOverflow.remainingItems?.length ?? 0) === 2,
+    `crate1Taken=${r1.taken}/4, fullBagLeftInCrate=${rOverflow.remainingItems?.length ?? 0}/2`,
+  );
+}
+
+// 3. Reload Reserve Deduction (R / RELOAD_WEAPON: Rifle + Shotgun + Partial + Empty)
+{
+  const s = new SliceWorldState();
+  s.dispatch({ type: 'START_EXPEDITION' });
+
+  // Rifle normal reload: mag 24 -> 10, reload +14 from 96 reserve -> mag 24, reserve 82
+  s.rifleMag = 10;
+  const rNormal = s.dispatch({ type: 'RELOAD_WEAPON', weapon: 'rifle' });
+
+  // Shotgun partial reload: mag 1, reserve 3 -> reload +3 -> mag 4, reserve 0
+  s.shotgunMag = 1;
+  s.shotgunReserve = 3;
+  const sgPartial = s.dispatch({ type: 'RELOAD_WEAPON', weapon: 'shotgun' });
+
+  // Shotgun empty reserve reload -> fails cleanly
+  const sgEmpty = s.dispatch({ type: 'RELOAD_WEAPON', weapon: 'shotgun' });
+
+  check(
+    'Finite Reserve Reload (R / RELOAD_WEAPON: Normal + Partial + Empty Guard)',
+    rNormal.ok &&
+      rNormal.roundsLoaded === 14 &&
+      s.rifleMag === 24 &&
+      s.rifleReserve === 82 &&
+      sgPartial.ok &&
+      sgPartial.roundsLoaded === 3 &&
+      s.shotgunMag === 4 &&
+      s.shotgunReserve === 0 &&
+      !sgEmpty.ok,
+    `rifle=24/82(+${rNormal.roundsLoaded}), shotgunPartial=4/0(+${sgPartial.roundsLoaded}), emptyRejected=${!sgEmpty.ok}`,
+  );
+}
+
+// 4. Full Single-Player Core Loop: Safe Pouch Swap + Extract Auto-Dump + Background Factory + Death + 3-Way Exchange
 {
   const s = new SliceWorldState();
   const rng = new SeededRng(20261228);
 
-  // Trip 1: Deploy -> Loot 24 items -> Extract -> Auto-dump to Unload Port
+  // Trip 1: Deploy -> Loot 24 items -> Swap Safe Pouch -> Extract -> Auto-dump to Unload Port
   s.dispatch({ type: 'START_EXPEDITION' });
   let looted = 0;
   for (let i = 0; i < 35 && looted < 24; i++) {
     const res = s.dispatch({ type: 'LOOT_ITEM', item: s.rollRandomLootItem(() => rng.next()) });
     if (res.ok) looted++;
   }
+  const safeUidsBefore = s.safePouch.map((it) => it.uid).join(',');
   const swapRes = s.dispatch({ type: 'SWAP_SAFE_POUCH' });
+  const safeUidsAfter = s.safePouch.map((it) => it.uid).join(',');
+
   const ext = s.dispatch({
     type: 'EXTRACT_TO_BASE',
     durationSec: 460,
@@ -55,9 +129,13 @@ console.log('=== Vertical Slice v0.3 End-to-End Verification ===\n');
   const telAfterExt = s.sim.getTelemetry();
 
   check(
-    'Trip #1 Extract & Auto-Dump to Unload Staging',
-    ext.ok && ext.delivered === looted && telAfterExt.unloadStagingCount === looted && swapRes.ok,
-    `looted=${looted}, delivered=${ext.delivered}, unloadQueue=${telAfterExt.unloadStagingCount}/48, manualSafeSwap=${swapRes.ok}`,
+    'Trip #1 Safe Pouch Swap + Extract & Auto-Dump to Unload Staging',
+    swapRes.ok &&
+      safeUidsBefore !== safeUidsAfter &&
+      ext.ok &&
+      ext.delivered === looted &&
+      telAfterExt.unloadStagingCount === looted,
+    `looted=${looted}, delivered=${ext.delivered}, unloadQueue=${telAfterExt.unloadStagingCount}/48, safeSwapChanged=${safeUidsBefore !== safeUidsAfter}`,
   );
 
   // Trip 2: Re-deploy immediately BEFORE clearing finishes -> Background factory finishes all 12 products while outside!
@@ -102,7 +180,7 @@ console.log('=== Vertical Slice v0.3 End-to-End Verification ===\n');
     `dropped=${death.lost}, safeSaved=${death.saved}, respawnHp=${s.playerHp}/${s.combatCfg.playerMaxHp}, mode=${s.mode}`,
   );
 
-  // 3. Three-Way Product Exchange (Ammo + Medkit + Furnace Lv2 Progress ONLY, NO Lv2 unlock)
+  // 5. Three-Way Product Exchange (Ammo + Medkit + Furnace Lv2 Progress ONLY, NO Lv2 unlock)
   const rBefore = s.rifleReserve;
   const sgBefore = s.shotgunReserve;
   const exAmmo = s.dispatch({ type: 'EXCHANGE_AMMO' });
@@ -136,5 +214,101 @@ console.log('=== Vertical Slice v0.3 End-to-End Verification ===\n');
   );
 }
 
-console.log(`\nOverall Vertical Slice v0.3 Verification: ${allOk ? 'ALL CHECKS PASSED' : 'FAILED'}`);
+// 6. Unload 48-Slot Overflow -> Base Manual Secondary Dump (DUMP_REMAINING_CARGO)
+{
+  const s = new SliceWorldState();
+  const rng = new SeededRng(20261228);
+
+  // Fill Unload staging to 44/48 first
+  s.sim.triggerDrop(44);
+  s.dispatch({ type: 'START_EXPEDITION' });
+  for (let i = 0; i < 10; i++) {
+    s.dispatch({ type: 'LOOT_ITEM', item: { ...s.rollRandomLootItem(() => rng.next()), size: 'small', slotCost: 0.5 } });
+  }
+  const ext = s.dispatch({
+    type: 'EXTRACT_TO_BASE',
+    durationSec: 120,
+    coldFrontSurvivedSec: 0,
+    killsTotal: 2,
+    damageTaken: 0,
+    deviceMode: 'desktop',
+  });
+  const overflowCount = s.getTotalCargoCount();
+
+  // Attempting manual dump while still 48/48 must reject cleanly without losing items
+  const dumpWhileFull = s.dispatch({ type: 'DUMP_REMAINING_CARGO' });
+
+  // Step factory for 120s so unload staging drains slots, then manual secondary dump clears remaining cargo
+  s.sim.step(120);
+  const dumpAfterDrain = s.dispatch({ type: 'DUMP_REMAINING_CARGO' });
+
+  check(
+    'Unload 48-Slot Overflow + Base Manual Secondary Dump (DUMP_REMAINING_CARGO)',
+    ext.ok &&
+      ext.delivered === 4 &&
+      overflowCount === 6 &&
+      !dumpWhileFull.ok &&
+      s.getTotalCargoCount() === 0 &&
+      dumpAfterDrain.ok &&
+      dumpAfterDrain.delivered === 6,
+    `initialDump=${ext.delivered}/10, overflowHeld=${overflowCount}, fullRejected=${!dumpWhileFull.ok}, manualSecondaryDump=${dumpAfterDrain.delivered}/6, remaining=${s.getTotalCargoCount()}`,
+  );
+}
+
+// 7. Versioned Persistence Round-Trip (exportSaveData -> JSON -> importSaveData) + Schema Version Guard
+{
+  const s1 = new SliceWorldState();
+  const rng = new SeededRng(20261228);
+  s1.dispatch({ type: 'START_EXPEDITION' });
+  s1.rifleMag = 17;
+  s1.rifleReserve = 72;
+  s1.shotgunMag = 4;
+  s1.shotgunReserve = 12;
+  s1.playerHp = 88;
+  for (let i = 0; i < 6; i++) {
+    s1.dispatch({ type: 'LOOT_ITEM', item: s1.rollRandomLootItem(() => rng.next()) });
+  }
+  s1.warehouseProducts['alloy_ingot'] = 5;
+  s1.warehouseProducts['heat_exchanger'] = 2;
+  s1.dispatch({ type: 'CONTRIBUTE_FURNACE_UPGRADE' });
+  s1.sim.placeBuilding('belt', 2, 2, 1);
+  const buildingCountBefore = s1.sim.getAllBuildings().length;
+
+  const rawJson = JSON.stringify(s1.exportSaveData());
+  const parsed = JSON.parse(rawJson);
+
+  const s2 = new SliceWorldState();
+  const restored = s2.importSaveData(parsed);
+  const badVersionRejected = !s2.importSaveData({ ...parsed, saveVersion: 999 });
+
+  check(
+    'Versioned Save/Load Persistence Round-Trip (SLICE_SAVE_VERSION = 1)',
+    parsed.saveVersion === SLICE_SAVE_VERSION &&
+      restored &&
+      badVersionRejected &&
+      s2.tripCount === s1.tripCount &&
+      s2.playerHp === 88 &&
+      s2.rifleMag === 17 &&
+      s2.rifleReserve === 72 &&
+      s2.shotgunMag === 4 &&
+      s2.shotgunReserve === 12 &&
+      s2.getTotalCargoCount() === 6 &&
+      s2.furnaceAlloyContributed === 5 &&
+      s2.furnaceHeatExchangerContributed === 2 &&
+      s2.sim.getAllBuildings().length === buildingCountBefore,
+    `saveVersion=${parsed.saveVersion}, bytes=${rawJson.length}, buildings=${s2.sim.getAllBuildings().length}, cargo=${s2.getTotalCargoCount()}, furnace=${s2.furnaceAlloyContributed}+${s2.furnaceHeatExchangerContributed}, badVersionRejected=${badVersionRejected}`,
+  );
+}
+
+// 8. Debug Fast-Forward Button Hidden by Default (Parameter Table Toggle)
+{
+  check(
+    'Outdoor Debug Fast-Forward (+2m) Hidden by Default',
+    DEFAULT_SLICE_CONFIG.showDebugFastForward === false,
+    `DEFAULT_SLICE_CONFIG.showDebugFastForward=${DEFAULT_SLICE_CONFIG.showDebugFastForward}`,
+  );
+}
+
+console.log(`\nOverall Vertical Slice v0.3 Verification: ${allOk ? `ALL ${passCount}/${totalCount} CHECKS PASSED` : `FAILED (${passCount}/${totalCount})`}`);
 if (!allOk) throw new Error('Slice v0.3 verification failed');
+

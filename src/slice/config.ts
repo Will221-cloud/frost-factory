@@ -58,6 +58,9 @@ export interface SliceConfig {
   radarProductMaxBonusPx: number; // 倉儲成品額外雷達半徑（滿 12 件達上限）
   radarProductCapCount: number;
   beaconMaxColdMitigationPct: number; // 信標＋成品最多減免寒潮扣血比例（純加成）
+
+  // Debug UI Toggle (default OFF in v0.3.1+)
+  showDebugFastForward: boolean;
 }
 
 export const DEFAULT_SLICE_CONFIG: SliceConfig = {
@@ -103,6 +106,8 @@ export const DEFAULT_SLICE_CONFIG: SliceConfig = {
   radarProductMaxBonusPx: 140,
   radarProductCapCount: 12,
   beaconMaxColdMitigationPct: 0.45,
+
+  showDebugFastForward: false,
 };
 
 /** 6 Finished Product Definitions (from 8 Frozen Scrap types in SCRAP_CATALOG) */

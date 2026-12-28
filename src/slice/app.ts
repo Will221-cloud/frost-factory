@@ -22,15 +22,34 @@ function fmtMinSec(sec: number): string {
 
 export function mountVerticalSlice(rootEl: HTMLElement): void {
   const state = new SliceWorldState();
+  const restoredSave = state.loadFromLocalStorage();
 
   let activeGame: Phaser.Game | null = null;
   let baseScene: PrototypeBScene | null = null;
   let expScene: SliceExpeditionScene | null = null;
   let intentCtrl: IntentController | null = null;
+  let activeBaseKeyHandler: ((e: KeyboardEvent) => void) | null = null;
   let modalOpen = false;
-  let lastReturnNotice: { outcome: 'extracted' | 'died'; msg: string } | null = null;
+  let lastReturnNotice: { outcome: 'extracted' | 'died'; msg: string } | null = restoredSave
+    ? { outcome: 'extracted', msg: '已從本機存檔恢復基地產線與物資進度（可於右上角或參數表重置存檔）' }
+    : null;
+
+  state.onStateChanged = () => {
+    state.saveToLocalStorage();
+  };
+
+  window.addEventListener('beforeunload', () => {
+    state.saveToLocalStorage();
+  });
+  window.setInterval(() => {
+    if (state.mode === 'base') state.saveToLocalStorage();
+  }, 5000);
 
   function destroyActiveGame(): void {
+    if (activeBaseKeyHandler) {
+      window.removeEventListener('keydown', activeBaseKeyHandler);
+      activeBaseKeyHandler = null;
+    }
     if (intentCtrl) {
       intentCtrl.detach();
       intentCtrl = null;
@@ -137,8 +156,14 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         0.85,
         num('sc-cold-mit', state.sliceCfg.beaconMaxColdMitigationPct),
       );
+      const dbgChk = document.getElementById('sc-show-ff') as HTMLInputElement | null;
+      if (dbgChk) {
+        state.sliceCfg.showDebugFastForward = dbgChk.checked;
+        document.getElementById('se-btn-ff2')?.classList.toggle('hidden', !dbgChk.checked);
+      }
+      state.saveToLocalStorage();
       closeParams();
-      showToast('已套用切片參數');
+      showToast('已套用切片參數並存檔');
     });
 
     document.getElementById('slice-tel-copy')?.addEventListener('click', async () => {
@@ -174,6 +199,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         <div class="config-field"><label>寒潮基礎扣血/秒</label><input type="number" id="sc-cold-dps" value="${c.coldFrontBaseDps}" step="0.5" /></div>
         <div class="config-field"><label>掉料機率 (0-1)</label><input type="number" id="sc-drop-ch" value="${c.enemyDropChance}" step="0.05" /></div>
         <div class="config-field"><label>信標最高抗寒 (0-0.85)</label><input type="number" id="sc-cold-mit" value="${c.beaconMaxColdMitigationPct}" step="0.05" /></div>
+        <div class="config-field"><label for="sc-show-ff">顯示戶外除錯快轉 (⏩+2分)</label><input type="checkbox" id="sc-show-ff" ${c.showDebugFastForward ? 'checked' : ''} style="width:20px;height:20px;" /></div>
       </div>
       <table class="data-table">
         <thead><tr><th>模組</th><th>參數</th><th>目前數值</th></tr></thead>
@@ -303,7 +329,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
         <main class="workspace pb-workspace">
           <section class="canvas-stage pb-stage">
-            <div id="slice-base-canvas" style="width:100%;height:100%;"></div>
+            <div id="slice-base-canvas" class="slice-base-canvas"></div>
             <div id="slice-toast-host" class="toast-container" aria-live="polite"></div>
 
             ${
@@ -411,8 +437,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
                 <div class="metric"><span class="metric-label">戶外純加成（雷達/抗寒）</span><strong id="sb-synergy" class="val-good">520px / -29%</strong></div>
               </div>
               <div class="inspector-actions" style="margin-top:8px;">
+                <button class="btn btn-accent btn-sm pb-touch-target hidden" id="sb-manual-dump" type="button">📦 手動補倒貨 (0)</button>
                 <button class="btn btn-sm pb-touch-target" id="sb-use-med" type="button">基地使用回血包</button>
                 <button class="btn btn-sm pb-touch-target" id="sb-swap-safe" type="button">互換安全格</button>
+                <button class="btn btn-danger btn-sm pb-touch-target" id="sb-reset-save" type="button">重置存檔</button>
                 <button class="btn btn-outline btn-sm pb-touch-target mobile-only" id="slice-btn-params-m" type="button">參數表</button>
               </div>
             </div>
@@ -493,6 +521,13 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       const synEl = document.getElementById('sb-synergy');
       if (synEl) {
         synEl.textContent = `${Math.round(snap.synergy.radarRangePx)}px / -${Math.round(snap.synergy.coldMitigationPct * 100)}%`;
+      }
+
+      const overflowCnt = snap.backpackCount + snap.safeCount;
+      const dumpBtn = document.getElementById('sb-manual-dump');
+      if (dumpBtn) {
+        dumpBtn.classList.toggle('hidden', overflowCnt <= 0);
+        dumpBtn.textContent = `📦 手動補倒貨 (${overflowCnt} 件)`;
       }
     };
 
@@ -599,25 +634,113 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       document.getElementById('slice-return-banner')?.remove();
     });
 
+    const blurAfter = (fn: () => void) => (e: Event) => {
+      if (e.currentTarget instanceof HTMLElement) e.currentTarget.blur();
+      fn();
+    };
+
     document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        scene.speedMultiplier = Number(btn.dataset.speed);
-        document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((x) => {
-          x.classList.toggle('active', x === btn);
-        });
-      });
+      btn.addEventListener(
+        'click',
+        blurAfter(() => {
+          scene.speedMultiplier = Number(btn.dataset.speed);
+          document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((x) => {
+            x.classList.toggle('active', x === btn);
+          });
+        }),
+      );
     });
 
     document.querySelectorAll<HTMLButtonElement>('#sb-toolbar [data-tool]').forEach((btn) => {
-      btn.addEventListener('click', () => scene.setTool(btn.dataset.tool as ToolMode));
+      btn.addEventListener(
+        'click',
+        blurAfter(() => scene.setTool(btn.dataset.tool as ToolMode)),
+      );
     });
-    document.getElementById('sb-rotate')?.addEventListener('click', () => scene.rotateBuildOrSelection());
-    document.getElementById('sb-zoom-in')?.addEventListener('click', () => scene.zoomBy(1.2));
-    document.getElementById('sb-zoom-out')?.addEventListener('click', () => scene.zoomBy(0.84));
-    document.getElementById('sb-zoom-reset')?.addEventListener('click', () => scene.fitCameraToGrid());
-    document.getElementById('sb-confirm-ok')?.addEventListener('click', () => scene.confirmPendingAction());
-    document.getElementById('sb-confirm-cancel')?.addEventListener('click', () => scene.cancelPendingAction());
-    document.getElementById('sb-confirm-rotate')?.addEventListener('click', () => scene.rotateBuildOrSelection());
+    document.getElementById('sb-rotate')?.addEventListener('click', blurAfter(() => scene.rotateBuildOrSelection()));
+    document.getElementById('sb-zoom-in')?.addEventListener('click', blurAfter(() => scene.zoomBy(1.2)));
+    document.getElementById('sb-zoom-out')?.addEventListener('click', blurAfter(() => scene.zoomBy(0.84)));
+    document.getElementById('sb-zoom-reset')?.addEventListener('click', blurAfter(() => scene.fitCameraToGrid()));
+    document.getElementById('sb-confirm-ok')?.addEventListener('click', blurAfter(() => scene.confirmPendingAction()));
+    document.getElementById('sb-confirm-cancel')?.addEventListener('click', blurAfter(() => scene.cancelPendingAction()));
+    document.getElementById('sb-confirm-rotate')?.addEventListener('click', blurAfter(() => scene.rotateBuildOrSelection()));
+
+    // Wire Base keyboard shortcuts (1-6, Esc, R, T, F, M, X, Space)
+    const setSpeedUi = (sp: number) => {
+      scene.speedMultiplier = sp;
+      document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((x) => {
+        x.classList.toggle('active', Number(x.dataset.speed) === sp);
+      });
+    };
+
+    activeBaseKeyHandler = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      const code = e.code;
+
+      if (k === 'escape' || code === 'Escape') {
+        scene.setTool('select');
+        document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
+        modalOpen = false;
+        syncPause();
+      } else if (k === '1' || code === 'Digit1') {
+        scene.setTool('belt');
+      } else if (k === '2' || code === 'Digit2') {
+        scene.setTool('splitter');
+      } else if (k === '3' || code === 'Digit3') {
+        scene.setTool('thawer');
+      } else if (k === '4' || code === 'Digit4') {
+        scene.setTool('processor');
+      } else if (k === '5' || code === 'Digit5') {
+        scene.setTool('recycler');
+      } else if (k === '6' || code === 'Digit6') {
+        scene.setTool('vent');
+      } else if (k === 'm' || code === 'KeyM') {
+        scene.setTool('move');
+      } else if (k === 'x' || code === 'KeyX') {
+        scene.setTool('demolish');
+      } else if (k === 'r' || code === 'KeyR') {
+        scene.rotateBuildOrSelection();
+      } else if (k === 't' || code === 'KeyT') {
+        const selId = scene.selectedBuildingId;
+        if (selId !== null) {
+          const b = state.sim.getBuildingById(selId);
+          if (b?.type === 'thawer') {
+            const next = state.sim.toggleThawMode(b.id);
+            showToast(`解凍機切換為：${next === 'fast' ? '快檔 (6.0/m, 28kW)' : '慢檔 (2.5/m, 10kW)'}`);
+            updateBaseInspector(b.id);
+          } else if (b?.type === 'splitter') {
+            const next = state.sim.toggleSplitterMode(b.id);
+            showToast(`分揀器切換為：${next === 'priority' ? '優先模式' : '平均模式'}`);
+            updateBaseInspector(b.id);
+          }
+        }
+      } else if (k === 'f' || code === 'KeyF') {
+        const selId = scene.selectedBuildingId;
+        if (selId !== null) {
+          const b = state.sim.getBuildingById(selId);
+          if (b?.type === 'processor') {
+            const side = state.sim.flipProcessorSlagSide(b.id);
+            showToast(`加工機廢渣出口翻轉至：${side === 'right' ? '右側' : '左側'}`);
+            updateBaseInspector(b.id);
+          } else if (b?.type === 'splitter') {
+            const side = state.sim.cycleSplitterPrioritySide(b.id);
+            showToast(`分揀器優先出口：${side === 'front' ? '正前' : side === 'right' ? '右側' : '左側'}`);
+            updateBaseInspector(b.id);
+          }
+        }
+      } else if (k === ' ' || code === 'Space') {
+        e.preventDefault();
+        setSpeedUi(scene.speedMultiplier === 0 ? 1 : 0);
+      }
+    };
+    window.addEventListener('keydown', activeBaseKeyHandler);
 
     // Mobile Hub drawer toggle
     const toggleHubDrawer = (open: boolean) => {
@@ -656,6 +779,16 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       const r = state.dispatch({ type: 'USE_MEDKIT' });
       showToast(r.message, r.ok ? 'info' : 'warn');
       refreshBaseUi();
+    });
+    document.getElementById('sb-manual-dump')?.addEventListener('click', () => {
+      const r = state.dispatch({ type: 'DUMP_REMAINING_CARGO' });
+      showToast(r.message, r.ok ? 'info' : 'warn');
+      refreshBaseUi();
+    });
+    document.getElementById('sb-reset-save')?.addEventListener('click', () => {
+      if (!window.confirm('確定要清除本機存檔並重置基地產線、倉儲成品與遙測紀錄嗎？')) return;
+      SliceWorldState.clearLocalStorageSave();
+      window.location.reload();
     });
     document.getElementById('sb-swap-safe')?.addEventListener('click', () => {
       const r = state.dispatch({ type: 'SWAP_SAFE_POUCH' });
@@ -697,7 +830,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           <div class="pa-hud-right">
             <button class="pa-btn ui-interactive" id="se-btn-swap-safe" title="一鍵互換最高價值揹包料與安全格">安全格互換</button>
             <button class="pa-btn ui-interactive" id="se-btn-med" title="使用回血包 +60 HP (H)">💊 1</button>
-            <button class="pa-btn ui-interactive" id="se-btn-ff2" title="除錯快轉 +2 分鐘（同步推進基地產線，快速測 8 分／10 分寒潮）">⏩+2分</button>
+            <button class="pa-btn ui-interactive ${state.sliceCfg.showDebugFastForward ? '' : 'hidden'}" id="se-btn-ff2" title="除錯快轉 +2 分鐘（同步推進基地產線，快速測 8 分／10 分寒潮）">⏩+2分</button>
             <button class="pa-btn ui-interactive desktop-only" id="se-btn-params">參數表</button>
             <button class="pa-btn ui-interactive" id="se-btn-mute">🔊</button>
           </div>
@@ -940,6 +1073,11 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
   // Expose debug handle & start in Base Hub
   (window as unknown as Record<string, unknown>).__FROST_SLICE__ = state;
+  (window as unknown as Record<string, unknown>).__FROST_SLICE_DEBUG__ = {
+    state,
+    getBaseScene: () => baseScene,
+    getExpScene: () => expScene,
+  };
   renderBaseView();
 }
 

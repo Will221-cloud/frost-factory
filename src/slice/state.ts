@@ -58,6 +58,9 @@ export interface LiveSynergyBonus {
   productsFinishedThisTrip: number;
 }
 
+export const SLICE_SAVE_VERSION = 1;
+export const SLICE_SAVE_STORAGE_KEY = 'frost_factory_slice_save_v1';
+
 /**
  * Serializable Command union for SliceWorldState.
  * All gameplay mutations pass through dispatch() to keep a clean boundary for future 2P sync.
@@ -65,8 +68,11 @@ export interface LiveSynergyBonus {
 export type SliceCommand =
   | { type: 'START_EXPEDITION' }
   | { type: 'LOOT_ITEM'; item: LootCargoItem }
+  | { type: 'LOOT_CRATE'; items: LootCargoItem[] }
+  | { type: 'RELOAD_WEAPON'; weapon: 'rifle' | 'shotgun' }
   | { type: 'SWAP_SAFE_POUCH' }
   | { type: 'USE_MEDKIT' }
+  | { type: 'DUMP_REMAINING_CARGO' }
   | {
       type: 'EXTRACT_TO_BASE';
       durationSec: number;
@@ -95,6 +101,9 @@ export interface SliceCommandResult {
   lost?: number;
   saved?: number;
   contributed?: number;
+  taken?: number;
+  remainingItems?: LootCargoItem[];
+  roundsLoaded?: number;
 }
 
 export interface SliceWorldSnapshot {
@@ -503,6 +512,87 @@ export class SliceWorldState {
         }
         break;
       }
+
+      case 'LOOT_CRATE': {
+        let taken = 0;
+        let safePlaced = 0;
+        const remainingItems: LootCargoItem[] = [];
+        for (const it of cmd.items) {
+          const r = this.handleLootItem(it, true);
+          if (r.ok) {
+            taken++;
+            if (r.placedInSafe) safePlaced++;
+          } else {
+            remainingItems.push(it);
+          }
+        }
+        result = {
+          ok: taken > 0,
+          taken,
+          remainingItems,
+          placedInSafe: safePlaced > 0,
+          message:
+            taken > 0
+              ? remainingItems.length > 0
+                ? `已採集 ${taken} 件凍結料（揹包已滿，箱內尚餘 ${remainingItems.length} 件）`
+                : `已採集 ${taken} 件凍結料${safePlaced > 0 ? '（含自動進安全格）' : ''}`
+              : '揹包 16 格已滿！請前往撤離點回基地倒貨',
+        };
+        break;
+      }
+
+      case 'RELOAD_WEAPON': {
+        const wCfg = this.combatCfg.weapons[cmd.weapon];
+        const curMag = cmd.weapon === 'rifle' ? this.rifleMag : this.shotgunMag;
+        const curRes = cmd.weapon === 'rifle' ? this.rifleReserve : this.shotgunReserve;
+        const needed = Math.max(0, wCfg.magSize - curMag);
+        if (needed <= 0) {
+          result = { ok: false, roundsLoaded: 0, message: `${wCfg.name} 彈匣已滿` };
+        } else if (curRes <= 0) {
+          result = { ok: false, roundsLoaded: 0, message: `${wCfg.name} 備彈已空` };
+        } else {
+          const loaded = Math.min(needed, curRes);
+          if (cmd.weapon === 'rifle') {
+            this.rifleMag += loaded;
+            this.rifleReserve -= loaded;
+          } else {
+            this.shotgunMag += loaded;
+            this.shotgunReserve -= loaded;
+          }
+          result = {
+            ok: true,
+            roundsLoaded: loaded,
+            message: `${wCfg.name} 已換彈 +${loaded} 發（剩餘備彈 ${curRes - loaded}）`,
+          };
+        }
+        break;
+      }
+
+      case 'DUMP_REMAINING_CARGO': {
+        const allItems = [...this.safePouch, ...this.backpack];
+        if (allItems.length === 0) {
+          result = { ok: false, delivered: 0, message: '目前沒有待補倒貨的凍結料' };
+          break;
+        }
+        const dump = this.sim.enqueueFrozenItems(allItems);
+        const remaining = allItems.slice(dump.accepted);
+        this.safePouch = [];
+        this.backpack = [];
+        for (const rem of remaining) {
+          this.handleLootItem(rem, false);
+        }
+        result = {
+          ok: dump.accepted > 0,
+          delivered: dump.accepted,
+          message:
+            dump.accepted > 0
+              ? dump.overflow > 0
+                ? `已手動補倒貨 ${dump.accepted} 件（尚餘 ${dump.overflow} 件待卸貨口騰出空位）`
+                : `已手動補倒貨 ${dump.accepted} 件，揹包全數清空進卸貨口`
+              : '卸貨口暫存仍滿（48/48），請稍待產線消化後再試',
+        };
+        break;
+      }
     }
 
     this.onStateChanged?.();
@@ -667,5 +757,127 @@ export class SliceWorldState {
       exchanges: { ...this.exchanges },
       recentTrips: this.tripHistory.slice(0, 12),
     };
+  }
+
+  /** Export complete versioned save data for localStorage persistence */
+  public exportSaveData(): {
+    saveVersion: number;
+    savedAtIso: string;
+    sliceCfg: SliceConfig;
+    tripCount: number;
+    playerHp: number;
+    rifleMag: number;
+    rifleReserve: number;
+    shotgunMag: number;
+    shotgunReserve: number;
+    medkits: number;
+    backpack: LootCargoItem[];
+    safePouch: LootCargoItem[];
+    warehouseProducts: Record<string, number>;
+    furnaceAlloyContributed: number;
+    furnaceHeatExchangerContributed: number;
+    furnaceUpgradeCompleted: boolean;
+    exchanges: ExchangeTelemetry;
+    tripHistory: ExpeditionRunRecord[];
+    factory: ReturnType<PrototypeBSim['exportSerializedState']>;
+  } {
+    return {
+      saveVersion: SLICE_SAVE_VERSION,
+      savedAtIso: new Date().toISOString(),
+      sliceCfg: cloneSliceConfig(this.sliceCfg),
+      tripCount: this.tripCount,
+      playerHp: this.playerHp,
+      rifleMag: this.rifleMag,
+      rifleReserve: this.rifleReserve,
+      shotgunMag: this.shotgunMag,
+      shotgunReserve: this.shotgunReserve,
+      medkits: this.medkits,
+      backpack: this.backpack.map((it) => ({ ...it })),
+      safePouch: this.safePouch.map((it) => ({ ...it })),
+      warehouseProducts: { ...this.warehouseProducts },
+      furnaceAlloyContributed: this.furnaceAlloyContributed,
+      furnaceHeatExchangerContributed: this.furnaceHeatExchangerContributed,
+      furnaceUpgradeCompleted: this.furnaceUpgradeCompleted,
+      exchanges: { ...this.exchanges },
+      tripHistory: this.tripHistory.slice(0, 30).map((t) => ({ ...t })),
+      factory: this.sim.exportSerializedState(),
+    };
+  }
+
+  /** Import and validate versioned save data; returns true if restored cleanly */
+  public importSaveData(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const data = raw as ReturnType<SliceWorldState['exportSaveData']>;
+    if (data.saveVersion !== SLICE_SAVE_VERSION) return false;
+    if (!data.factory || !Array.isArray(data.factory.buildings)) return false;
+
+    this.sliceCfg = { ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...(data.sliceCfg ?? {}) };
+    this.tripCount = Number.isFinite(data.tripCount) ? data.tripCount : 0;
+    this.playerHp = Number.isFinite(data.playerHp) ? data.playerHp : this.combatCfg.playerMaxHp;
+    this.rifleMag = Number.isFinite(data.rifleMag) ? data.rifleMag : this.combatCfg.weapons.rifle.magSize;
+    this.rifleReserve = Number.isFinite(data.rifleReserve) ? data.rifleReserve : this.sliceCfg.startingRifleReserve;
+    this.shotgunMag = Number.isFinite(data.shotgunMag) ? data.shotgunMag : this.combatCfg.weapons.shotgun.magSize;
+    this.shotgunReserve = Number.isFinite(data.shotgunReserve) ? data.shotgunReserve : this.sliceCfg.startingShotgunReserve;
+    this.medkits = Number.isFinite(data.medkits) ? data.medkits : this.sliceCfg.startingMedkits;
+
+    this.backpack = Array.isArray(data.backpack) ? data.backpack.map((it) => ({ ...it })) : [];
+    this.safePouch = Array.isArray(data.safePouch) ? data.safePouch.map((it) => ({ ...it })) : [];
+    let maxUid = 1;
+    for (const it of [...this.backpack, ...this.safePouch]) {
+      if (typeof it.uid === 'number') maxUid = Math.max(maxUid, it.uid + 1);
+    }
+    this.nextLootUid = Math.max(this.nextLootUid, maxUid);
+
+    for (const p of PRODUCT_CATALOG) {
+      this.warehouseProducts[p.id] = Number(data.warehouseProducts?.[p.id] ?? 0);
+    }
+    this.furnaceAlloyContributed = Number(data.furnaceAlloyContributed ?? 0);
+    this.furnaceHeatExchangerContributed = Number(data.furnaceHeatExchangerContributed ?? 0);
+    this.furnaceUpgradeCompleted = Boolean(data.furnaceUpgradeCompleted);
+
+    if (data.exchanges) {
+      this.exchanges = {
+        ammoExchanges: Number(data.exchanges.ammoExchanges ?? 0),
+        medkitExchanges: Number(data.exchanges.medkitExchanges ?? 0),
+        furnaceAlloyContributed: this.furnaceAlloyContributed,
+        furnaceHeatExchangerContributed: this.furnaceHeatExchangerContributed,
+      };
+    }
+    this.tripHistory = Array.isArray(data.tripHistory) ? data.tripHistory.map((t) => ({ ...t })) : [];
+
+    this.sim.importSerializedState(data.factory);
+    this.mode = 'base';
+    return true;
+  }
+
+  public saveToLocalStorage(): boolean {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return false;
+      window.localStorage.setItem(SLICE_SAVE_STORAGE_KEY, JSON.stringify(this.exportSaveData()));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public loadFromLocalStorage(): boolean {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return false;
+      const raw = window.localStorage.getItem(SLICE_SAVE_STORAGE_KEY);
+      if (!raw) return false;
+      return this.importSaveData(JSON.parse(raw));
+    } catch {
+      return false;
+    }
+  }
+
+  public static clearLocalStorageSave(): void {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(SLICE_SAVE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
 }
