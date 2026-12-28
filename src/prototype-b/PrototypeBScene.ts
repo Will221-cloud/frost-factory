@@ -6,6 +6,7 @@ import {
   BuildingType,
   DIR_DELTA,
   Direction,
+  ItemState,
   SimItem,
   rotateDirCW,
 } from './types.ts';
@@ -21,15 +22,44 @@ export type ToolMode =
   | 'move'
   | 'demolish';
 
+export interface PendingConfirmAction {
+  kind: 'demolish' | 'move_place';
+  x: number;
+  y: number;
+  label: string;
+}
+
 export interface SceneCallbacks {
   onSelectBuilding: (buildingId: number | null) => void;
   onToolChange: (tool: ToolMode) => void;
   onDirChange: (dir: Direction) => void;
   onToast: (message: string, kind?: 'info' | 'warn' | 'err') => void;
   onTelemetryTick: () => void;
+  onPendingConfirmChange?: (pending: PendingConfirmAction | null) => void;
+}
+
+interface VisualGlide {
+  state: ItemState;
+  fromDir: Direction;
+  toDir: Direction;
+  elapsedRealSec: number;
+  durationRealSec: number;
 }
 
 const TILE_SIZE = 54;
+const GRID_PAD = 20;
+
+const BUILDING_SHORT_NAME: Record<BuildingType, string> = {
+  furnace: '核心爐火',
+  unload: '卸貨口',
+  warehouse: '倉庫口',
+  belt: 'Mk1 輸送帶',
+  splitter: '分揀器',
+  thawer: '解凍機',
+  processor: '加工機',
+  recycler: '回收機',
+  vent: '排放口',
+};
 
 export class PrototypeBScene extends Phaser.Scene {
   public sim!: PrototypeBSim;
@@ -41,9 +71,15 @@ export class PrototypeBScene extends Phaser.Scene {
   public selectedBuildingId: number | null = null;
   public movingBlueprint: { blueprint: BuildingBlueprint; originX: number; originY: number } | null =
     null;
+  public pendingConfirm: PendingConfirmAction | null = null;
 
-  private gridOriginX = 24;
-  private gridOriginY = 48;
+  private externalPaused = false;
+
+  private gridOriginX = GRID_PAD;
+  private gridOriginY = GRID_PAD;
+  private worldWidth = 16 * TILE_SIZE + GRID_PAD * 2;
+  private worldHeight = 12 * TILE_SIZE + GRID_PAD * 2;
+  private fitZoom = 1;
 
   private floorGfx!: Phaser.GameObjects.Graphics;
   private buildingGfx!: Phaser.GameObjects.Graphics;
@@ -53,9 +89,27 @@ export class PrototypeBScene extends Phaser.Scene {
   private labelPool: Phaser.GameObjects.Text[] = [];
   private activeLabelCount = 0;
 
+  // Visual belt item tracking (purely visual — never alters simulation timing!)
+  private prevTransitMap = new Map<
+    number,
+    { id: number; state: ItemState; fromDir: Direction; toDir: Direction }
+  >();
+  private visualGlides = new Map<number, VisualGlide>();
+  private stallTimers = new Map<number, number>();
+
+  // Pointer, pan & pinch-zoom state
   private hoverTile: { x: number; y: number } | null = null;
   private isDraggingBelt = false;
   private lastDragTile: { x: number; y: number } | null = null;
+  private isPanning = false;
+  private panStartScreen = { x: 0, y: 0 };
+  private panStartScroll = { x: 0, y: 0 };
+  private panMovedDist = 0;
+  private pinchActive = false;
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1;
+  private pinchLastMid = { x: 0, y: 0 };
+
   private uiSyncAccum = 0;
   private animTime = 0;
 
@@ -66,40 +120,59 @@ export class PrototypeBScene extends Phaser.Scene {
   public initData(sim: PrototypeBSim, callbacks: SceneCallbacks): void {
     this.sim = sim;
     this.callbacks = callbacks;
+    this.worldWidth = this.sim.config.gridCols * TILE_SIZE + GRID_PAD * 2;
+    this.worldHeight = this.sim.config.gridRows * TILE_SIZE + GRID_PAD * 2;
+  }
+
+  public setExternalPaused(paused: boolean): void {
+    this.externalPaused = paused;
   }
 
   public create(): void {
-    this.computeGridOrigin();
+    this.input.addPointer(2); // Enable multi-touch for pinch-zoom
 
-    this.floorGfx = this.add.graphics();
-    this.buildingGfx = this.add.graphics();
-    this.itemGfx = this.add.graphics();
-    this.ghostGfx = this.add.graphics();
+    this.floorGfx = this.add.graphics().setDepth(0);
+    this.buildingGfx = this.add.graphics().setDepth(2);
+    this.itemGfx = this.add.graphics().setDepth(8);
+    this.ghostGfx = this.add.graphics().setDepth(14);
 
     this.input.mouse?.disableContextMenu();
     this.setupPointerEvents();
     this.setupResizeHandling();
 
     this.drawFloor();
+    this.fitCameraToGrid();
   }
 
-  private computeGridOrigin(): void {
-    const gridW = this.sim.config.gridCols * TILE_SIZE;
-    const gridH = this.sim.config.gridRows * TILE_SIZE;
-    this.gridOriginX = Math.floor((this.scale.width - gridW) / 2);
-    this.gridOriginY = Math.floor((this.scale.height - gridH) / 2) + 12;
+  public fitCameraToGrid(): void {
+    const cam = this.cameras?.main;
+    if (!cam) return;
+    const viewW = Math.max(100, this.scale.width);
+    const viewH = Math.max(100, this.scale.height);
+    cam.setSize(viewW, viewH);
+    this.fitZoom = Math.min(viewW / this.worldWidth, viewH / this.worldHeight);
+    cam.setZoom(this.fitZoom);
+    cam.centerOn(this.worldWidth / 2, this.worldHeight / 2);
+  }
+
+  public zoomBy(factor: number): void {
+    const cam = this.cameras?.main;
+    if (!cam) return;
+    const minZoom = this.fitZoom * 0.72;
+    const maxZoom = Math.max(2.2, this.fitZoom * 2.6);
+    cam.setZoom(Phaser.Math.Clamp(cam.zoom * factor, minZoom, maxZoom));
   }
 
   private setupResizeHandling(): void {
     this.scale.on('resize', () => {
-      this.computeGridOrigin();
-      this.drawFloor();
+      this.fitCameraToGrid();
+      window.requestAnimationFrame(() => this.fitCameraToGrid());
     });
   }
 
-  private worldToTile(px: number, py: number): { x: number; y: number } | null {
-    const tx = Math.floor((px - this.gridOriginX) / TILE_SIZE);
-    const ty = Math.floor((py - this.gridOriginY) / TILE_SIZE);
+  private worldToTile(wx: number, wy: number): { x: number; y: number } | null {
+    const tx = Math.floor((wx - this.gridOriginX) / TILE_SIZE);
+    const ty = Math.floor((wy - this.gridOriginY) / TILE_SIZE);
     if (!this.sim.inBounds(tx, ty)) return null;
     return { x: tx, y: ty };
   }
@@ -111,8 +184,38 @@ export class PrototypeBScene extends Phaser.Scene {
     };
   }
 
+  public clearVisualTrackers(): void {
+    this.prevTransitMap.clear();
+    this.visualGlides.clear();
+    this.stallTimers.clear();
+  }
+
+  private setPendingConfirm(next: PendingConfirmAction | null): void {
+    this.pendingConfirm = next;
+    this.callbacks.onPendingConfirmChange?.(next);
+  }
+
+  public confirmPendingAction(): void {
+    const p = this.pendingConfirm;
+    if (!p) return;
+    this.setPendingConfirm(null);
+    if (p.kind === 'demolish') {
+      this.executeDemolish(p.x, p.y);
+    } else if (p.kind === 'move_place' && this.movingBlueprint) {
+      this.executeMovePlace(p.x, p.y);
+    }
+  }
+
+  public cancelPendingAction(): void {
+    const p = this.pendingConfirm;
+    this.setPendingConfirm(null);
+    if (p?.kind === 'move_place' && this.movingBlueprint) {
+      this.cancelMoveRestore();
+    }
+  }
+
   public setTool(tool: ToolMode): void {
-    // If cancelling mid-move, restore blueprint to original tile safely
+    this.setPendingConfirm(null);
     if (this.movingBlueprint && tool !== 'move') {
       this.cancelMoveRestore();
     }
@@ -126,7 +229,7 @@ export class PrototypeBScene extends Phaser.Scene {
       if (b && b.type !== 'furnace') {
         const next = this.sim.rotateBuilding(b.id);
         if (next !== null) {
-          this.callbacks.onToast(`已旋轉建築方向`);
+          this.callbacks.onToast('已旋轉建築方向');
           this.callbacks.onTelemetryTick();
         }
         return;
@@ -141,24 +244,68 @@ export class PrototypeBScene extends Phaser.Scene {
     const { blueprint, originX, originY } = this.movingBlueprint;
     this.sim.placeMovedBlueprint(blueprint, originX, originY, blueprint.dir);
     this.movingBlueprint = null;
+    this.setPendingConfirm(null);
     this.callbacks.onToast('已取消搬移，建築無損歸位');
   }
 
-  private setupPointerEvents(): void {
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
-      const tile = this.worldToTile(p.x, p.y);
-      this.hoverTile = tile;
+  private isTouchConfirmNeeded(p: Phaser.Input.Pointer): boolean {
+    return (
+      p.wasTouch ||
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      window.innerWidth < 1024
+    );
+  }
 
-      if (this.isDraggingBelt && tile && this.activeTool === 'belt') {
-        this.handleBeltDrag(tile);
-      }
-    });
+  private getActiveTouchPointers(): Phaser.Input.Pointer[] {
+    const out: Phaser.Input.Pointer[] = [];
+    const candidates = [this.input.pointer1, this.input.pointer2, this.input.pointer3];
+    for (const pt of candidates) {
+      if (pt && pt.isDown) out.push(pt);
+    }
+    return out;
+  }
+
+  private setupPointerEvents(): void {
+    // Mouse wheel zoom on desktop
+    this.input.on(
+      'wheel',
+      (
+        _p: Phaser.Input.Pointer,
+        _gos: Phaser.GameObjects.GameObject[],
+        _dx: number,
+        dy: number,
+      ) => {
+        if (Math.abs(dy) < 1) return;
+        this.zoomBy(dy > 0 ? 0.9 : 1.11);
+      },
+    );
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      const tile = this.worldToTile(p.x, p.y);
+      // Check two-finger pinch start
+      const activePts = this.getActiveTouchPointers();
+      if (activePts.length >= 2) {
+        this.isDraggingBelt = false;
+        this.isPanning = false;
+        this.pinchActive = true;
+        const [p1, p2] = activePts;
+        this.pinchStartDist = Math.max(10, Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y));
+        this.pinchStartZoom = this.cameras.main.zoom;
+        this.pinchLastMid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+        return;
+      }
 
-      // Right-click: cancel move / return to select / quick demolish in select mode
+      // Middle mouse button pans camera directly
+      if (p.middleButtonDown()) {
+        this.isPanning = true;
+        this.panMovedDist = 0;
+        this.panStartScreen = { x: p.x, y: p.y };
+        this.panStartScroll = { x: this.cameras.main.scrollX, y: this.cameras.main.scrollY };
+        return;
+      }
+
+      // Right-click (desktop): cancel move / return to select / quick demolish in select mode
       if (p.rightButtonDown()) {
+        this.setPendingConfirm(null);
         if (this.movingBlueprint) {
           this.cancelMoveRestore();
           this.setTool('select');
@@ -168,28 +315,30 @@ export class PrototypeBScene extends Phaser.Scene {
           this.setTool('select');
           return;
         }
-        if (tile) {
-          this.tryDemolish(tile.x, tile.y);
-        }
+        const tile = this.worldToTile(p.worldX, p.worldY);
+        if (tile) this.executeDemolish(tile.x, tile.y);
         return;
       }
 
+      // Select mode supports single-finger drag-to-pan; tap (<10px movement) selects tile on pointerup!
+      if (this.activeTool === 'select') {
+        this.isPanning = true;
+        this.panMovedDist = 0;
+        this.panStartScreen = { x: p.x, y: p.y };
+        this.panStartScroll = { x: this.cameras.main.scrollX, y: this.cameras.main.scrollY };
+        return;
+      }
+
+      const tile = this.worldToTile(p.worldX, p.worldY);
       if (!tile) return;
 
-      if (this.activeTool === 'select') {
-        const b = this.sim.getBuildingAt(tile.x, tile.y);
-        this.selectedBuildingId = b ? b.id : null;
-        this.callbacks.onSelectBuilding(this.selectedBuildingId);
-        return;
-      }
-
       if (this.activeTool === 'demolish') {
-        this.tryDemolish(tile.x, tile.y);
+        this.handleDemolishTap(tile.x, tile.y, p);
         return;
       }
 
       if (this.activeTool === 'move') {
-        this.handleMoveClick(tile.x, tile.y);
+        this.handleMoveClick(tile.x, tile.y, p);
         return;
       }
 
@@ -203,7 +352,69 @@ export class PrototypeBScene extends Phaser.Scene {
       this.tryPlaceBuilding(this.activeTool, tile.x, tile.y, this.buildDir);
     });
 
-    this.input.on('pointerup', () => {
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      // Two-finger pinch-zoom & pan
+      if (this.pinchActive) {
+        const activePts = this.getActiveTouchPointers();
+        if (activePts.length >= 2) {
+          const [p1, p2] = activePts;
+          const dist = Math.max(10, Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y));
+          const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          const cam = this.cameras.main;
+          const minZoom = this.fitZoom * 0.72;
+          const maxZoom = Math.max(2.2, this.fitZoom * 2.6);
+          cam.setZoom(Phaser.Math.Clamp(this.pinchStartZoom * (dist / this.pinchStartDist), minZoom, maxZoom));
+          cam.scrollX -= (mid.x - this.pinchLastMid.x) / cam.zoom;
+          cam.scrollY -= (mid.y - this.pinchLastMid.y) / cam.zoom;
+          this.pinchLastMid = mid;
+        }
+        return;
+      }
+
+      if (this.isPanning && p.isDown) {
+        const dx = p.x - this.panStartScreen.x;
+        const dy = p.y - this.panStartScreen.y;
+        this.panMovedDist = Math.max(this.panMovedDist, Math.hypot(dx, dy));
+        if (this.panMovedDist > 6) {
+          const cam = this.cameras.main;
+          cam.scrollX = this.panStartScroll.x - dx / cam.zoom;
+          cam.scrollY = this.panStartScroll.y - dy / cam.zoom;
+        }
+        return;
+      }
+
+      const tile = this.worldToTile(p.worldX, p.worldY);
+      this.hoverTile = tile;
+
+      if (this.isDraggingBelt && tile && this.activeTool === 'belt') {
+        this.handleBeltDrag(tile);
+      }
+    });
+
+    this.input.on('pointerup', (p: Phaser.Input.Pointer) => {
+      if (this.pinchActive) {
+        if (this.getActiveTouchPointers().length < 2) {
+          this.pinchActive = false;
+        }
+        return;
+      }
+
+      if (this.isPanning) {
+        const wasTap = this.panMovedDist < 10 && !p.middleButtonReleased();
+        this.isPanning = false;
+        if (wasTap && this.activeTool === 'select') {
+          const tile = this.worldToTile(p.worldX, p.worldY);
+          if (tile) {
+            const b = this.sim.getBuildingAt(tile.x, tile.y);
+            this.selectedBuildingId = b ? b.id : null;
+            this.callbacks.onSelectBuilding(this.selectedBuildingId);
+          } else {
+            this.selectedBuildingId = null;
+            this.callbacks.onSelectBuilding(null);
+          }
+        }
+      }
+
       this.isDraggingBelt = false;
       this.lastDragTile = null;
     });
@@ -225,7 +436,6 @@ export class PrototypeBScene extends Phaser.Scene {
       else if (dy === 1) dir = 2;
       else if (dy === -1) dir = 0;
 
-      // Orient previous belt tile smoothly toward this new tile
       const prevB = this.sim.getBuildingAt(this.lastDragTile.x, this.lastDragTile.y);
       if (prevB && prevB.type === 'belt') {
         prevB.dir = dir;
@@ -263,7 +473,34 @@ export class PrototypeBScene extends Phaser.Scene {
     }
   }
 
-  private tryDemolish(x: number, y: number): void {
+  private handleDemolishTap(x: number, y: number, p: Phaser.Input.Pointer): void {
+    const b = this.sim.getBuildingAt(x, y);
+    if (!b) {
+      this.setPendingConfirm(null);
+      return;
+    }
+    if (b.type === 'furnace') {
+      this.callbacks.onToast('爐火不可拆除或搬移', 'err');
+      return;
+    }
+    if (b.type === 'unload' || b.type === 'warehouse') {
+      this.callbacks.onToast('卸貨口與倉庫口不可刪除，請使用「搬移」無損換位', 'warn');
+      return;
+    }
+
+    if (this.isTouchConfirmNeeded(p)) {
+      this.setPendingConfirm({
+        kind: 'demolish',
+        x,
+        y,
+        label: `確認拆除「${BUILDING_SHORT_NAME[b.type]}」(${x},${y})？`,
+      });
+      return;
+    }
+    this.executeDemolish(x, y);
+  }
+
+  private executeDemolish(x: number, y: number): void {
     const b = this.sim.getBuildingAt(x, y);
     if (!b) return;
     const wasSelected = b.id === this.selectedBuildingId;
@@ -280,7 +517,7 @@ export class PrototypeBScene extends Phaser.Scene {
     this.callbacks.onToast(`已無損拆除${extra}`);
   }
 
-  private handleMoveClick(x: number, y: number): void {
+  private handleMoveClick(x: number, y: number, p: Phaser.Input.Pointer): void {
     if (!this.movingBlueprint) {
       const res = this.sim.pickUpForMove(x, y);
       if (!res.ok || !res.blueprint) {
@@ -290,10 +527,33 @@ export class PrototypeBScene extends Phaser.Scene {
       this.movingBlueprint = { blueprint: res.blueprint, originX: x, originY: y };
       this.buildDir = res.blueprint.dir;
       this.callbacks.onDirChange(this.buildDir);
-      this.callbacks.onToast('已拾取建築（設定與緩衝完整保留），點選空地放下或按 R 旋轉');
+      this.callbacks.onToast(
+        `已拾取「${BUILDING_SHORT_NAME[res.blueprint.type]}」（設定與緩衝保留），請點空地放置`,
+      );
       return;
     }
 
+    const canPlace = this.sim.canPlaceAt(this.movingBlueprint.blueprint.type, x, y);
+    if (!canPlace.ok) {
+      this.callbacks.onToast(canPlace.reason || '無法放於此處', 'warn');
+      return;
+    }
+
+    if (this.isTouchConfirmNeeded(p)) {
+      this.setPendingConfirm({
+        kind: 'move_place',
+        x,
+        y,
+        label: `放置「${BUILDING_SHORT_NAME[this.movingBlueprint.blueprint.type]}」於 (${x},${y})？`,
+      });
+      return;
+    }
+
+    this.executeMovePlace(x, y);
+  }
+
+  private executeMovePlace(x: number, y: number): void {
+    if (!this.movingBlueprint) return;
     const placed = this.sim.placeMovedBlueprint(
       this.movingBlueprint.blueprint,
       x,
@@ -314,16 +574,76 @@ export class PrototypeBScene extends Phaser.Scene {
     const clampedDeltaSec = Math.min(deltaMs / 1000, 0.1);
     this.animTime += clampedDeltaSec;
 
-    if (this.speedMultiplier > 0) {
+    if (!this.externalPaused && this.speedMultiplier > 0) {
       this.sim.step(clampedDeltaSec * this.speedMultiplier);
     }
 
+    this.updateVisualBeltTrackers(clampedDeltaSec);
     this.renderFrame();
 
     this.uiSyncAccum += clampedDeltaSec;
     if (this.uiSyncAccum >= 0.1) {
       this.uiSyncAccum = 0;
       this.callbacks.onTelemetryTick();
+    }
+  }
+
+  /**
+   * Purely visual tracker so items remain unmistakable on conveyor belts even at 10x speed,
+   * and stalled/jammed tiles pulse clearly so bottlenecks are readable without telemetry.
+   */
+  private updateVisualBeltTrackers(dtReal: number): void {
+    const activeIds = new Set<number>();
+    const all = this.sim.getAllBuildings();
+
+    for (const b of all) {
+      if (b.type !== 'belt' && b.type !== 'splitter') continue;
+      activeIds.add(b.id);
+
+      const prev = this.prevTransitMap.get(b.id);
+      const curr = b.transitItem;
+
+      // Detect an item just exited this tile (or cycled through within a single 10x frame!)
+      if (prev && (!curr || curr.id !== prev.id)) {
+        // Keep a brief real-time glide trail at accelerated speeds so eyes track flow easily
+        const glideDur = this.speedMultiplier >= 4 ? 0.36 : 0.14;
+        this.visualGlides.set(b.id, {
+          state: prev.state,
+          fromDir: prev.fromDir,
+          toDir: prev.toDir,
+          elapsedRealSec: 0,
+          durationRealSec: glideDur,
+        });
+      }
+
+      if (curr) {
+        const fromD: Direction =
+          b.transitFromDir !== null ? b.transitFromDir : (((b.dir + 2) % 4) as Direction);
+        this.prevTransitMap.set(b.id, {
+          id: curr.id,
+          state: curr.state,
+          fromDir: fromD,
+          toDir: b.dir,
+        });
+      } else {
+        this.prevTransitMap.delete(b.id);
+      }
+
+      // Stall detector: item sitting at end of belt/splitter waiting for downstream
+      const isStalled = curr !== null && b.transitProgress >= 0.97;
+      if (isStalled) {
+        this.stallTimers.set(b.id, (this.stallTimers.get(b.id) ?? 0) + dtReal);
+      } else {
+        this.stallTimers.set(b.id, 0);
+      }
+    }
+
+    // Advance & prune visual glides
+    for (const [id, g] of this.visualGlides.entries()) {
+      g.elapsedRealSec += dtReal;
+      if (!activeIds.has(id) || g.elapsedRealSec >= g.durationRealSec) {
+        this.visualGlides.delete(id);
+      }
     }
   }
 
@@ -348,7 +668,7 @@ export class PrototypeBScene extends Phaser.Scene {
           color,
         })
         .setOrigin(0.5)
-        .setDepth(10);
+        .setDepth(12);
       this.labelPool.push(lbl);
     }
     this.activeLabelCount++;
@@ -386,7 +706,7 @@ export class PrototypeBScene extends Phaser.Scene {
         const ring = this.sim.getHeatRing(x, y);
 
         let fill = 0x0e1928;
-        let fillAlpha = 0.92;
+        let fillAlpha = 0.94;
         let border = 0x1e2e45;
         let borderAlpha = 0.6;
 
@@ -395,17 +715,14 @@ export class PrototypeBScene extends Phaser.Scene {
           border = 0xf97316;
           borderAlpha = 0.7;
         } else if (ring === 1) {
-          // Ring 1: Overheat zone (v0.1 off, shown visually on floor)
           fill = 0x241711;
           border = 0xf97316;
           borderAlpha = 0.35;
         } else if (ring <= this.sim.config.heatZoneGoldenMaxRing) {
-          // Rings 2..5: Golden zone
           fill = 0x16222c;
           border = 0xcab151;
           borderAlpha = 0.22;
         } else {
-          // Ring 6+: Cold outer zone
           fill = 0x0b1524;
           border = 0x38bdf8;
           borderAlpha = 0.16;
@@ -418,7 +735,6 @@ export class PrototypeBScene extends Phaser.Scene {
       }
     }
 
-    // Highlight Golden Heat Zone outer border
     const fx = this.sim.config.furnaceOriginX;
     const fy = this.sim.config.furnaceOriginY;
     const gLeft = Math.max(0, fx - 5);
@@ -433,7 +749,6 @@ export class PrototypeBScene extends Phaser.Scene {
       (gBottom - gTop + 1) * TILE_SIZE - 2,
     );
 
-    // Highlight Overheat ring 1 outline around 2x2 furnace
     g.lineStyle(1.5, 0xf97316, 0.45);
     g.strokeRect(
       this.gridOriginX + (fx - 1) * TILE_SIZE + 1,
@@ -441,6 +756,24 @@ export class PrototypeBScene extends Phaser.Scene {
       4 * TILE_SIZE - 2,
       4 * TILE_SIZE - 2,
     );
+  }
+
+  /** Detect whether a belt tile is rate-limiting an upstream Unload/Splitter that still has cargo */
+  private isBeltSaturated(b: Building): boolean {
+    if (b.type !== 'belt' || b.acceptCooldownSec <= 0.1) return false;
+    const dirs: Direction[] = [0, 1, 2, 3];
+    for (const d of dirs) {
+      if (d === b.dir) continue;
+      const delta = DIR_DELTA[d];
+      const neighbor = this.sim.getBuildingAt(b.x + delta.dx, b.y + delta.dy);
+      if (!neighbor) continue;
+      if (neighbor.type === 'unload' && neighbor.outputBuffer.length > 0) return true;
+      if (neighbor.type === 'splitter' && neighbor.transitItem !== null) return true;
+      if (neighbor.type === 'belt' && neighbor.transitItem !== null && neighbor.transitProgress >= 0.95) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private renderFrame(): void {
@@ -465,14 +798,22 @@ export class PrototypeBScene extends Phaser.Scene {
       }
     }
 
-    // Pass 3: Moving Items on Belts & Splitters
+    // Pass 3: High-contrast moving & stalled items on Belts & Splitters (depth 8)
     for (const b of buildings) {
-      if ((b.type === 'belt' || b.type === 'splitter') && b.transitItem) {
-        this.drawTransitItem(b, b.transitItem);
+      if (b.type !== 'belt' && b.type !== 'splitter') continue;
+      if (b.transitItem) {
+        const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
+        this.drawTransitItem(b, b.transitItem.state, b.transitProgress, b.transitFromDir, stalled);
+      } else {
+        const glide = this.visualGlides.get(b.id);
+        if (glide) {
+          const t = Math.min(1, glide.elapsedRealSec / glide.durationRealSec);
+          this.drawTransitItem(b, glide.state, 0.2 + t * 0.8, glide.fromDir, false, 0.92);
+        }
       }
     }
 
-    // Pass 4: Blueprint / Move / Hover Ghost
+    // Pass 4: Blueprint / Move / Confirm Highlight Ghost
     this.drawGhost();
 
     this.hideUnusedLabels();
@@ -481,6 +822,7 @@ export class PrototypeBScene extends Phaser.Scene {
   private drawBuilding(b: Building): void {
     const g = this.buildingGfx;
     const isSelected = b.id === this.selectedBuildingId;
+    const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 6.0);
 
     if (b.type === 'furnace') {
       const px = this.gridOriginX + b.x * TILE_SIZE;
@@ -489,25 +831,22 @@ export class PrototypeBScene extends Phaser.Scene {
       const cx = px + size / 2;
       const cy = py + size / 2;
 
-      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 3.2);
-      const beaconFrac = (this.sim.beaconKw - 15) / 10; // 0..1
+      const slowPulse = 0.5 + 0.5 * Math.sin(this.animTime * 3.2);
+      const beaconFrac = (this.sim.beaconKw - 15) / 10;
       const auraColor = this.sim.isThrottled ? 0xf97316 : 0xfbbf24;
 
-      // Warm thermal aura
-      g.fillStyle(auraColor, 0.08 + beaconFrac * 0.08 + pulse * 0.04);
-      g.fillCircle(cx, cy, size * 0.72);
+      g.fillStyle(auraColor, 0.09 + beaconFrac * 0.08 + slowPulse * 0.04);
+      g.fillCircle(cx, cy, size * 0.74);
 
-      // Steel housing
       g.fillStyle(0x2a1810, 1);
       g.fillRoundedRect(px + 4, py + 4, size - 8, size - 8, 12);
-      g.lineStyle(isSelected ? 3 : 2, isSelected ? 0x38bdf8 : 0xf97316, 1);
+      g.lineStyle(isSelected ? 3 : 2.2, isSelected ? 0x38bdf8 : 0xf97316, 1);
       g.strokeRoundedRect(px + 4, py + 4, size - 8, size - 8, 12);
 
-      // Molten reactor core
       g.fillStyle(0xea580c, 0.9);
-      g.fillCircle(cx, cy - 4, 24 + pulse * 2);
+      g.fillCircle(cx, cy - 4, 24 + slowPulse * 2);
       g.fillStyle(0xfef08a, 0.92);
-      g.fillCircle(cx, cy - 4, 13 + pulse * 1.5);
+      g.fillCircle(cx, cy - 4, 13 + slowPulse * 1.5);
 
       this.acquireLabel(cx, cy - 28, '核心爐火 Lv1', '#fde68a', '11px');
       this.acquireLabel(
@@ -516,7 +855,7 @@ export class PrototypeBScene extends Phaser.Scene {
         `信標 ${this.sim.beaconKw.toFixed(1)}kW`,
         this.sim.isThrottled ? '#fed7aa' : '#fef08a',
         '11px',
-        'rgba(11,18,28,0.8)',
+        this.sim.isThrottled ? '#9a3412' : 'rgba(11,18,28,0.85)',
       );
       return;
     }
@@ -527,38 +866,61 @@ export class PrototypeBScene extends Phaser.Scene {
     const cy = py + TILE_SIZE / 2;
 
     if (b.type === 'belt') {
-      g.fillStyle(0x1e2c3e, 0.95);
-      g.fillRoundedRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10, 6);
-      g.lineStyle(isSelected ? 2 : 1, isSelected ? 0x38bdf8 : 0x3c526e, 0.95);
-      g.strokeRoundedRect(px + 5, py + 5, TILE_SIZE - 10, TILE_SIZE - 10, 6);
+      const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
+      const saturated = !stalled && this.isBeltSaturated(b);
 
-      // Animated directional chevrons
+      const bg = stalled ? 0x451a22 : saturated ? 0x332414 : 0x1b293b;
+      const borderCol = isSelected
+        ? 0x38bdf8
+        : stalled
+          ? 0xf43f5e
+          : saturated
+            ? 0xf59e0b
+            : 0x3c526e;
+      const borderW = isSelected || stalled ? 2.4 : saturated ? 1.8 : 1;
+
+      g.fillStyle(bg, 0.96);
+      g.fillRoundedRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
+      g.lineStyle(borderW, borderCol, stalled ? 0.65 + pulse * 0.35 : 0.95);
+      g.strokeRoundedRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
+
+      // Animated directional chevrons (freeze when stalled so jam is instantly obvious!)
       const delta = DIR_DELTA[b.dir];
-      const offset = ((this.animTime * 22 * Math.max(0.25, Math.min(2, this.speedMultiplier))) % 14) - 7;
-      this.drawChevron(g, cx + delta.dx * offset, cy + delta.dy * offset, b.dir, 7, 0x64748b);
+      const animSpeed = stalled ? 0 : Math.max(0.3, Math.min(2.2, this.speedMultiplier));
+      const offset = stalled ? 0 : ((this.animTime * 22 * animSpeed) % 14) - 7;
+      const chevCol = stalled ? 0xfb7185 : saturated ? 0xfbbf24 : 0x64748b;
+      this.drawChevron(g, cx + delta.dx * offset, cy + delta.dy * offset, b.dir, 7, chevCol);
       this.drawChevron(
         g,
         cx + delta.dx * (offset - 12),
         cy + delta.dy * (offset - 12),
         b.dir,
         5,
-        0x475569,
+        stalled ? 0xbe123c : 0x475569,
       );
 
       if (b.warningText) {
-        this.acquireLabel(cx, py + 8, '!', '#fecdd3', '11px', '#9f1239');
+        this.acquireLabel(cx, py + 9, '僅成品', '#fecdd3', '9px', '#9f1239');
+      } else if (stalled) {
+        this.acquireLabel(cx, py + 9, '堵塞', '#fecdd3', '9px', '#9f1239');
+      } else if (saturated) {
+        this.acquireLabel(cx, py + 9, '限6/m', '#fde68a', '9px', '#78350f');
       }
       return;
     }
 
     if (b.type === 'splitter') {
       const isPrio = b.splitterMode === 'priority';
-      g.fillStyle(isPrio ? 0x2a243b : 0x1e3247, 1);
+      const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
+      g.fillStyle(stalled ? 0x451a22 : isPrio ? 0x2a243b : 0x1e3247, 1);
       g.fillRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
-      g.lineStyle(isSelected ? 2.5 : 1.5, isSelected ? 0x38bdf8 : isPrio ? 0xfbbf24 : 0x60a5fa, 1);
+      g.lineStyle(
+        isSelected || stalled ? 2.5 : 1.6,
+        isSelected ? 0x38bdf8 : stalled ? 0xf43f5e : isPrio ? 0xfbbf24 : 0x60a5fa,
+        1,
+      );
       g.strokeRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
 
-      // Draw arrows for outputs; highlight priority output in bright gold
       const sides: Array<'front' | 'left' | 'right'> = ['front', 'left', 'right'];
       for (const side of sides) {
         const outDir = this.sim.getSplitterOutputDir(b, side);
@@ -574,21 +936,28 @@ export class PrototypeBScene extends Phaser.Scene {
         );
       }
 
-      this.acquireLabel(cx, cy, isPrio ? '優' : '平', isPrio ? '#fde047' : '#bae6fd', '12px');
+      if (stalled) {
+        this.acquireLabel(cx, py + 9, '堵塞', '#fecdd3', '9px', '#9f1239');
+      }
+      this.acquireLabel(cx, cy + 12, isPrio ? '優先' : '平均', isPrio ? '#fde047' : '#bae6fd', '9px');
       return;
     }
 
     if (b.type === 'unload') {
+      const congested = b.outputBuffer.length >= 24 && b.status === 'blocked_output';
       g.fillStyle(0x0c344d, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 2, isSelected ? 0xffffff : 0x38bdf8, 1);
+      g.lineStyle(
+        isSelected || congested ? 2.5 : 2,
+        isSelected ? 0xffffff : congested ? 0xf59e0b : 0x38bdf8,
+        1,
+      );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
-      // Capacity bar
       const fillRatio = b.outputBuffer.length / this.sim.config.unloadStagingCapacity;
       g.fillStyle(0x082f49, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 10, TILE_SIZE - 12, 5);
-      g.fillStyle(0x38bdf8, 1);
+      g.fillStyle(congested ? 0xf59e0b : 0x38bdf8, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 10, (TILE_SIZE - 12) * fillRatio, 5);
 
       this.acquireLabel(cx, cy - 9, '卸貨口', '#bae6fd', '10px');
@@ -609,25 +978,27 @@ export class PrototypeBScene extends Phaser.Scene {
 
     if (b.type === 'thawer') {
       const isFast = b.thawMode === 'fast';
+      const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
+      const outFull = b.outputBuffer.length >= this.sim.config.machineOutputBuffer;
+      const alertBorder = outFull ? 0xf43f5e : inFull ? 0xf59e0b : isFast ? 0xfb7185 : 0x22d3ee;
+
       g.fillStyle(isFast ? 0x3a1c28 : 0x123244, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
       g.lineStyle(
-        isSelected ? 2.5 : 1.8,
-        isSelected ? 0xffffff : isFast ? 0xfb7185 : 0x22d3ee,
-        1,
+        isSelected || inFull || outFull ? 2.5 : 1.8,
+        isSelected ? 0xffffff : alertBorder,
+        inFull || outFull ? 0.65 + pulse * 0.35 : 1,
       );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
-      // Output direction notch
       this.drawPortTriangle(g, cx, cy, b.dir, 0x22d3ee);
 
-      // Progress bar with 50% reveal tick!
+      // Progress bar with 50% reveal tick
       const barW = TILE_SIZE - 12;
       g.fillStyle(0x0b121c, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 11, barW, 6);
       g.fillStyle(isFast ? 0xfb7185 : 0x38bdf8, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
-      // 50% reveal marker line
       g.lineStyle(1.5, 0xfef08a, 0.9);
       g.lineBetween(
         px + 6 + barW * 0.5,
@@ -636,53 +1007,67 @@ export class PrototypeBScene extends Phaser.Scene {
         py + TILE_SIZE - 4,
       );
 
-      // Buffer pips (top-left input 3, top-right output 3)
-      this.drawBufferPips(g, px + 6, py + 6, b.inputBuffer.length, 0x7dd3fc);
-      this.drawBufferPips(g, px + TILE_SIZE - 18, py + 6, b.outputBuffer.length, 0x34d399);
+      // Visual mini buffer trays (input left, output right) with full highlight!
+      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0x7dd3fc);
+      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 5, b.outputBuffer, outFull, 0x22d3ee);
 
       const revealTag = b.activeItem?.revealed ? '★' : '';
       this.acquireLabel(
         cx,
-        cy - 2,
+        cy + 1,
         `解凍${isFast ? '快' : '慢'}${revealTag}`,
         isFast ? '#fecdd3' : '#cffafe',
         '10px',
       );
-      this.drawStatusPill(cx, py + 15, b.status);
+      this.drawStatusPill(cx, py + 17, b.status, inFull);
       return;
     }
 
     if (b.type === 'processor') {
+      const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
+      const outFull = b.outputBuffer.length >= this.sim.config.machineOutputBuffer;
+      const slagFull = b.slagBuffer.length >= this.sim.config.machineOutputBuffer;
+      const alertBorder =
+        slagFull || outFull ? 0xf43f5e : inFull ? 0xf59e0b : 0xa78bfa;
+
       g.fillStyle(0x28213d, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 1.8, isSelected ? 0xffffff : 0xa78bfa, 1);
+      g.lineStyle(
+        isSelected || inFull || outFull || slagFull ? 2.5 : 1.8,
+        isSelected ? 0xffffff : alertBorder,
+        inFull || outFull || slagFull ? 0.65 + pulse * 0.35 : 1,
+      );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
       // Product output port (Gold) + Dedicated Slag output port (Orange)
       this.drawPortTriangle(g, cx, cy, b.dir, 0xfbbf24);
       this.drawPortTriangle(g, cx, cy, this.sim.getProcessorSlagDir(b), 0xea580c);
 
-      // Progress bar
       const barW = TILE_SIZE - 12;
       g.fillStyle(0x0b121c, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 11, barW, 6);
       g.fillStyle(0xc084fc, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
 
-      // Input pips (cyan), Product out pips (gold), Slag out pips (orange)
-      this.drawBufferPips(g, px + 6, py + 6, b.inputBuffer.length, 0x22d3ee);
-      this.drawBufferPips(g, px + TILE_SIZE - 18, py + 6, b.outputBuffer.length, 0xfbbf24);
-      this.drawBufferPips(g, px + TILE_SIZE - 18, py + 12, b.slagBuffer.length, 0xea580c);
+      // Input tray (left), Product out tray (top-right), Slag out tray (mid-right)
+      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0x22d3ee);
+      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 5, b.outputBuffer, outFull, 0xfbbf24);
+      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 13, b.slagBuffer, slagFull, 0xea580c);
 
-      this.acquireLabel(cx, cy - 2, '加工機', '#ede9fe', '10px');
-      this.drawStatusPill(cx, py + 16, b.status);
+      this.acquireLabel(cx, cy + 2, '加工機', '#ede9fe', '10px');
+      this.drawStatusPill(cx, py + 18, b.status, inFull);
       return;
     }
 
     if (b.type === 'recycler') {
+      const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
       g.fillStyle(0x0f3229, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 1.8, isSelected ? 0xffffff : 0x34d399, 1);
+      g.lineStyle(
+        isSelected || inFull ? 2.5 : 1.8,
+        isSelected ? 0xffffff : inFull ? 0xf59e0b : 0x34d399,
+        1,
+      );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
       const barW = TILE_SIZE - 12;
@@ -691,53 +1076,115 @@ export class PrototypeBScene extends Phaser.Scene {
       g.fillStyle(0x34d399, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
 
-      this.drawBufferPips(g, px + 6, py + 6, b.inputBuffer.length, 0xea580c);
+      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0xea580c);
 
-      this.acquireLabel(cx, cy - 5, '回收機', '#a7f3d0', '10px');
+      this.acquireLabel(cx, cy - 3, '回收機', '#a7f3d0', '10px');
       this.acquireLabel(
         cx,
-        cy + 7,
+        cy + 9,
         b.activeItem ? '-6kW' : '待命',
         b.activeItem ? '#6ee7b7' : '#94a3b8',
         '9px',
       );
+      if (inFull) {
+        this.acquireLabel(cx, py + 15, '入滿3/3', '#fde68a', '8px', '#78350f');
+      }
       return;
     }
 
     if (b.type === 'vent') {
-      g.fillStyle(0x3a2013, 1);
+      const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
+      const heavyDraw = b.activePowerKw >= 7.5;
+      g.fillStyle(heavyDraw ? 0x4c1d13 : 0x3a2013, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 1.8, isSelected ? 0xffffff : 0xf97316, 1);
+      g.lineStyle(
+        isSelected || inFull || heavyDraw ? 2.5 : 1.8,
+        isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : 0xf97316,
+        1,
+      );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
-      this.drawBufferPips(g, px + 6, py + 6, b.inputBuffer.length, 0xea580c);
+      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0xea580c);
 
       const kwText = b.activeItem ? `${b.activePowerKw.toFixed(1)}kW` : '保底';
-      this.acquireLabel(cx, cy - 5, '排放口', '#fed7aa', '10px');
-      this.acquireLabel(cx, cy + 7, kwText, b.activeItem ? '#fdba74' : '#94a3b8', '9px');
+      this.acquireLabel(cx, cy - 3, '排放口', '#fed7aa', '10px');
+      this.acquireLabel(
+        cx,
+        cy + 9,
+        kwText,
+        heavyDraw ? '#fecdd3' : b.activeItem ? '#fdba74' : '#94a3b8',
+        '9px',
+      );
     }
   }
 
-  private drawBufferPips(
+  /** Draw 3 readable buffer slots showing actual queued item colors + full warning highlight */
+  private drawBufferTray(
     g: Phaser.GameObjects.Graphics,
     x: number,
     y: number,
-    count: number,
-    color: number,
+    items: SimItem[],
+    isFull: boolean,
+    fallbackColor: number,
   ): void {
+    // Tray backdrop when full
+    if (isFull) {
+      g.fillStyle(0xf43f5e, 0.35);
+      g.fillRoundedRect(x - 1.5, y - 1.5, 22, 9, 2);
+      g.lineStyle(1, 0xfb7185, 0.95);
+      g.strokeRoundedRect(x - 1.5, y - 1.5, 22, 9, 2);
+    }
     for (let i = 0; i < 3; i++) {
-      g.fillStyle(i < count ? color : 0x1e293b, i < count ? 1 : 0.7);
-      g.fillRect(x + i * 4.5, y, 3.2, 3.2);
+      const item = items[i];
+      if (item) {
+        const col = this.getItemFillColor(item.state) ?? fallbackColor;
+        g.fillStyle(col, 1);
+        g.fillRect(x + i * 6.5, y, 5.5, 5.5);
+        g.lineStyle(1, 0x060b14, 0.9);
+        g.strokeRect(x + i * 6.5, y, 5.5, 5.5);
+      } else {
+        g.fillStyle(0x0b121c, 0.85);
+        g.fillRect(x + i * 6.5, y, 5.5, 5.5);
+      }
     }
   }
 
-  private drawStatusPill(cx: number, y: number, status: Building['status']): void {
+  private getItemFillColor(state: ItemState): number {
+    switch (state) {
+      case 'frozen':
+        return 0x7dd3fc;
+      case 'thawed_intact':
+        return 0x22d3ee;
+      case 'thawed_damaged':
+        return 0xfb7185;
+      case 'finished':
+        return 0xfbbf24;
+      case 'slag':
+        return 0xf97316;
+    }
+  }
+
+  private drawStatusPill(
+    cx: number,
+    y: number,
+    status: Building['status'],
+    inFull = false,
+  ): void {
     if (status === 'blocked_slag') {
       this.acquireLabel(cx, y, '廢渣滿', '#fed7aa', '9px', '#9a3412');
     } else if (status === 'blocked_output') {
-      this.acquireLabel(cx, y, '回壓', '#fecdd3', '9px', '#9f1239');
+      this.acquireLabel(cx, y, '出滿回壓', '#fecdd3', '9px', '#9f1239');
     } else if (status === 'throttled') {
-      this.acquireLabel(cx, y, '降速', '#fef08a', '9px', '#854d0e');
+      this.acquireLabel(
+        cx,
+        y,
+        `降速${Math.round(this.sim.powerScale * 100)}%`,
+        '#fef08a',
+        '9px',
+        '#854d0e',
+      );
+    } else if (inFull) {
+      this.acquireLabel(cx, y, '入滿3/3', '#fde68a', '9px', '#92400e');
     }
   }
 
@@ -752,7 +1199,7 @@ export class PrototypeBScene extends Phaser.Scene {
     const px = cx + d.dx * (TILE_SIZE / 2 - 3);
     const py = cy + d.dy * (TILE_SIZE / 2 - 3);
     g.fillStyle(color, 1);
-    g.fillCircle(px, py, 4);
+    g.fillCircle(px, py, 4.2);
   }
 
   private drawChevron(
@@ -779,69 +1226,137 @@ export class PrototypeBScene extends Phaser.Scene {
     g.strokePath();
   }
 
-  private drawTransitItem(b: Building, item: SimItem): void {
+  /**
+   * High-contrast 5-type item rendering on belts & splitters:
+   * - frozen: icy blue square + white frost cross
+   * - thawed_intact: bright cyan diamond + white inner core
+   * - thawed_damaged: coral-red diamond + yellow warning slash
+   * - finished: radiant gold hexagon + white sparkle
+   * - slag: volcanic orange blob + glowing ember core
+   */
+  private drawTransitItem(
+    b: Building,
+    state: ItemState,
+    progress: number,
+    fromDir: Direction | null,
+    stalled: boolean,
+    alpha = 1,
+  ): void {
     const g = this.itemGfx;
     const { cx, cy } = this.tileCenter(b.x, b.y);
     const d = DIR_DELTA[b.dir];
-    const fromD = b.transitFromDir !== null ? DIR_DELTA[b.transitFromDir] : { dx: -d.dx, dy: -d.dy };
+    const fromD = fromDir !== null ? DIR_DELTA[fromDir] : { dx: -d.dx, dy: -d.dy };
 
     const startX = cx + fromD.dx * (TILE_SIZE * 0.42);
     const startY = cy + fromD.dy * (TILE_SIZE * 0.42);
-    const endX = cx + d.dx * (TILE_SIZE * 0.42);
-    const endY = cy + d.dy * (TILE_SIZE * 0.42);
+    const endX = cx + d.dx * (TILE_SIZE * 0.34);
+    const endY = cy + d.dy * (TILE_SIZE * 0.34);
 
-    const t = b.transitProgress;
+    const t = Phaser.Math.Clamp(progress, 0, 1);
     const ix = Phaser.Math.Linear(startX, endX, t);
     const iy = Phaser.Math.Linear(startY, endY, t);
 
-    if (item.state === 'frozen') {
-      g.fillStyle(0x7dd3fc, 1);
-      g.fillRoundedRect(ix - 6, iy - 6, 12, 12, 2);
-      g.lineStyle(1.5, 0xe0f2fe, 1);
-      g.strokeRoundedRect(ix - 6, iy - 6, 12, 12, 2);
-    } else if (item.state === 'thawed_intact') {
-      g.fillStyle(0x22d3ee, 1);
-      g.fillPoints(
-        [
-          new Phaser.Geom.Point(ix, iy - 7),
-          new Phaser.Geom.Point(ix + 7, iy),
-          new Phaser.Geom.Point(ix, iy + 7),
-          new Phaser.Geom.Point(ix - 7, iy),
-        ],
-        true,
-      );
-    } else if (item.state === 'thawed_damaged') {
-      g.fillStyle(0xfb7185, 1);
-      g.fillPoints(
-        [
-          new Phaser.Geom.Point(ix, iy - 7),
-          new Phaser.Geom.Point(ix + 7, iy),
-          new Phaser.Geom.Point(ix, iy + 7),
-          new Phaser.Geom.Point(ix - 7, iy),
-        ],
-        true,
-      );
-    } else if (item.state === 'finished') {
-      g.fillStyle(0xfbbf24, 1);
-      g.fillCircle(ix, iy, 7);
-      g.lineStyle(1.5, 0xfef9c3, 1);
-      g.strokeCircle(ix, iy, 7);
-    } else if (item.state === 'slag') {
-      g.fillStyle(0xea580c, 1);
-      g.fillCircle(ix, iy, 5.5);
-      g.lineStyle(1.2, 0xfdba74, 0.9);
-      g.strokeCircle(ix, iy, 5.5);
+    // Pulsing jam halo if stalled
+    if (stalled) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 8);
+      g.fillStyle(0xf43f5e, 0.25 + pulse * 0.25);
+      g.fillCircle(ix, iy, 14 + pulse * 2);
+      g.lineStyle(2, 0xfb7185, 0.95);
+      g.strokeCircle(ix, iy, 13);
+    }
+
+    // Dark high-contrast shadow disc so every item pops even when zoomed out on mobile
+    g.fillStyle(0x050a12, 0.72 * alpha);
+    g.fillCircle(ix, iy + 1.5, 10.5);
+
+    if (state === 'frozen') {
+      // Icy blue crystal square + white frost cross
+      g.fillStyle(0x38bdf8, alpha);
+      g.fillRoundedRect(ix - 8.5, iy - 8.5, 17, 17, 3);
+      g.lineStyle(2, 0xe0f2fe, alpha);
+      g.strokeRoundedRect(ix - 8.5, iy - 8.5, 17, 17, 3);
+      g.lineStyle(2, 0xffffff, 0.9 * alpha);
+      g.lineBetween(ix - 4, iy, ix + 4, iy);
+      g.lineBetween(ix, iy - 4, ix, iy + 4);
+    } else if (state === 'thawed_intact') {
+      // Bright cyan diamond + white inner core
+      const pts = [
+        new Phaser.Geom.Point(ix, iy - 10),
+        new Phaser.Geom.Point(ix + 10, iy),
+        new Phaser.Geom.Point(ix, iy + 10),
+        new Phaser.Geom.Point(ix - 10, iy),
+      ];
+      g.fillStyle(0x06b6d4, alpha);
+      g.fillPoints(pts, true);
+      g.lineStyle(2, 0xa5f3fc, alpha);
+      g.strokePoints(pts, true, true);
+      g.fillStyle(0xffffff, 0.9 * alpha);
+      g.fillCircle(ix, iy, 3);
+    } else if (state === 'thawed_damaged') {
+      // Coral-rose diamond + yellow crack slash
+      const pts = [
+        new Phaser.Geom.Point(ix, iy - 10),
+        new Phaser.Geom.Point(ix + 10, iy),
+        new Phaser.Geom.Point(ix, iy + 10),
+        new Phaser.Geom.Point(ix - 10, iy),
+      ];
+      g.fillStyle(0xf43f5e, alpha);
+      g.fillPoints(pts, true);
+      g.lineStyle(2, 0xfecdd3, alpha);
+      g.strokePoints(pts, true, true);
+      g.lineStyle(2.2, 0xfef08a, alpha);
+      g.lineBetween(ix - 4, iy - 4, ix + 4, iy + 4);
+    } else if (state === 'finished') {
+      // Radiant gold hexagon + bright star core
+      const hex: Phaser.Geom.Point[] = [];
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i - Math.PI / 6;
+        hex.push(new Phaser.Geom.Point(ix + Math.cos(a) * 10, iy + Math.sin(a) * 10));
+      }
+      g.fillStyle(0xf59e0b, alpha);
+      g.fillPoints(hex, true);
+      g.lineStyle(2.2, 0xfef08a, alpha);
+      g.strokePoints(hex, true, true);
+      g.fillStyle(0xffffff, 0.95 * alpha);
+      g.fillCircle(ix, iy, 3.2);
+    } else if (state === 'slag') {
+      // Volcanic orange-charcoal orb + glowing ember core
+      g.fillStyle(0x9a3412, alpha);
+      g.fillCircle(ix, iy, 8.5);
+      g.lineStyle(2, 0xf97316, alpha);
+      g.strokeCircle(ix, iy, 8.5);
+      g.fillStyle(0xfdba74, 0.95 * alpha);
+      g.fillCircle(ix - 1.5, iy - 1.5, 3.2);
     }
   }
 
   private drawGhost(): void {
+    const g = this.ghostGfx;
+
+    // Highlight pending confirmation tile (mobile anti-misclick)
+    if (this.pendingConfirm) {
+      const { x, y, kind } = this.pendingConfirm;
+      const px = this.gridOriginX + x * TILE_SIZE;
+      const py = this.gridOriginY + y * TILE_SIZE;
+      const cx = px + TILE_SIZE / 2;
+      const cy = py + TILE_SIZE / 2;
+      const col = kind === 'demolish' ? 0xf43f5e : 0x34d399;
+      g.fillStyle(col, 0.34);
+      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      g.lineStyle(3, col, 1);
+      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      if (kind === 'move_place') {
+        this.drawChevron(g, cx, cy, this.buildDir, 10, 0xffffff);
+      }
+      return;
+    }
+
     if (!this.hoverTile) return;
     const { x, y } = this.hoverTile;
     const px = this.gridOriginX + x * TILE_SIZE;
     const py = this.gridOriginY + y * TILE_SIZE;
     const cx = px + TILE_SIZE / 2;
     const cy = py + TILE_SIZE / 2;
-    const g = this.ghostGfx;
 
     if (this.activeTool === 'select') {
       g.lineStyle(1.5, 0x38bdf8, 0.45);
@@ -851,7 +1366,8 @@ export class PrototypeBScene extends Phaser.Scene {
 
     if (this.activeTool === 'demolish') {
       const b = this.sim.getBuildingAt(x, y);
-      const canDel = b !== null && b.type !== 'furnace' && b.type !== 'unload' && b.type !== 'warehouse';
+      const canDel =
+        b !== null && b.type !== 'furnace' && b.type !== 'unload' && b.type !== 'warehouse';
       g.fillStyle(canDel ? 0xf43f5e : 0x64748b, 0.28);
       g.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
       g.lineStyle(2, canDel ? 0xfb7185 : 0x94a3b8, 0.9);
@@ -879,7 +1395,6 @@ export class PrototypeBScene extends Phaser.Scene {
       return;
     }
 
-    // Build tool blueprint preview
     const valid =
       this.sim.canPlaceAt(this.activeTool, x, y).ok ||
       (this.activeTool === 'belt' && this.sim.getBuildingAt(x, y)?.type === 'belt');
@@ -890,7 +1405,6 @@ export class PrototypeBScene extends Phaser.Scene {
 
     this.drawChevron(g, cx, cy, this.buildDir, 9, 0xffffff);
     if (this.activeTool === 'processor') {
-      // Preview both Product (gold) and Slag (orange) ports on blueprint!
       this.drawPortTriangle(g, cx, cy, this.buildDir, 0xfbbf24);
       this.drawPortTriangle(g, cx, cy, rotateDirCW(this.buildDir), 0xea580c);
     }

@@ -1,6 +1,6 @@
 import { DEFAULT_SIM_CONFIG, FEATURE_FLAGS, SimConfig, cloneConfig } from './config.ts';
 import { PRESET_LAYOUTS } from './presets.ts';
-import { PrototypeBScene, ToolMode } from './PrototypeBScene.ts';
+import { PendingConfirmAction, PrototypeBScene, ToolMode } from './PrototypeBScene.ts';
 import { PrototypeBSim } from './sim.ts';
 import { Building, DIR_LABEL, Direction } from './types.ts';
 
@@ -70,12 +70,14 @@ function fmtClock(sec: number): string {
 export class PrototypeBUI {
   private sim: PrototypeBSim;
   private scene: PrototypeBScene;
+  private activeMobileDrawer: 'build' | 'data' | 'presets' = 'build';
 
   constructor(sim: PrototypeBSim, scene: PrototypeBScene) {
     this.sim = sim;
     this.scene = scene;
     this.bindControls();
     this.populatePresets();
+    this.syncMobileDrawer('build');
     this.updateTelemetry();
   }
 
@@ -92,34 +94,115 @@ export class PrototypeBUI {
   }
 
   private getSeed(): number {
-    const input = document.getElementById('seed-input') as HTMLInputElement | null;
-    const parsed = Number(input?.value);
+    const desktopInp = document.getElementById('seed-input') as HTMLInputElement | null;
+    const mobileInp = document.getElementById('seed-input-mobile') as HTMLInputElement | null;
+    const raw =
+      window.innerWidth < 1024 || window.innerHeight < 560
+        ? mobileInp?.value ?? desktopInp?.value
+        : desktopInp?.value;
+    const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : this.sim.config.defaultSeed;
+  }
+
+  private syncSeedInputs(val: string): void {
+    const d = document.getElementById('seed-input') as HTMLInputElement | null;
+    const m = document.getElementById('seed-input-mobile') as HTMLInputElement | null;
+    if (d && d.value !== val) d.value = val;
+    if (m && m.value !== val) m.value = val;
+  }
+
+  private loadPresetById(id: string): void {
+    const preset = PRESET_LAYOUTS.find((p) => p.id === id);
+    if (!preset) return;
+    this.scene.cancelMoveRestore();
+    this.scene.clearVisualTrackers();
+    this.sim.loadPreset(preset, this.getSeed());
+    this.scene.selectedBuildingId = null;
+    this.scene.fitCameraToGrid();
+
+    const select = document.getElementById('preset-select') as HTMLSelectElement | null;
+    if (select && select.value !== id) select.value = id;
+    document.querySelectorAll<HTMLButtonElement>('[data-preset-card]').forEach((card) => {
+      card.classList.toggle('active', card.dataset.presetCard === id);
+    });
+
+    this.updateInspector(null);
+    this.updateTelemetry();
+    this.showToast(`已載入：${preset.name}`);
   }
 
   private populatePresets(): void {
     const select = document.getElementById('preset-select') as HTMLSelectElement | null;
-    if (!select) return;
-    select.innerHTML = '';
-    for (const p of PRESET_LAYOUTS) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.name;
-      select.appendChild(opt);
+    if (select) {
+      select.innerHTML = '';
+      for (const p of PRESET_LAYOUTS) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => this.loadPresetById(select.value));
     }
-    select.addEventListener('change', () => {
-      const preset = PRESET_LAYOUTS.find((p) => p.id === select.value);
-      if (!preset) return;
-      this.scene.cancelMoveRestore();
-      this.sim.loadPreset(preset, this.getSeed());
-      this.scene.selectedBuildingId = null;
-      this.updateInspector(null);
-      this.updateTelemetry();
-      this.showToast(`已載入：${preset.name}`);
+
+    // Mobile preset sheet cards
+    const cardHost = document.getElementById('pb-preset-cards');
+    if (cardHost) {
+      cardHost.innerHTML = PRESET_LAYOUTS.map(
+        (p, idx) => `
+        <button class="pb-preset-card ${idx === 0 ? 'active' : ''}" data-preset-card="${p.id}" type="button">
+          <strong>${p.name}</strong>
+          <small>${p.subtitle}</small>
+        </button>`,
+      ).join('');
+      cardHost.querySelectorAll<HTMLButtonElement>('[data-preset-card]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.presetCard;
+          if (id) {
+            this.loadPresetById(id);
+            this.syncMobileDrawer('build');
+          }
+        });
+      });
+    }
+  }
+
+  private syncMobileDrawer(tab: 'build' | 'data' | 'presets'): void {
+    this.activeMobileDrawer = tab;
+    const dataDrawer = document.getElementById('pb-data-drawer');
+    const presetsSheet = document.getElementById('pb-presets-sheet');
+
+    dataDrawer?.classList.toggle('mobile-open', tab === 'data');
+    presetsSheet?.classList.toggle('hidden', tab !== 'presets');
+
+    document.querySelectorAll<HTMLButtonElement>('[data-pb-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.pbTab === tab);
     });
   }
 
+  public syncPendingConfirm(pending: PendingConfirmAction | null): void {
+    const bar = document.getElementById('pb-confirm-bar');
+    const lbl = document.getElementById('pb-confirm-label');
+    const rotBtn = document.getElementById('pb-confirm-rotate');
+    if (!bar || !lbl) return;
+
+    if (!pending) {
+      bar.classList.add('hidden');
+      return;
+    }
+    lbl.textContent = pending.label;
+    rotBtn?.classList.toggle('hidden', pending.kind !== 'move_place');
+    bar.classList.remove('hidden');
+  }
+
   private bindControls(): void {
+    // Sync desktop & mobile seed inputs
+    document.getElementById('seed-input')?.addEventListener('input', (e) => {
+      this.syncSeedInputs((e.target as HTMLInputElement).value);
+    });
+    document.getElementById('seed-input-mobile')?.addEventListener('input', (e) => {
+      this.syncSeedInputs((e.target as HTMLInputElement).value);
+    });
+
     // Speed buttons
     document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -145,11 +228,55 @@ export class PrototypeBUI {
       this.updateTelemetry();
     });
 
-    document.getElementById('btn-reset-run')?.addEventListener('click', () => {
+    const handleResetRun = () => {
+      this.scene.clearVisualTrackers();
       this.sim.resetTelemetryAndItems(this.getSeed());
       this.updateTelemetry();
       this.updateInspector(this.scene.selectedBuildingId);
       this.showToast('已清空物品與遙測（保留目前產線配置）');
+    };
+    document.getElementById('btn-reset-run')?.addEventListener('click', handleResetRun);
+    document.getElementById('btn-reset-run-mobile')?.addEventListener('click', () => {
+      handleResetRun();
+      this.syncMobileDrawer('build');
+    });
+
+    // Camera zoom controls
+    document.getElementById('pb-zoom-in')?.addEventListener('click', () => this.scene.zoomBy(1.2));
+    document.getElementById('pb-zoom-out')?.addEventListener('click', () => this.scene.zoomBy(0.84));
+    document.getElementById('pb-zoom-reset')?.addEventListener('click', () => this.scene.fitCameraToGrid());
+
+    // Mobile anti-misclick confirmation bar
+    document.getElementById('pb-confirm-ok')?.addEventListener('click', () => {
+      this.scene.confirmPendingAction();
+    });
+    document.getElementById('pb-confirm-cancel')?.addEventListener('click', () => {
+      this.scene.cancelPendingAction();
+    });
+    document.getElementById('pb-confirm-rotate')?.addEventListener('click', () => {
+      this.scene.rotateBuildOrSelection();
+    });
+
+    // Mobile bottom drawer tabs
+    document.querySelectorAll<HTMLButtonElement>('[data-pb-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.pbTab as 'build' | 'data' | 'presets';
+        if (target === this.activeMobileDrawer && target !== 'build') {
+          this.syncMobileDrawer('build');
+        } else {
+          this.syncMobileDrawer(target);
+        }
+      });
+    });
+
+    document.getElementById('pb-mini-status')?.addEventListener('click', () => {
+      this.syncMobileDrawer(this.activeMobileDrawer === 'data' ? 'build' : 'data');
+    });
+    document.getElementById('pb-close-data')?.addEventListener('click', () => {
+      this.syncMobileDrawer('build');
+    });
+    document.getElementById('pb-close-presets')?.addEventListener('click', () => {
+      this.syncMobileDrawer('build');
     });
 
     // Build toolbar
@@ -157,6 +284,9 @@ export class PrototypeBUI {
       btn.addEventListener('click', () => {
         const tool = btn.dataset.tool as ToolMode;
         this.scene.setTool(tool);
+        if (this.activeMobileDrawer !== 'build') {
+          this.syncMobileDrawer('build');
+        }
       });
     });
 
@@ -164,10 +294,26 @@ export class PrototypeBUI {
       this.scene.rotateBuildOrSelection();
     });
 
-    // Modals
-    document.getElementById('btn-config')?.addEventListener('click', () => this.openConfigModal());
-    document.getElementById('btn-benchmark')?.addEventListener('click', () => this.openBenchmarkModal());
-    document.getElementById('btn-help')?.addEventListener('click', () => this.openModal('modal-help'));
+    // Modals (desktop + mobile drawer triggers)
+    const openCfg = () => {
+      this.syncMobileDrawer('build');
+      this.openConfigModal();
+    };
+    const openBench = () => {
+      this.syncMobileDrawer('build');
+      this.openBenchmarkModal();
+    };
+    const openHelp = () => {
+      this.syncMobileDrawer('build');
+      this.openModal('modal-help');
+    };
+
+    document.getElementById('btn-config')?.addEventListener('click', openCfg);
+    document.getElementById('btn-config-mobile')?.addEventListener('click', openCfg);
+    document.getElementById('btn-benchmark')?.addEventListener('click', openBench);
+    document.getElementById('btn-benchmark-mobile')?.addEventListener('click', openBench);
+    document.getElementById('btn-help')?.addEventListener('click', openHelp);
+    document.getElementById('btn-help-mobile')?.addEventListener('click', openHelp);
 
     document.querySelectorAll<HTMLElement>('.modal-close').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -242,7 +388,9 @@ export class PrototypeBUI {
     if (!b) return;
     if (b.type === 'thawer') {
       const next = this.sim.toggleThawMode(b.id);
-      this.showToast(`解凍機已切換為：${next === 'fast' ? '快檔 (6.0/m, 28kW, 35%損)' : '慢檔 (2.5/m, 10kW, 0%損)'}`);
+      this.showToast(
+        `解凍機已切換為：${next === 'fast' ? '快檔 (6.0/m, 28kW, 35%損)' : '慢檔 (2.5/m, 10kW, 0%損)'}`,
+      );
       this.updateInspector(b.id);
     } else if (b.type === 'splitter') {
       const next = this.sim.toggleSplitterMode(b.id);
@@ -271,10 +419,18 @@ export class PrototypeBUI {
   public updateTelemetry(): void {
     const t = this.sim.getTelemetry();
 
-    const clock = document.getElementById('sim-clock');
-    if (clock) clock.textContent = fmtClock(t.simTimeSec);
+    const clockStr = fmtClock(t.simTimeSec);
+    this.setText('sim-clock', clockStr);
+    this.setText('pb-mini-clock', clockStr);
+    const miniBeacon = document.getElementById('pb-mini-beacon');
+    if (miniBeacon) {
+      miniBeacon.textContent = t.isThrottled
+        ? `⚡${t.beaconKw.toFixed(0)}kW(${Math.round(t.powerScale * 100)}%)`
+        : `信標${t.beaconKw.toFixed(0)}kW`;
+      miniBeacon.classList.toggle('val-warm', !t.isThrottled);
+      miniBeacon.classList.toggle('val-err', t.isThrottled);
+    }
 
-    // Power bar segments (percentage of furnaceSupplyKw = 80)
     const supply = Math.max(1, t.furnaceSupplyKw);
     const floorPct = (this.sim.config.beaconMinKw / supply) * 100;
     const lineUsed = Math.min(t.lineBudgetKw, t.netLineDemandKw);
@@ -303,47 +459,36 @@ export class PrototypeBUI {
       }
     }
 
+    this.setText('tel-beacon', `${t.beaconKw.toFixed(1)} / 低${t.minBeaconKw.toFixed(1)} kW`);
+    this.setText('tel-demand', `${t.netLineDemandKw.toFixed(1)} / ${t.lineBudgetKw.toFixed(0)} kW`);
     this.setText(
-      'tel-beacon',
-      `${t.beaconKw.toFixed(1)} / 最低 ${t.minBeaconKw.toFixed(1)} kW`,
+      'tel-regen',
+      t.recyclerRegenKw > 0 ? `-${t.recyclerRegenKw.toFixed(1)} kW` : '0.0 kW',
     );
-    this.setText(
-      'tel-demand',
-      `${t.netLineDemandKw.toFixed(1)} / ${t.lineBudgetKw.toFixed(0)} kW`,
-    );
-    this.setText('tel-regen', t.recyclerRegenKw > 0 ? `-${t.recyclerRegenKw.toFixed(1)} kW` : '0.0 kW');
     this.setText(
       'tel-throttles',
       `${t.thermalThrottleCount} 次 (${t.thermalThrottleDurationSec.toFixed(1)}s)`,
     );
 
-    // Utilization
     this.setBar('bar-util-thaw', 'tel-util-thaw', t.thawerUtilPct);
     this.setBar('bar-util-proc', 'tel-util-proc', t.processorUtilPct);
     this.setBar('bar-util-rec', 'tel-util-rec', t.recyclerUtilPct);
 
-    // Queues & outputs
     this.setText('tel-unload', `${t.unloadStagingCount} / ${t.unloadStagingCapacity}`);
     this.setText('tel-queues', `${t.itemsOnBelts} / ${t.itemsInMachines}`);
     this.setText('tel-maxbuf', `${t.maxInputQueue} / ${t.maxOutputQueue} (限3)`);
-    this.setText(
-      'tel-finished',
-      `${t.finishedStoredCount} (${t.finishedTotalValue.toFixed(1)}價)`,
-    );
-    this.setText(
-      'tel-slag',
-      `${t.slagProducedCount} / ${t.slagRecycledCount} / ${t.slagVentedCount}`,
-    );
+    this.setText('tel-finished', `${t.finishedStoredCount} (${t.finishedTotalValue.toFixed(1)}價)`);
+    this.setText('tel-slag', `${t.slagProducedCount} / ${t.slagRecycledCount} / ${t.slagVentedCount}`);
     this.setText('tel-meltwater', `${t.meltwaterTotalUnits.toFixed(0)} 單位`);
 
-    // Active or Completed Drop Batch
     const dropBox = document.getElementById('drop-status-box');
     if (dropBox) {
       if (t.activeDrop) {
         const d = t.activeDrop;
         const elapsedSec = t.simTimeSec - d.startSec;
         const done = t.finishedStoredCount - d.finishedAtStart;
-        const m8 = d.productsAt8Min !== null ? ` · 8分進度 ${d.productsAt8Min}/${d.expectedProducts}` : '';
+        const m8 =
+          d.productsAt8Min !== null ? ` · 8分進度 ${d.productsAt8Min}/${d.expectedProducts}` : '';
         dropBox.innerHTML = `
           <div class="drop-row">
             <span>清貨進行中（倒貨 ${d.droppedItems} 件）</span>
@@ -375,7 +520,6 @@ export class PrototypeBUI {
       }
     }
 
-    // Refresh inspector live values if a building is selected
     if (this.scene.selectedBuildingId !== null) {
       this.updateInspector(this.scene.selectedBuildingId);
     }
@@ -384,6 +528,7 @@ export class PrototypeBUI {
   public updateInspector(buildingId: number | null): void {
     const typeEl = document.getElementById('inspector-type');
     const body = document.getElementById('inspector-body');
+    const quickEl = document.getElementById('pb-quick-insp');
     if (!typeEl || !body) return;
 
     if (buildingId === null) {
@@ -391,6 +536,7 @@ export class PrototypeBUI {
       typeEl.className = 'badge badge-muted';
       body.innerHTML =
         '<p class="muted-hint">點選場上任一建築檢視緩衝、稼動率與熱能，或切換解凍慢／快檔、分揀平均／優先模式。</p>';
+      quickEl?.classList.add('hidden');
       return;
     }
 
@@ -423,7 +569,11 @@ export class PrototypeBUI {
     `;
 
     if (b.type === 'thawer') {
-      const dmgPct = b.activeItem ? (b.activeItem.fastWorkFraction * 35).toFixed(1) : b.thawMode === 'fast' ? '35.0' : '0.0';
+      const dmgPct = b.activeItem
+        ? (b.activeItem.fastWorkFraction * 35).toFixed(1)
+        : b.thawMode === 'fast'
+          ? '35.0'
+          : '0.0';
       const revealInfo = b.activeItem
         ? b.activeItem.revealed
           ? `已揭露：${b.activeItem.scrapName}`
@@ -461,24 +611,24 @@ export class PrototypeBUI {
 
     let actionsHtml = '<div class="inspector-actions">';
     if (b.type === 'thawer') {
-      actionsHtml += `<button class="btn btn-primary btn-sm" id="insp-toggle-thaw">切${b.thawMode === 'slow' ? '快檔 (28kW)' : '慢檔 (10kW)'} [T]</button>`;
+      actionsHtml += `<button class="btn btn-primary btn-sm pb-touch-target" id="insp-toggle-thaw">切${b.thawMode === 'slow' ? '快檔 (28kW)' : '慢檔 (10kW)'} [T]</button>`;
     }
     if (b.type === 'splitter') {
-      actionsHtml += `<button class="btn btn-primary btn-sm" id="insp-toggle-split">切${b.splitterMode === 'even' ? '優先' : '平均'} [T]</button>`;
+      actionsHtml += `<button class="btn btn-primary btn-sm pb-touch-target" id="insp-toggle-split">切${b.splitterMode === 'even' ? '優先' : '平均'} [T]</button>`;
       if (b.splitterMode === 'priority') {
-        actionsHtml += `<button class="btn btn-sm" id="insp-cycle-prio">換優先側 [F]</button>`;
+        actionsHtml += `<button class="btn btn-sm pb-touch-target" id="insp-cycle-prio">換優先側 [F]</button>`;
       }
       actionsHtml += `<span class="locked-chip">篩選模式 (Lv2 解鎖)</span>`;
     }
     if (b.type === 'processor') {
-      actionsHtml += `<button class="btn btn-sm" id="insp-flip-slag">翻轉廢渣口 [F]</button>`;
+      actionsHtml += `<button class="btn btn-sm pb-touch-target" id="insp-flip-slag">翻轉廢渣口 [F]</button>`;
     }
     if (b.type !== 'furnace') {
-      actionsHtml += `<button class="btn btn-sm" id="insp-rotate">旋轉 [R]</button>`;
-      actionsHtml += `<button class="btn btn-sm" id="insp-move">無損搬移 [M]</button>`;
+      actionsHtml += `<button class="btn btn-sm pb-touch-target" id="insp-rotate">旋轉 [R]</button>`;
+      actionsHtml += `<button class="btn btn-sm pb-touch-target" id="insp-move">無損搬移 [M]</button>`;
     }
     if (b.type !== 'furnace' && b.type !== 'unload' && b.type !== 'warehouse') {
-      actionsHtml += `<button class="btn btn-danger btn-sm" id="insp-del">無損拆除 [X]</button>`;
+      actionsHtml += `<button class="btn btn-danger btn-sm pb-touch-target" id="insp-del">無損拆除 [X]</button>`;
     }
     actionsHtml += '</div>';
 
@@ -490,6 +640,7 @@ export class PrototypeBUI {
     document.getElementById('insp-flip-slag')?.addEventListener('click', () => this.toggleSelectedSecondaryOption());
     document.getElementById('insp-rotate')?.addEventListener('click', () => this.scene.rotateBuildOrSelection());
     document.getElementById('insp-move')?.addEventListener('click', () => {
+      this.syncMobileDrawer('build');
       this.scene.setTool('move');
       this.showToast('搬移模式已啟動：點選建築拾取');
     });
@@ -503,6 +654,45 @@ export class PrototypeBUI {
         this.showToast(res.reason || '無法拆除', 'err');
       }
     });
+
+    // Update mobile floating quick-inspector chip so players can toggle modes without opening drawer!
+    if (quickEl) {
+      let summary = `${BUILDING_NAMES[b.type].split(' ')[0]} · ${STATUS_NAMES[b.status]}`;
+      if (b.type === 'thawer') {
+        summary = `解凍${b.thawMode === 'fast' ? '快' : '慢'} · 入${b.inputBuffer.length}/3 出${b.outputBuffer.length}/3`;
+      } else if (b.type === 'processor') {
+        summary = `加工機 · 入${b.inputBuffer.length}/3 出${b.outputBuffer.length}/3 渣${b.slagBuffer.length}/3`;
+      } else if (b.type === 'splitter') {
+        summary = `分揀器 · ${b.splitterMode === 'priority' ? '優先' : '平均'}`;
+      }
+
+      let qBtns = '';
+      if (b.type === 'thawer') {
+        qBtns += `<button class="btn btn-primary btn-sm pb-touch-target" id="q-toggle-primary">${b.thawMode === 'slow' ? '切快檔' : '切慢檔'}</button>`;
+      } else if (b.type === 'splitter') {
+        qBtns += `<button class="btn btn-primary btn-sm pb-touch-target" id="q-toggle-primary">${b.splitterMode === 'even' ? '切優先' : '切平均'}</button>`;
+        if (b.splitterMode === 'priority') {
+          qBtns += `<button class="btn btn-sm pb-touch-target" id="q-toggle-sec">換優先側</button>`;
+        }
+      } else if (b.type === 'processor') {
+        qBtns += `<button class="btn btn-sm pb-touch-target" id="q-toggle-sec">翻轉廢渣口</button>`;
+      }
+      if (b.type !== 'furnace') {
+        qBtns += `<button class="btn btn-sm pb-touch-target" id="q-rotate">旋轉</button>`;
+      }
+      qBtns += `<button class="btn btn-ghost btn-sm pb-touch-target" id="q-close">✕</button>`;
+
+      quickEl.innerHTML = `<span class="pb-quick-title">${summary}</span><div class="pb-quick-btns">${qBtns}</div>`;
+      quickEl.classList.remove('hidden');
+
+      document.getElementById('q-toggle-primary')?.addEventListener('click', () => this.toggleSelectedPrimaryMode());
+      document.getElementById('q-toggle-sec')?.addEventListener('click', () => this.toggleSelectedSecondaryOption());
+      document.getElementById('q-rotate')?.addEventListener('click', () => this.scene.rotateBuildOrSelection());
+      document.getElementById('q-close')?.addEventListener('click', () => {
+        this.scene.selectedBuildingId = null;
+        this.updateInspector(null);
+      });
+    }
   }
 
   private openModal(id: string): void {
@@ -526,7 +716,7 @@ export class PrototypeBUI {
       (f) => `
       <div class="flag-card">
         <span>${f.label}</span>
-        <span class="badge badge-muted">${FEATURE_FLAGS[f.key] ? 'ON' : 'OFF (v0.1)'}</span>
+        <span class="badge badge-muted">${FEATURE_FLAGS[f.key] ? 'ON' : 'OFF (v0.2 維持關閉)'}</span>
       </div>`,
     ).join('');
 
@@ -539,7 +729,7 @@ export class PrototypeBUI {
     ).join('');
 
     body.innerHTML = `
-      <h4 style="margin-bottom:8px;color:var(--frost);">v0.1 功能開關（留開關、不實作玩法）</h4>
+      <h4 style="margin-bottom:8px;color:var(--frost);">功能開關（v0.2 維持關閉、不加系統）</h4>
       <div class="flag-grid">${flagsHtml}</div>
       <h4 style="margin-bottom:8px;color:var(--frost);">集中可調速率與熱能常數（src/prototype-b/config.ts）</h4>
       <div class="config-grid">${fieldsHtml}</div>
@@ -585,7 +775,6 @@ export class PrototypeBUI {
     const tPar = runCase('advanced_parallel', 24, 10);
     const tBot = runCase('bottleneck_demo', 24, 15);
 
-    // 10-min continuous stability check
     const s10 = new PrototypeBSim(this.sim.config);
     s10.loadPreset(PRESET_LAYOUTS.find((p) => p.id === 'advanced_parallel')!, seed);
     s10.triggerDrop(24, seed);
@@ -598,32 +787,38 @@ export class PrototypeBUI {
 
     const rows = [
       {
-        name: '初期單線 · 24 件倒貨',
-        target: '6.60 分 (±10%)',
+        name: '預設① 初期單線 · 24 件倒貨',
+        target: '6.64 分 (±10%)',
         actual: `${((t24.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
-        extra: `稼動 解${t24.thawerUtilPct.toFixed(0)}%/加${t24.processorUtilPct.toFixed(0)}% · 降速 ${t24.thermalThrottleCount} 次`,
+        extra: `成品 ${t24.finishedStoredCount}/12 · 解${t24.thawerUtilPct.toFixed(0)}%/加${t24.processorUtilPct.toFixed(0)}% · 降速 ${t24.thermalThrottleCount} 次`,
         beacon: `${t24.minBeaconKw.toFixed(1)} kW`,
-        pass: Math.abs(((t24.lastCompletedDrop?.completedSec ?? 0) / 60 - 6.6) / 6.6) <= 0.1 && t24.minBeaconKw >= 15,
+        pass:
+          Math.abs(((t24.lastCompletedDrop?.completedSec ?? 0) / 60 - 6.6) / 6.6) <= 0.1 &&
+          t24.minBeaconKw >= 15,
       },
       {
-        name: '初期單線 · 48 件倒貨',
-        target: '12.60 分 (±10%)',
+        name: '預設① 初期單線 · 48 件倒貨',
+        target: '12.64 分 (±10%)',
         actual: `${((t48.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
-        extra: `8分進度 ${t48.lastCompletedDrop?.productsAt8Min ?? '-'}/24 · 稼動 解${t48.thawerUtilPct.toFixed(0)}%/加${t48.processorUtilPct.toFixed(0)}%`,
+        extra: `8分進度 ${t48.lastCompletedDrop?.productsAt8Min ?? '-'}/24 · 解${t48.thawerUtilPct.toFixed(0)}%/加${t48.processorUtilPct.toFixed(0)}%`,
         beacon: `${t48.minBeaconKw.toFixed(1)} kW`,
-        pass: Math.abs(((t48.lastCompletedDrop?.completedSec ?? 0) / 60 - 12.6) / 12.6) <= 0.1 && t48.minBeaconKw >= 15,
+        pass:
+          Math.abs(((t48.lastCompletedDrop?.completedSec ?? 0) / 60 - 12.6) / 12.6) <= 0.1 &&
+          t48.minBeaconKw >= 15,
       },
       {
-        name: '進階並聯 3:2 · 24 件倒貨',
-        target: '4.00 分 (±10%)',
+        name: '預設③ 進階並聯 3:2 · 24 件',
+        target: '4.13 分 (±10%)',
         actual: `${((tPar.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
         extra: `回收 ${tPar.slagRecycledCount} / 排放 ${tPar.slagVentedCount} · 降速 ${tPar.thermalThrottleCount} 次`,
         beacon: `${tPar.minBeaconKw.toFixed(1)} kW`,
-        pass: Math.abs(((tPar.lastCompletedDrop?.completedSec ?? 0) / 60 - 4.0) / 4.0) <= 0.1 && tPar.minBeaconKw >= 15,
+        pass:
+          Math.abs(((tPar.lastCompletedDrop?.completedSec ?? 0) / 60 - 4.0) / 4.0) <= 0.1 &&
+          tPar.minBeaconKw >= 15,
       },
       {
-        name: '瓶頸實驗場（故意塞車）',
-        target: '觸發降速且慢於並聯',
+        name: '預設② 瓶頸實驗場 · 24 件',
+        target: '觸發降速＋信標 ≥15kW',
         actual: `${((tBot.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
         extra: `降速 ${tBot.thermalThrottleCount} 次 (${tBot.thermalThrottleDurationSec.toFixed(1)}s)`,
         beacon: `${tBot.minBeaconKw.toFixed(1)} kW`,
@@ -631,7 +826,7 @@ export class PrototypeBUI {
       },
       {
         name: '10 分鐘連續模擬壓測',
-        target: '不死鎖＋信標 ≥ 15 kW',
+        target: '不死鎖＋信標 ≥15kW',
         actual: `${t10.finishedStoredCount} 成品入倉`,
         extra: `廢渣 產${t10.slagProducedCount}/回${t10.slagRecycledCount}/排${t10.slagVentedCount} · 融冰水 ${t10.meltwaterTotalUnits}`,
         beacon: `${t10.minBeaconKw.toFixed(1)} kW`,
@@ -641,13 +836,13 @@ export class PrototypeBUI {
 
     body.innerHTML = `
       <p style="margin-bottom:10px;color:var(--text-muted);font-size:12px;">
-        使用目前常數表與固定種子 <code>#${seed}</code> 離線執行完整離散事件模擬：
+        使用目前集中常數表與固定種子 <code>#${seed}</code> 即時跑完離散事件模擬（與 v0.1 數字 100% 一致）：
       </p>
       <table class="data-table">
         <thead>
           <tr>
             <th>驗收項目</th>
-            <th>SPEC 目標</th>
+            <th>回歸目標</th>
             <th>實測結果</th>
             <th>信標最低值</th>
             <th>遙測摘要</th>

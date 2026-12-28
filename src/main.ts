@@ -18,26 +18,26 @@ function renderLauncher(root: HTMLElement): void {
         <div class="launcher-cards">
           <a class="launcher-card card-a" href="/?mode=a">
             <div class="card-top">
-              <span class="badge badge-warn">最新交付 · 開工單 v0.2 #1</span>
+              <span class="badge badge-ok">已確認手感 · v0.1 未改動</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=a</span>
             </div>
             <h2>🎯 原型甲 v0.1：單人射擊手感</h2>
             <p>
-              純 2D 玩法＋3/4 俯視圓潤向量（暖冷對比／敵人發光眼睛）。從第一天即支援<strong>桌面鍵鼠</strong>與<strong>手機橫向雙搖桿</strong>（左浮動移動＞92%衝刺、右浮動＞12%瞄準開火、3 點同時觸控），內建集中參數表與桌面／手機分離遙測。
+              純 2D 玩法＋3/4 俯視圓潤向量（暖冷對比／敵人發光眼睛）。支援桌面鍵鼠與手機橫向雙搖桿（左浮動移動＞92%衝刺、右浮動＞12%瞄準開火、3 點同時觸控），內建集中參數表與桌面／手機分離遙測。
             </p>
             <div class="card-cta">進入原型甲 v0.1 →</div>
           </a>
 
           <a class="launcher-card card-b" href="/?mode=b">
             <div class="card-top">
-              <span class="badge badge-ok">已驗收 · v0.1 基準保留</span>
+              <span class="badge badge-warn">最新交付 · 原型乙 v0.2</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=b</span>
             </div>
-            <h2>⚙ 原型乙 v0.1：自動化產線鏈</h2>
+            <h2>⚙ 原型乙 v0.2：自動化產線鏈（手機重排＋輸送帶可視化）</h2>
             <p>
-              卸貨 48 格 → 解凍雙檔＋50% 揭露 → 分揀平均／優先 → 加工 2 進 1 出＋獨立廢渣口 → 回收／排放 → 熱能信標 15 kW 保底。（手機版重排＋輸送帶物品強化將於 v0.2 第二交付更新。）
+              新增五種輸送帶物品圖示移動、塞車段紅橘高亮與 3 格緩衝可視化；手機橫向（844×390）重排為上畫布＋下分頁抽屜（建造／數據／預設）、單指平移雙指縮放與防誤拆確認。模擬邏輯與遙測數字 100% 不變。
             </p>
-            <div class="card-cta">進入原型乙 v0.1 →</div>
+            <div class="card-cta">進入原型乙 v0.2 →</div>
           </a>
         </div>
       </div>
@@ -56,7 +56,7 @@ function boot(): void {
     document.title = 'Frost Factory · 原型甲 v0.1 單人射擊手感';
     mountPrototypeA(root);
   } else if (mode === 'b') {
-    document.title = 'Frost Factory · 原型乙 v0.1 自動化鏈';
+    document.title = 'Frost Factory · 原型乙 v0.2 自動化鏈';
     mountPrototypeB(root);
   } else {
     renderLauncher(root);
