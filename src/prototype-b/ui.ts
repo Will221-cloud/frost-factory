@@ -788,7 +788,7 @@ export class PrototypeBUI {
     const rows = [
       {
         name: '預設① 初期單線 · 24 件倒貨',
-        target: '6.64 分 (±10%)',
+        target: '6.64 分',
         actual: `${((t24.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
         extra: `成品 ${t24.finishedStoredCount}/12 · 解${t24.thawerUtilPct.toFixed(0)}%/加${t24.processorUtilPct.toFixed(0)}% · 降速 ${t24.thermalThrottleCount} 次`,
         beacon: `${t24.minBeaconKw.toFixed(1)} kW`,
@@ -798,7 +798,7 @@ export class PrototypeBUI {
       },
       {
         name: '預設① 初期單線 · 48 件倒貨',
-        target: '12.64 分 (±10%)',
+        target: '12.64 分',
         actual: `${((t48.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
         extra: `8分進度 ${t48.lastCompletedDrop?.productsAt8Min ?? '-'}/24 · 解${t48.thawerUtilPct.toFixed(0)}%/加${t48.processorUtilPct.toFixed(0)}%`,
         beacon: `${t48.minBeaconKw.toFixed(1)} kW`,
@@ -808,7 +808,7 @@ export class PrototypeBUI {
       },
       {
         name: '預設③ 進階並聯 3:2 · 24 件',
-        target: '4.13 分 (±10%)',
+        target: '4.13 分',
         actual: `${((tPar.lastCompletedDrop?.completedSec ?? 0) / 60).toFixed(2)} 分`,
         extra: `回收 ${tPar.slagRecycledCount} / 排放 ${tPar.slagVentedCount} · 降速 ${tPar.thermalThrottleCount} 次`,
         beacon: `${tPar.minBeaconKw.toFixed(1)} kW`,

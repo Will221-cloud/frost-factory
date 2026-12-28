@@ -81,6 +81,9 @@ export class PrototypeBSim {
   public activeDrop: DropBatchRecord | null = null;
   public lastCompletedDrop: DropBatchRecord | null = null;
 
+  /** Optional read-only hook fired whenever a finished product enters Warehouse */
+  public onProductStored?: (item: SimItem) => void;
+
   constructor(config?: Partial<SimConfig>) {
     this.config = { ...cloneConfig(DEFAULT_SIM_CONFIG), ...config };
     this.rng = new SeededRng(this.config.defaultSeed);
@@ -523,6 +526,60 @@ export class PrototypeBSim {
     return { ok: true, dropped: actualDrop };
   }
 
+  /**
+   * Enqueue specific frozen scrap items (from Slice expedition backpack/safe pouch)
+   * into the 48-slot Unload staging buffer. Returns how many fit vs overflowed.
+   */
+  public enqueueFrozenItems(
+    items: Array<{ scrapId: string; scrapName: string; outputId: string; outputName: string }>,
+    seed = this.config.defaultSeed,
+  ): { ok: boolean; accepted: number; overflow: number; reason?: string } {
+    const unload = this.getUnloadPort();
+    if (!unload) {
+      return { ok: false, accepted: 0, overflow: items.length, reason: '場上沒有卸貨口' };
+    }
+    const availableSpace = this.config.unloadStagingCapacity - unload.outputBuffer.length;
+    const accepted = Math.min(items.length, Math.max(0, availableSpace));
+    for (let i = 0; i < accepted; i++) {
+      const src = items[i];
+      unload.outputBuffer.push({
+        id: this.nextItemId++,
+        scrapId: src.scrapId,
+        scrapName: src.scrapName,
+        outputId: src.outputId,
+        outputName: src.outputName,
+        state: 'frozen',
+        revealed: false,
+        fastWorkFraction: 0,
+        value: 1.0,
+        createdAtSec: this.simTimeSec,
+      });
+    }
+
+    if (accepted > 0) {
+      const expectedProducts = Math.floor(accepted / this.config.processorInputCount);
+      if (!this.activeDrop) {
+        this.activeDrop = {
+          dropId: this.nextDropId++,
+          seed,
+          droppedItems: accepted,
+          expectedProducts,
+          startSec: this.simTimeSec,
+          finishedAtStart: this.finishedStoredCount,
+          completedSec: null,
+          productsAt8Min: null,
+        };
+      } else {
+        this.activeDrop.droppedItems += accepted;
+        this.activeDrop.expectedProducts = Math.floor(
+          this.activeDrop.droppedItems / this.config.processorInputCount,
+        );
+      }
+    }
+
+    return { ok: true, accepted, overflow: items.length - accepted };
+  }
+
   public getProcessorSlagDir(b: Building): Direction {
     return b.slagSide === 'right' ? rotateDirCW(b.dir) : rotateDirCCW(b.dir);
   }
@@ -635,6 +692,7 @@ export class PrototypeBSim {
           this.finishedSalvageCount++;
         }
         this.finishedTotalValue += item.value;
+        this.onProductStored?.(item);
         return true;
       }
       default:

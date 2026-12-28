@@ -1776,4 +1776,103 @@ input[type='number'] {
   }
 }
 
+/* ==========================================================================
+   Vertical Slice v0.3 (?mode=slice)
+   ========================================================================== */
+.launcher-card.card-slice {
+  border-color: rgba(251, 146, 60, 0.72);
+  background: linear-gradient(150deg, rgba(42, 24, 14, 0.92), rgba(17, 27, 41, 0.96));
+}
+
+.card-slice .card-cta {
+  color: #fdba74;
+}
+
+.slice-launch-btn {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.35);
+}
+
+.slice-return-banner {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(6, 78, 59, 0.94);
+  border: 1.5px solid #34d399;
+  color: #ecfdf5;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.slice-return-banner.is-death {
+  background: rgba(136, 19, 55, 0.95);
+  border-color: #fb7185;
+  color: #fff1f2;
+}
+
+.slice-prod-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.slice-prod-pill {
+  background: rgba(11, 18, 28, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.slice-prod-pill b {
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+
+.slice-prod-pill.is-upg {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.slice-prod-pill.is-upg b {
+  color: #fde047;
+}
+
+.slice-exchange-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.slice-upgrade-box {
+  background: rgba(11, 18, 28, 0.65);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+}
+
+.slice-cold-pill {
+  background: rgba(14, 116, 144, 0.9) !important;
+  border-color: #38bdf8 !important;
+  color: #e0f2fe !important;
+}
+
+
 
