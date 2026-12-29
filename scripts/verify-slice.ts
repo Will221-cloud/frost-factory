@@ -376,6 +376,218 @@ console.log('=== Vertical Slice v0.3 Full-Loop Verification ===\n');
   );
 }
 
-console.log(`\nOverall Vertical Slice v0.7 Verification: ${allOk ? `ALL ${passCount}/${totalCount} CHECKS PASSED` : `FAILED (${passCount}/${totalCount})`}`);
-if (!allOk) throw new Error('Slice v0.7 verification failed');
+// 10. v1.2 Three-Tier Difficulty Presets (Normal / Hard [default] / Hell) + Persistence + Mode A Isolation
+{
+  const s = new SliceWorldState();
+  const defIsHard = s.sliceCfg.difficulty === 'hard';
+  const dNorm = s.sliceCfg.difficultyPresets.normal;
+  const dHard = s.sliceCfg.difficultyPresets.hard;
+  const dHell = s.sliceCfg.difficultyPresets.hell;
+
+  const hardExact =
+    dHard.initialCrawlers + dHard.initialShooters === 9 &&
+    dHard.maxConcurrentEnemies === 12 &&
+    dHard.coldFrontReinforceIntervalSec === 14 &&
+    dHard.normalReinforceIntervalSec === 28 &&
+    dHard.crawlerHp === 120 &&
+    dHard.crawlerDamage === 26 &&
+    dHard.shooterHp === 170 &&
+    dHard.shooterDamage === 22 &&
+    dHard.enemySenseRadiusPx === 520 &&
+    dHard.gunshotAlertRadiusPx === 700 &&
+    dHard.coldFrontBaseDps === 5.0 &&
+    dHard.coldFrontEnemySpeedMult === 1.1 &&
+    dHard.crateCount === 11 &&
+    dHard.enemyDropChance === 0.65;
+
+  const hellScaled =
+    dHell.initialCrawlers + dHell.initialShooters === 12 &&
+    dHell.maxConcurrentEnemies === 16 &&
+    dHell.crawlerDamage > dHard.crawlerDamage &&
+    dHell.shooterDamage > dHard.shooterDamage &&
+    dHell.crateCount > dHard.crateCount &&
+    dHell.enemyDropChance > dHard.enemyDropChance;
+
+  const setHell = s.dispatch({ type: 'SET_DIFFICULTY', difficulty: 'hell' });
+  const effCombat = s.getEffectiveCombatConfig();
+  const modeAUnmutated = s.combatCfg.crawlerHp === 90 && effCombat.crawlerHp === 156;
+
+  // Save/load preserves difficulty selection
+  const saved = JSON.parse(JSON.stringify(s.exportSaveData()));
+  const s2 = new SliceWorldState();
+  s2.importSaveData(saved);
+  const persistedHell = s2.sliceCfg.difficulty === 'hell';
+
+  check(
+    'v1.2 Three-Tier Difficulty (Normal/Hard-Default/Hell + Save Persist + Mode A Unmutated)',
+    defIsHard &&
+      dNorm.initialCrawlers + dNorm.initialShooters === 6 &&
+      hardExact &&
+      hellScaled &&
+      setHell.ok &&
+      modeAUnmutated &&
+      persistedHell,
+    `default=${s.sliceCfg.difficultyPresets.hard.label}, init=${dNorm.initialCrawlers + dNorm.initialShooters}/${dHard.initialCrawlers + dHard.initialShooters}/${dHell.initialCrawlers + dHell.initialShooters}, hardCrates=${dHard.crateCount}, modeAUnmutated=${modeAUnmutated}, persisted=${persistedHell}`,
+  );
+}
+
+// 11. v1.2 Unidentified Weapon Core Auto-Safe-Pouch + Death Preservation + 6 Behavioral Affixes
+{
+  const s = new SliceWorldState();
+  const rng = new SeededRng(20261229);
+  s.dispatch({ type: 'START_EXPEDITION' });
+  // Fill safe pouch with normal scrap first, then loot a glowing Unidentified Weapon Core
+  for (let i = 0; i < 6; i++) {
+    s.dispatch({ type: 'LOOT_ITEM', item: s.rollRandomLootItem(() => rng.next()) });
+  }
+  const core = s.createUnidentifiedCoreItem('standard');
+  const lootCore = s.dispatch({ type: 'LOOT_ITEM', item: core });
+  const coreInSafe = s.safePouch.some((it) => it.isWeaponCore);
+
+  // Die -> backpack dropped, core in safe pouch preserved and auto-dumped to Unload Port!
+  const death = s.dispatch({
+    type: 'HANDLE_DEATH',
+    durationSec: 180,
+    coldFrontSurvivedSec: 0,
+    killsTotal: 3,
+    damageTaken: 120,
+    deviceMode: 'desktop',
+  });
+  const unload = s.sim.getUnloadPort()!;
+  const coreDeliveredToUnload = unload.outputBuffer.some((it) => it.isWeaponCore);
+
+  check(
+    'v1.2 Unidentified Weapon Core Safe-Pouch Auto-Protect & Death Preservation',
+    lootCore.ok &&
+      Boolean(lootCore.placedInSafe) &&
+      coreInSafe &&
+      death.ok &&
+      coreDeliveredToUnload,
+    `coreAutoSafe=${coreInSafe}, deathDeliveredToUnload=${coreDeliveredToUnload}, unloadBuf=${unload.outputBuffer.length}`,
+  );
+}
+
+// 12. v1.2 Slow Thaw (2 Slots) vs Fast Thaw (Salvage + High-Risk Mutation) + Semi-Deterministic Route Lock
+{
+  // Part A: Slow Thaw + Coolant Line (default starter_single has Processor slag -> Vent = coolant_line -> shooting)
+  const sSlow = new SliceWorldState();
+  const revealsSlow: number[] = [];
+  sSlow.onThawReveal = (ev) => revealsSlow.push(ev.slots);
+  sSlow.dispatch({ type: 'DEBUG_INJECT_CORES', count: 1, coreTier: 'standard' });
+  sSlow.sim.step(300); // Enough time for Unload -> Slow Thaw -> Processor -> Warehouse
+  const wCoolant = sSlow.craftedWeapons[0];
+  const coolantLockedShooting =
+    Boolean(wCoolant) &&
+    wCoolant.thawModeUsed === 'slow' &&
+    wCoolant.routeUsed === 'coolant_line' &&
+    wCoolant.affixes.length === 2 &&
+    wCoolant.affixes.some((id) => id === 'ricochet_prism' || id === 'pierce_through');
+
+  // Part B: Recycler Line -> replace Vent at (6,4) with Recycler so Processor slag reaches Recycler -> recycler_line -> system
+  const sRec = new SliceWorldState();
+  sRec.sim.demolishAt(6, 4);
+  sRec.sim.placeBuilding('recycler', 6, 4, 2);
+  sRec.dispatch({ type: 'DEBUG_INJECT_CORES', count: 1, coreTier: 'high' });
+  sRec.sim.step(300);
+  const wRec = sRec.craftedWeapons[0];
+  const recyclerLockedSystem =
+    Boolean(wRec) &&
+    wRec.routeUsed === 'recycler_line' &&
+    wRec.affixes.length === 2 &&
+    wRec.affixes.some((id) => id === 'magnet_scavenge' || id === 'perfect_deepfreeze');
+
+  // Part C: Fast Thaw -> salvage material (+1 alloy) + mutation affix (force 100% chance to test deterministically)
+  const sFast = new SliceWorldState();
+  sFast.sliceCfg.affixFoundry.fastThawMutationChance = 1.0;
+  for (const b of sFast.sim.getAllBuildings()) {
+    if (b.type === 'thawer') b.thawMode = 'fast';
+  }
+  const alloyBefore = sFast.warehouseProducts['alloy_ingot'] ?? 0;
+  sFast.dispatch({ type: 'DEBUG_INJECT_CORES', count: 1, coreTier: 'standard' });
+  sFast.sim.step(260);
+  const wFast = sFast.craftedWeapons[0];
+  const fastMutated =
+    Boolean(wFast) &&
+    wFast.thawModeUsed === 'fast' &&
+    (sFast.warehouseProducts['alloy_ingot'] ?? 0) >= alloyBefore + 1 &&
+    wFast.affixes.some((id) => id === 'recoil_blast' || id === 'greed_coldfront');
+
+  check(
+    'v1.2 Craft-Affix Foundry (Slow 2-Slot + Coolant/Recycler Route Lock + Fast Salvage/Mutation)',
+    revealsSlow.includes(2) && coolantLockedShooting && recyclerLockedSystem && fastMutated,
+    `slowRevealSlots=${revealsSlow.join(',')}, coolant=${wCoolant?.affixes.join('+')}, recycler=${wRec?.affixes.join('+')}, fastMut=${wFast?.affixes.join('+')}`,
+  );
+}
+
+// 13. v1.2 Weapon 3-Trip Degradation + Re-Smelt 1-Affix Transfer + Greed Cold Front 20% Speedup + Save Round-Trip
+{
+  const s = new SliceWorldState();
+  const granted = s.dispatch({
+    type: 'DEBUG_GRANT_WEAPON',
+    affixes: ['ricochet_prism', 'greed_coldfront'],
+    baseWeapon: 'rifle',
+    routeUsed: 'coolant_line',
+    thawModeUsed: 'slow',
+    coreTier: 'high',
+  });
+  const w = granted.craftedWeapon!;
+
+  // Greed Cold Front speeds up countdown by 20% (10m -> 8.333m)
+  const timingGreed = s.getEffectiveColdFrontTiming();
+  const greedSpeedOk = Math.abs(timingGreed.countdownSpeedMult - 1.2) < 1e-6 && timingGreed.coldStartMin < 8.4;
+
+  // Complete 3 trips -> weapon crystallizes/degrades on 3rd trip
+  for (let t = 0; t < 3; t++) {
+    s.dispatch({ type: 'START_EXPEDITION' });
+    s.dispatch({
+      type: 'EXTRACT_TO_BASE',
+      durationSec: 120,
+      coldFrontSurvivedSec: 0,
+      killsTotal: 2,
+      damageTaken: 10,
+      deviceMode: 'desktop',
+    });
+  }
+  const degradedAfter3 = w.tripsUsed === 3 && w.degraded === true && s.getEquippedWeapon() === null;
+  const blockedEquip = !s.dispatch({ type: 'EQUIP_WEAPON', weaponUid: w.uid }).ok;
+
+  // Re-smelt keeping 'ricochet_prism' -> stored in inheritedAffix -> next forged weapon inherits it!
+  const resmelt = s.dispatch({ type: 'RESMELT_WEAPON', weaponUid: w.uid, keepAffix: 'ricochet_prism' });
+  const inheritedSet = s.inheritedAffix === 'ricochet_prism';
+
+  // Forge next weapon via Recycler Line -> must inherit 'ricochet_prism' AND still get a system affix!
+  s.sim.demolishAt(6, 4);
+  s.sim.placeBuilding('recycler', 6, 4, 2);
+  s.dispatch({ type: 'DEBUG_INJECT_CORES', count: 1, coreTier: 'standard' });
+  s.sim.step(300);
+  const nextW = s.craftedWeapons[0];
+  const transferredOk =
+    Boolean(nextW) &&
+    nextW.affixes.includes('ricochet_prism') &&
+    s.inheritedAffix === null;
+
+  // Save/load round-trip preserves crafted weapons & v1.2 snapshot version
+  const raw = JSON.parse(JSON.stringify(s.exportSaveData()));
+  const sLoaded = new SliceWorldState();
+  const okLoad = sLoaded.importSaveData(raw);
+  const snapV12 = sLoaded.getSnapshot().version === 'v1.2';
+
+  check(
+    'v1.2 3-Trip Degradation + Re-Smelt 1-Affix Transfer + Greed 1.2x Countdown + Save Persist',
+    greedSpeedOk &&
+      degradedAfter3 &&
+      blockedEquip &&
+      resmelt.ok &&
+      inheritedSet &&
+      transferredOk &&
+      okLoad &&
+      sLoaded.craftedWeapons.length === s.craftedWeapons.length &&
+      snapV12,
+    `greedColdStart=${timingGreed.coldStartMin.toFixed(2)}m, degradedAfter3=${degradedAfter3}, transferred=${nextW?.affixes.join('+')}, version=${sLoaded.getSnapshot().version}`,
+  );
+}
+
+console.log(`\nOverall Vertical Slice v1.2 Verification: ${allOk ? `ALL ${passCount}/${totalCount} CHECKS PASSED` : `FAILED (${passCount}/${totalCount})`}`);
+if (!allOk) throw new Error('Slice v1.2 verification failed');
+
 

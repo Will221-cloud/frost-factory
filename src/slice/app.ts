@@ -3,7 +3,16 @@ import { IntentController } from '../prototype-a/input.ts';
 import { PrototypeBScene, ToolMode } from '../prototype-b/PrototypeBScene.ts';
 import { DIR_LABEL, Direction } from '../prototype-b/types.ts';
 import {
+  AFFIX_CATALOG,
+  AFFIX_CATEGORY_LABEL,
+  AffixCategory,
+  AffixId,
+  CRAFT_ROUTE_LABEL,
+  ThawRevealEvent,
+} from './affix.ts';
+import {
   DEFAULT_SLICE_CONFIG,
+  DifficultyTier,
   PRODUCT_CATALOG,
   cloneSliceConfig,
   getSliceParamRows,
@@ -41,8 +50,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
   let intentCtrl: IntentController | null = null;
   let activeBaseKeyHandler: ((e: KeyboardEvent) => void) | null = null;
   let modalOpen = false;
+  let activeThawReveal: ThawRevealEvent | null = null;
   let lastReturnNotice: { outcome: 'extracted' | 'died'; msg: string } | null = restoredSave
-    ? { outcome: 'extracted', msg: '已從本機存檔恢復基地產線與物資進度（可於右上角或參數表重置存檔）' }
+    ? { outcome: 'extracted', msg: '已從本機存檔恢復基地產線與物資進度（可於參數表或基地重置存檔）' }
     : null;
 
   state.onStateChanged = () => {
@@ -80,11 +90,62 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     el.className = `toast ${kind === 'warn' ? 'toast-warn' : kind === 'err' ? 'toast-err' : ''}`;
     el.textContent = msg;
     host.appendChild(el);
-    window.setTimeout(() => el.remove(), 3200);
+    window.setTimeout(() => el.remove(), 3400);
+  }
+
+  function renderThawRevealOverlay(): void {
+    const host = document.getElementById('slice-thaw-reveal-host');
+    if (!host) return;
+    if (!activeThawReveal) {
+      host.innerHTML = '';
+      host.classList.add('hidden');
+      return;
+    }
+    const ev = activeThawReveal;
+    const isMut = Boolean(ev.mutationAffix);
+    const mutDef = ev.mutationAffix ? AFFIX_CATALOG[ev.mutationAffix] : null;
+    host.classList.remove('hidden');
+    host.innerHTML = `
+      <div class="slice-reveal-card ${isMut ? 'is-mutation' : 'is-intact'} ui-interactive" role="status">
+        <div class="slice-reveal-head">
+          <span class="slice-reveal-tag">${ev.thawMode === 'slow' ? '✨ 慢檔完整開獎' : '⚡ 快檔急凍開獎'}</span>
+          <button class="slice-tut-mini-btn" id="slice-reveal-close" type="button">收起 ✕</button>
+        </div>
+        <strong class="slice-reveal-title">${ev.headline}</strong>
+        <p class="slice-reveal-desc">${ev.detail}</p>
+        ${
+          mutDef
+            ? `<div class="slice-affix-row"><span class="slice-affix-chip" style="border-color:${mutDef.badgeColor};color:${mutDef.badgeColor};">${mutDef.name} · ${mutDef.visualCue}</span></div>`
+            : `<div class="slice-affix-row"><span class="slice-affix-chip" style="border-color:#38bdf8;color:#7dd3fc;">槽位 1：路線鎖定行為槽</span><span class="slice-affix-chip" style="border-color:#fbbf24;color:#fde68a;">槽位 2：互補系統互動槽</span></div>`
+        }
+      </div>
+    `;
+    document.getElementById('slice-reveal-close')?.addEventListener('click', () => {
+      activeThawReveal = null;
+      renderThawRevealOverlay();
+    });
   }
 
   state.onProductArrivedWhileOutside = (productName, totalStored) => {
     showToast(`🏭 基地入倉 +1「${productName}」（倉儲 ${totalStored} 件 · 雷達／抗寒加成提升！）`);
+  };
+
+  state.onThawReveal = (ev) => {
+    activeThawReveal = ev;
+    if (state.mode === 'base') {
+      baseScene?.triggerThawRevealFx(
+        ev.x,
+        ev.y,
+        ev.mutationAffix ? `⚡ 變異:${AFFIX_CATALOG[ev.mutationAffix].name}` : '✨ 2詞綴槽開獎!',
+        ev.mutationAffix ? 0xfb7185 : 0xfbbf24,
+      );
+      renderThawRevealOverlay();
+    }
+    showToast(ev.headline, ev.mutationAffix ? 'warn' : 'info');
+  };
+
+  state.onWeaponCrafted = (w) => {
+    showToast(`🔧 鑄造完成！「${w.name}」已入庫並裝備（可點基地假人靶試射！）`);
   };
 
   function renderModalsHtml(): string {
@@ -102,7 +163,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-params-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v1.0 集中可調參數表（于平回饋可直接單項微調）</h3>
+            <h3>垂直切片 v1.2 集中可調參數表（難度三檔＋工藝詞綴鑄造）</h3>
             <button class="pa-btn" id="slice-params-close">✕</button>
           </div>
           <div class="modal-body" id="slice-params-body"></div>
@@ -118,13 +179,27 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-tel-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v1.0 迴圈遙測紀錄</h3>
+            <h3>垂直切片 v1.2 迴圈遙測紀錄</h3>
             <button class="pa-btn" id="slice-tel-close">✕</button>
           </div>
           <div class="modal-body" id="slice-tel-body"></div>
           <div class="modal-footer">
             <button class="pa-btn" id="slice-tel-copy">複製遙測摘要</button>
             <button class="pa-btn pa-btn-primary" id="slice-tel-close-2">關閉</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Expedition Backpack & Affix Weapon Inspection Modal -->
+      <div id="slice-bag-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h3>揹包、安全格與裝備詞綴武器</h3>
+            <button class="pa-btn" id="slice-bag-close">✕</button>
+          </div>
+          <div class="modal-body" id="slice-bag-body"></div>
+          <div class="modal-footer">
+            <button class="pa-btn pa-btn-primary" id="slice-bag-close-2">返回戰場</button>
           </div>
         </div>
       </div>
@@ -266,10 +341,17 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       modalOpen = false;
       syncPause();
     };
+    const closeBag = () => {
+      document.getElementById('slice-bag-modal')?.classList.add('hidden');
+      modalOpen = false;
+      syncPause();
+    };
 
     document.getElementById('slice-params-close')?.addEventListener('click', closeParams);
     document.getElementById('slice-tel-close')?.addEventListener('click', closeTel);
     document.getElementById('slice-tel-close-2')?.addEventListener('click', closeTel);
+    document.getElementById('slice-bag-close')?.addEventListener('click', closeBag);
+    document.getElementById('slice-bag-close-2')?.addEventListener('click', closeBag);
 
     document.getElementById('slice-tut-restart')?.addEventListener('click', () => {
       const res = state.dispatch({ type: 'RESTART_TUTORIAL' });
@@ -279,9 +361,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     });
 
     document.getElementById('slice-params-reset')?.addEventListener('click', () => {
-      Object.assign(state.sliceCfg, cloneSliceConfig(DEFAULT_SLICE_CONFIG));
+      state.sliceCfg = cloneSliceConfig(DEFAULT_SLICE_CONFIG);
       renderParamsModalBody();
-      showToast('已還原切片初值');
+      showToast('已還原切片 v1.2 初值');
     });
 
     document.getElementById('slice-params-apply')?.addEventListener('click', () => {
@@ -293,12 +375,42 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         const el = document.getElementById(id) as HTMLInputElement | null;
         return el ? el.checked : fb;
       };
+      const sel = (id: string, fb: string) => {
+        const el = document.getElementById(id) as HTMLSelectElement | null;
+        return el ? el.value : fb;
+      };
+
+      const diffKey = state.sliceCfg.difficulty;
+      const dp = state.sliceCfg.difficultyPresets[diffKey];
+      dp.crawlerHp = Math.max(20, num('sc-diff-chp', dp.crawlerHp));
+      dp.crawlerDamage = Math.max(1, num('sc-diff-cdmg', dp.crawlerDamage));
+      dp.shooterHp = Math.max(20, num('sc-diff-shp', dp.shooterHp));
+      dp.shooterDamage = Math.max(1, num('sc-diff-sdmg', dp.shooterDamage));
+      dp.maxConcurrentEnemies = Math.max(4, Math.min(20, Math.round(num('sc-diff-maxe', dp.maxConcurrentEnemies))));
+      dp.coldFrontBaseDps = num('sc-cold-dps', dp.coldFrontBaseDps);
+      dp.enemyDropChance = Math.min(1, num('sc-drop-ch', dp.enemyDropChance));
+      dp.crateCount = Math.max(4, Math.min(13, Math.round(num('sc-diff-crates', dp.crateCount))));
+
+      // Mirror active difficulty values to top-level fields
+      state.sliceCfg.coldFrontBaseDps = dp.coldFrontBaseDps;
+      state.sliceCfg.enemyDropChance = dp.enemyDropChance;
+      state.sliceCfg.crateCount = dp.crateCount;
+      state.sliceCfg.maxConcurrentEnemies = dp.maxConcurrentEnemies;
+
+      // Affix Foundry tunable probabilities & route lock mapping
+      const af = state.sliceCfg.affixFoundry;
+      af.fastThawMutationChance = Math.min(1, num('sc-af-mut', af.fastThawMutationChance));
+      af.perfectDeepfreezeCoreChance = Math.min(1, num('sc-af-deep', af.perfectDeepfreezeCoreChance));
+      af.weaponMaxTrips = Math.max(1, Math.round(num('sc-af-trips', af.weaponMaxTrips)));
+      const coolCat = sel('sc-af-route-cool', af.routeCategoryMap.coolant_line) as AffixCategory;
+      const recCat = sel('sc-af-route-rec', af.routeCategoryMap.recycler_line) as AffixCategory;
+      if (coolCat === 'shooting' || coolCat === 'system') af.routeCategoryMap.coolant_line = coolCat;
+      if (recCat === 'shooting' || recCat === 'system') af.routeCategoryMap.recycler_line = recCat;
+
       state.sliceCfg.startingRifleReserve = num('sc-rifle-res', state.sliceCfg.startingRifleReserve);
       state.sliceCfg.startingShotgunReserve = num('sc-sg-res', state.sliceCfg.startingShotgunReserve);
       state.sliceCfg.medkitHealHp = num('sc-med-heal', state.sliceCfg.medkitHealHp);
       state.sliceCfg.coldFrontStartMin = num('sc-cold-min', state.sliceCfg.coldFrontStartMin);
-      state.sliceCfg.coldFrontBaseDps = num('sc-cold-dps', state.sliceCfg.coldFrontBaseDps);
-      state.sliceCfg.enemyDropChance = Math.min(1, num('sc-drop-ch', state.sliceCfg.enemyDropChance));
       state.sliceCfg.beaconMaxColdMitigationPct = Math.min(
         0.85,
         num('sc-cold-mit', state.sliceCfg.beaconMaxColdMitigationPct),
@@ -315,17 +427,17 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       state.saveToLocalStorage();
       closeParams();
-      showToast('已套用切片參數並存檔');
+      showToast('已套用切片 v1.2 參數並存檔');
     });
 
     document.getElementById('slice-tel-copy')?.addEventListener('click', async () => {
       const snap = state.getSnapshot();
       const lines = [
-        `[Frost Factory 垂直切片 v1.0] 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
+        `[Frost Factory 垂直切片 v1.2] 難度:${snap.difficulty} | 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 詞綴武器:${snap.craftedWeapons.length} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
         `兌換紀錄: 彈藥包×${snap.exchanges.ammoExchanges} / 回血包×${snap.exchanges.medkitExchanges}`,
         ...snap.recentTrips.map(
           (t) =>
-            `  #${t.tripNumber} [${t.deviceMode}] ${t.outcome === 'extracted' ? '撤離' : '陣亡'} | 時長:${fmtMinSec(t.durationSec)} | 帶回:${t.itemsDeliveredToUnload}件 (掉${t.itemsLostOnDeath}/安保${t.safePouchSaved}) | 寒潮存活:${t.coldFrontSurvivedSec.toFixed(0)}s | 回基地暫存:${t.unloadQueueAfterReturn}/48`,
+            `  #${t.tripNumber} [${t.difficulty}/${t.deviceMode}] ${t.outcome === 'extracted' ? '撤離' : '陣亡'} | 時長:${fmtMinSec(t.durationSec)} | 帶回:${t.itemsDeliveredToUnload}件 (核${t.coresLooted ?? 0}/掉${t.itemsLostOnDeath}/安保${t.safePouchSaved}) | 寒潮存活:${t.coldFrontSurvivedSec.toFixed(0)}s | 回基地暫存:${t.unloadQueueAfterReturn}/48`,
         ),
       ];
       try {
@@ -341,22 +453,60 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     const body = document.getElementById('slice-params-body');
     if (!body) return;
     const c = state.sliceCfg;
+    const dp = state.getEffectiveDifficulty();
+    const af = c.affixFoundry;
     const rows = getSliceParamRows(c);
     body.innerHTML = `
       <div class="config-grid" style="margin-bottom:12px;">
+        <div class="config-field"><label>［${dp.label}］爬行者 HP</label><input type="number" id="sc-diff-chp" value="${dp.crawlerHp}" step="10" /></div>
+        <div class="config-field"><label>［${dp.label}］爬行者傷害</label><input type="number" id="sc-diff-cdmg" value="${dp.crawlerDamage}" step="2" /></div>
+        <div class="config-field"><label>［${dp.label}］射手 HP</label><input type="number" id="sc-diff-shp" value="${dp.shooterHp}" step="10" /></div>
+        <div class="config-field"><label>［${dp.label}］射手傷害</label><input type="number" id="sc-diff-sdmg" value="${dp.shooterDamage}" step="2" /></div>
+        <div class="config-field"><label>［${dp.label}］同場敵上限</label><input type="number" id="sc-diff-maxe" value="${dp.maxConcurrentEnemies}" step="1" /></div>
+        <div class="config-field"><label>［${dp.label}］地圖料箱數 (4–13)</label><input type="number" id="sc-diff-crates" value="${dp.crateCount}" step="1" /></div>
+        <div class="config-field"><label>［${dp.label}］寒潮扣血/秒</label><input type="number" id="sc-cold-dps" value="${dp.coldFrontBaseDps}" step="0.5" /></div>
+        <div class="config-field"><label>［${dp.label}］敵掉料機率 (0–1)</label><input type="number" id="sc-drop-ch" value="${dp.enemyDropChance}" step="0.05" /></div>
+        <div class="config-field"><label>快檔變異機率 (0–1)</label><input type="number" id="sc-af-mut" value="${af.fastThawMutationChance}" step="0.05" /></div>
+        <div class="config-field"><label>完美深凍高核機率 (0–1)</label><input type="number" id="sc-af-deep" value="${af.perfectDeepfreezeCoreChance}" step="0.05" /></div>
+        <div class="config-field"><label>實驗武器退化趟次</label><input type="number" id="sc-af-trips" value="${af.weaponMaxTrips}" step="1" /></div>
+        <div class="config-field">
+          <label>冷媒線鎖定詞綴類別</label>
+          <select id="sc-af-route-cool">
+            <option value="shooting" ${af.routeCategoryMap.coolant_line === 'shooting' ? 'selected' : ''}>射擊行為</option>
+            <option value="system" ${af.routeCategoryMap.coolant_line === 'system' ? 'selected' : ''}>系統咬合</option>
+          </select>
+        </div>
+        <div class="config-field">
+          <label>回收線鎖定詞綴類別</label>
+          <select id="sc-af-route-rec">
+            <option value="system" ${af.routeCategoryMap.recycler_line === 'system' ? 'selected' : ''}>系統咬合</option>
+            <option value="shooting" ${af.routeCategoryMap.recycler_line === 'shooting' ? 'selected' : ''}>射擊行為</option>
+          </select>
+        </div>
         <div class="config-field"><label>初始步槍備彈</label><input type="number" id="sc-rifle-res" value="${c.startingRifleReserve}" step="24" /></div>
         <div class="config-field"><label>初始霰彈備彈</label><input type="number" id="sc-sg-res" value="${c.startingShotgunReserve}" step="6" /></div>
         <div class="config-field"><label>回血包補量 (HP)</label><input type="number" id="sc-med-heal" value="${c.medkitHealHp}" step="5" /></div>
         <div class="config-field"><label>寒潮開始 (分)</label><input type="number" id="sc-cold-min" value="${c.coldFrontStartMin}" step="1" /></div>
-        <div class="config-field"><label>寒潮基礎扣血/秒</label><input type="number" id="sc-cold-dps" value="${c.coldFrontBaseDps}" step="0.5" /></div>
-        <div class="config-field"><label>掉料機率 (0-1)</label><input type="number" id="sc-drop-ch" value="${c.enemyDropChance}" step="0.05" /></div>
-        <div class="config-field"><label>信標最高抗寒 (0-0.85)</label><input type="number" id="sc-cold-mit" value="${c.beaconMaxColdMitigationPct}" step="0.05" /></div>
+        <div class="config-field"><label>信標最高抗寒 (0–0.85)</label><input type="number" id="sc-cold-mit" value="${c.beaconMaxColdMitigationPct}" step="0.05" /></div>
         <div class="config-field"><label for="sc-show-ff">顯示戶外除錯快轉 (⏩+2分)</label><input type="checkbox" id="sc-show-ff" ${c.showDebugFastForward ? 'checked' : ''} style="width:20px;height:20px;" /></div>
         <div class="config-field"><label for="sc-atmo-vig">氛圍：暗角 Vignette</label><input type="checkbox" id="sc-atmo-vig" ${c.enableVignette ? 'checked' : ''} style="width:20px;height:20px;" /></div>
         <div class="config-field"><label for="sc-atmo-fog">氛圍：戶外寒潮霧漸濃</label><input type="checkbox" id="sc-atmo-fog" ${c.enableColdFrontFog ? 'checked' : ''} style="width:20px;height:20px;" /></div>
         <div class="config-field"><label for="sc-atmo-glow">氛圍：爐火暖光呼吸</label><input type="checkbox" id="sc-atmo-glow" ${c.enableFurnaceGlow ? 'checked' : ''} style="width:20px;height:20px;" /></div>
         <div class="config-field"><label for="sc-atmo-beacon">氛圍：信標光圈</label><input type="checkbox" id="sc-atmo-beacon" ${c.enableBeaconAura ? 'checked' : ''} style="width:20px;height:20px;" /></div>
       </div>
+
+      ${
+        state.mode === 'base'
+          ? `<div class="slice-debug-foundry-bar">
+              <span class="muted-hint" style="margin-right:6px;">v1.2 鑄造試玩快捷（驗收／試射用）：</span>
+              <button class="pa-btn" id="sc-dbg-inject-core" type="button">✦ 投 2 顆武裝核進卸貨口</button>
+              <button class="pa-btn" id="sc-dbg-trigger-reveal" type="button">✨ 推進至解凍開獎瞬間</button>
+              <button class="pa-btn" id="sc-dbg-grant-prism" type="button">🔫 發放折射＋磁吸實驗步槍</button>
+              <button class="pa-btn" id="sc-dbg-grant-recoil" type="button">💥 發放後座推射變異槍</button>
+            </div>`
+          : ''
+      }
+
       <table class="data-table">
         <thead><tr><th>模組</th><th>參數</th><th>目前數值</th></tr></thead>
         <tbody>
@@ -364,6 +514,68 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         </tbody>
       </table>
     `;
+
+    // Bind v1.2 foundry test buttons when in Base mode
+    const closeAndRefresh = () => {
+      document.getElementById('slice-params-modal')?.classList.add('hidden');
+      modalOpen = false;
+      syncPause();
+    };
+
+    document.getElementById('sc-dbg-inject-core')?.addEventListener('click', () => {
+      const r = state.dispatch({ type: 'DEBUG_INJECT_CORES', count: 2, coreTier: 'standard' });
+      closeAndRefresh();
+      showToast(r.message);
+    });
+
+    document.getElementById('sc-dbg-trigger-reveal')?.addEventListener('click', () => {
+      const prevRevealId = state.lastThawReveal?.id ?? 0;
+      const unload = state.sim.getUnloadPort();
+      const hasCoreQueued =
+        unload?.outputBuffer.some((it) => it.isWeaponCore) ||
+        state.sim.getAllBuildings().some(
+          (b) =>
+            b.activeItem?.isWeaponCore ||
+            b.transitItem?.isWeaponCore ||
+            b.inputBuffer.some((it) => it.isWeaponCore),
+        );
+      if (!hasCoreQueued) {
+        state.dispatch({ type: 'DEBUG_INJECT_CORES', count: 2, coreTier: 'standard' });
+      }
+      // Step simulation in 2s slices up to 120s until a Weapon Core finishes thawing and fires the Reveal!
+      for (let i = 0; i < 60; i++) {
+        state.sim.step(2);
+        if ((state.lastThawReveal?.id ?? 0) > prevRevealId) break;
+      }
+      closeAndRefresh();
+      renderThawRevealOverlay();
+    });
+
+    document.getElementById('sc-dbg-grant-prism')?.addEventListener('click', () => {
+      const r = state.dispatch({
+        type: 'DEBUG_GRANT_WEAPON',
+        affixes: ['ricochet_prism', 'magnet_scavenge'],
+        baseWeapon: 'rifle',
+        routeUsed: 'coolant_line',
+        thawModeUsed: 'slow',
+        coreTier: 'high',
+      });
+      closeAndRefresh();
+      showToast(r.message);
+    });
+
+    document.getElementById('sc-dbg-grant-recoil')?.addEventListener('click', () => {
+      const r = state.dispatch({
+        type: 'DEBUG_GRANT_WEAPON',
+        affixes: ['recoil_blast'],
+        baseWeapon: 'shotgun',
+        routeUsed: 'coolant_line',
+        thawModeUsed: 'fast',
+        coreTier: 'standard',
+      });
+      closeAndRefresh();
+      showToast(r.message);
+    });
   }
 
   function openParamsModal(): void {
@@ -380,16 +592,17 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     if (body) {
       const snap = state.getSnapshot();
       const telB = state.sim.getTelemetry();
+      const diffLbl: Record<DifficultyTier, string> = { normal: '普通', hard: '困難', hell: '地獄' };
       const rows = snap.recentTrips
         .map(
           (t) => `
           <tr>
             <td class="mono">#${t.tripNumber}</td>
+            <td><span class="badge badge-muted">${diffLbl[t.difficulty ?? 'normal']}</span></td>
             <td><span class="badge ${t.outcome === 'extracted' ? 'badge-ok' : 'badge-warn'}">${t.outcome === 'extracted' ? '撤離' : '陣亡'}</span></td>
-            <td>${t.deviceMode}</td>
             <td class="mono">${fmtMinSec(t.durationSec)}</td>
-            <td class="mono">${t.itemsDeliveredToUnload} 件 (掉${t.itemsLostOnDeath}/安${t.safePouchSaved})</td>
-            <td class="mono">${t.reachedColdFront ? `${t.coldFrontSurvivedSec.toFixed(0)}s` : t.reached8MinWarning ? '達8分提醒' : '寒潮前撤'}</td>
+            <td class="mono">${t.itemsDeliveredToUnload} 件 (核${t.coresLooted ?? 0}/掉${t.itemsLostOnDeath}/安${t.safePouchSaved})</td>
+            <td class="mono">${t.reachedColdFront ? `${t.coldFrontSurvivedSec.toFixed(0)}s` : t.reached8MinWarning ? '達提醒' : '寒潮前撤'}</td>
             <td class="mono">暫存 ${t.unloadQueueAfterReturn}/48 · 倉 ${t.warehouseProductsAfterReturn}</td>
           </tr>`,
         )
@@ -397,15 +610,15 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       body.innerHTML = `
         <div class="pa-tel-grid" style="margin-bottom:12px;">
-          <div class="metric"><span class="metric-label">累計出門趟次</span><strong>${snap.tripCount} 趟</strong></div>
-          <div class="metric"><span class="metric-label">目前卸貨暫存 / 倉庫成品</span><strong>${telB.unloadStagingCount}/48 · ${snap.totalWarehouseProducts} 件</strong></div>
+          <div class="metric"><span class="metric-label">累計出門趟次 / 目前難度</span><strong>${snap.tripCount} 趟 · ${diffLbl[snap.difficulty]}</strong></div>
+          <div class="metric"><span class="metric-label">卸貨暫存 / 倉庫成品 / 詞綴武器</span><strong>${telB.unloadStagingCount}/48 · ${snap.totalWarehouseProducts} 件 · ${snap.craftedWeapons.length} 把</strong></div>
           <div class="metric"><span class="metric-label">成品兌換（彈藥 / 回血）</span><strong>${snap.exchanges.ammoExchanges} 次 / ${snap.exchanges.medkitExchanges} 次</strong></div>
           <div class="metric"><span class="metric-label">爐火 Lv2 材料進度</span><strong>芯 ${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed} · 錠 ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}</strong></div>
         </div>
         ${
           rows
             ? `<table class="data-table">
-                <thead><tr><th>趟次</th><th>結果</th><th>輸入</th><th>時長</th><th>帶回（掉/安保）</th><th>寒潮存活</th><th>回基地產線狀態</th></tr></thead>
+                <thead><tr><th>趟次</th><th>難度</th><th>結果</th><th>時長</th><th>帶回（核/掉/安）</th><th>寒潮存活</th><th>回基地產線狀態</th></tr></thead>
                 <tbody>${rows}</tbody>
               </table>`
             : '<p class="muted-hint">尚未完成任何一趟出門搜打撤。點「🚀 出門搜打撤」跑完第一趟即會自動記錄遙測。</p>'
@@ -413,6 +626,54 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       `;
     }
     document.getElementById('slice-tel-modal')?.classList.remove('hidden');
+  }
+
+  function openBagModal(): void {
+    modalOpen = true;
+    syncPause();
+    const body = document.getElementById('slice-bag-body');
+    if (body) {
+      const eq = state.getEquippedWeapon();
+      const renderItemChip = (it: { scrapName: string; size: 'small' | 'medium' | 'large'; isWeaponCore?: boolean; coreTier?: 'standard' | 'high' }) =>
+        `<span class="slice-bag-chip ${it.isWeaponCore ? 'is-core' : ''}">${it.isWeaponCore ? '✦ ' : ''}${it.scrapName} <small>(${sizeLabel(it.size)})</small></span>`;
+
+      body.innerHTML = `
+        <div class="slice-bag-section">
+          <h4>裝備中實驗武器</h4>
+          ${
+            eq
+              ? `<div class="slice-weapon-card is-equipped">
+                  <div class="slice-weapon-head">
+                    <strong>${eq.name}</strong>
+                    <span class="badge badge-ok">剩餘 ${eq.maxTrips - eq.tripsUsed}/${eq.maxTrips} 趟</span>
+                  </div>
+                  <div class="slice-affix-list">
+                    ${eq.affixes
+                      .map((id) => {
+                        const d = AFFIX_CATALOG[id];
+                        return `<div class="slice-affix-line"><span class="slice-affix-chip" style="border-color:${d.badgeColor};color:${d.badgeColor};">${d.name}</span><span>${d.description}</span></div>`;
+                      })
+                      .join('')}
+                  </div>
+                </div>`
+              : '<p class="muted-hint">目前使用制式武器（無詞綴，不退化）。將「未鑑定凍結武裝核」帶回基地解凍＋加工即可鑄造詞綴武器。</p>'
+          }
+        </div>
+        <div class="slice-bag-section">
+          <h4>安全格（${state.getUsedSlots(state.safePouch).toFixed(1)} / ${state.sliceCfg.safePouchSlots} 格 · 死亡保留）</h4>
+          <div class="slice-bag-grid">
+            ${state.safePouch.length > 0 ? state.safePouch.map(renderItemChip).join('') : '<span class="muted-hint">空</span>'}
+          </div>
+        </div>
+        <div class="slice-bag-section">
+          <h4>揹包（${state.getUsedSlots(state.backpack).toFixed(1)} / ${state.sliceCfg.backpackSlots} 格 · 死亡掉落）</h4>
+          <div class="slice-bag-grid">
+            ${state.backpack.length > 0 ? state.backpack.map(renderItemChip).join('') : '<span class="muted-hint">空</span>'}
+          </div>
+        </div>
+      `;
+    }
+    document.getElementById('slice-bag-modal')?.classList.remove('hidden');
   }
 
   function syncPause(): void {
@@ -442,21 +703,35 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
   document.addEventListener('visibilitychange', syncPause);
 
   // ============================================================================
-  // MODE 1: BASE HUB (整備 ＋ 產線 ＋ 三選一成品兌換)
+  // MODE 1: BASE HUB (整備 ＋ 產線 ＋ 難度三檔 ＋ 工藝詞綴鑄造 ＋ 假人試射靶)
   // ============================================================================
   function renderBaseView(): void {
     destroyActiveGame();
     state.mode = 'base';
+    let lastArmoryRenderKey = '';
+
+    const diffButtonsHtml = (cls = '') => {
+      const cur = state.sliceCfg.difficulty;
+      return `
+        <div class="control-group slice-diff-group ${cls}" role="group" aria-label="搜打撤難度選擇">
+          <button class="btn btn-sm pb-touch-target ${cur === 'normal' ? 'active' : ''}" data-diff="normal" type="button" title="普通：現行基準數值">普通</button>
+          <button class="btn btn-sm pb-touch-target ${cur === 'hard' ? 'active' : ''}" data-diff="hard" type="button" title="困難（預設）：9初始敵/12上限、強敵與高掉率">困難</button>
+          <button class="btn btn-sm pb-touch-target ${cur === 'hell' ? 'active' : ''}" data-diff="hell" type="button" title="地獄：困難再 +30% 敵量傷害、掉落再加">地獄</button>
+        </div>
+      `;
+    };
 
     rootEl.innerHTML = `
       <div id="app" class="pb-app slice-app">
         <header class="topbar pb-topbar">
           <div class="brand pb-brand">
-            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.0 · 基地</span>
+            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.2 · 基地</span>
             <a class="scene-pill pb-entry-link" href="/" title="返回獨立入口">入口</a>
           </div>
 
           <div class="topbar-controls pb-controls">
+            ${diffButtonsHtml('slice-diff-top')}
+
             <button class="btn btn-accent btn-sm pb-touch-target slice-launch-btn" id="slice-btn-deploy" type="button">
               🚀 出門搜打撤
             </button>
@@ -486,6 +761,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         <main class="workspace pb-workspace">
           <section class="canvas-stage pb-stage">
             <div id="slice-base-canvas" class="slice-base-canvas"></div>
+            <div id="slice-thaw-reveal-host" class="slice-thaw-reveal-host hidden"></div>
             <div id="slice-tut-host" class="slice-tut-host slice-tut-base hidden"></div>
             <div id="slice-toast-host" class="toast-container" aria-live="polite"></div>
 
@@ -503,10 +779,11 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
               <span class="legend-item"><i class="dot dot-thawed"></i>解凍</span>
               <span class="legend-item"><i class="dot dot-damaged"></i>破損</span>
               <span class="legend-item">${iconImg('alloy', 'slice-ico-sm')}成品</span>
-              <span class="legend-item">${iconImg('slag', 'slice-ico-sm')}廢渣</span>
+              <span class="legend-item"><i class="dot dot-core"></i>武裝核</span>
             </div>
 
             <div class="pb-cam-controls">
+              <button class="pb-cam-btn slice-testfire-cam-btn" id="sb-test-fire-quick" type="button" title="於倉庫口旁假人靶試射目前裝備武器">🎯 試射</button>
               <button class="pb-cam-btn" id="sb-zoom-in" type="button">＋</button>
               <button class="pb-cam-btn" id="sb-zoom-out" type="button">－</button>
               <button class="pb-cam-btn" id="sb-zoom-reset" type="button">置中</button>
@@ -524,7 +801,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
             <div class="pb-bottom-dock">
               <div class="pb-drawer-tabs mobile-only">
                 <button class="pb-tab-btn active" id="sb-tab-build" type="button">建造</button>
-                <button class="pb-tab-btn" id="sb-tab-hub" type="button">整備/兌換</button>
+                <button class="pb-tab-btn" id="sb-tab-hub" type="button">整備/武器</button>
               </div>
               <div class="toolbar pb-toolbar" id="sb-toolbar">
                 <button class="tool-btn active" data-tool="select"><kbd>Esc</kbd><span>選取</span></button>
@@ -546,8 +823,21 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           <!-- Base Hub Sidebar (Desktop right / Mobile collapsible bottom sheet) -->
           <aside class="sidebar pb-sidebar" id="sb-hub-drawer">
             <div class="pb-sheet-header mobile-only">
-              <strong>基地整備・成品三選一兌換</strong>
+              <strong>基地整備・詞綴武器・成品兌換</strong>
               <button class="btn btn-sm pb-touch-target" id="sb-close-hub" type="button">收合 ✕</button>
+            </div>
+
+            <!-- 0. Craft-Affix Foundry Armory & Test Range (v1.2) -->
+            <div class="panel slice-armory-panel">
+              <div class="panel-header">
+                <h2>工藝詞綴武裝庫</h2>
+                <button class="btn btn-accent btn-sm pb-touch-target" id="sb-test-fire-btn" type="button">🎯 假人試射</button>
+              </div>
+              <div class="mobile-only" style="margin-bottom:8px;">
+                <div class="drop-row" style="font-size:11px;color:var(--text-muted);margin-bottom:4px;"><span>出門難度（自動存檔）</span></div>
+                ${diffButtonsHtml('slice-diff-drawer')}
+              </div>
+              <div id="sb-armory-body"></div>
             </div>
 
             <!-- 1. Three-way Product Exchange -->
@@ -624,13 +914,122 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     const scene = new PrototypeBScene();
     baseScene = scene;
 
+    const triggerBaseTestFire = () => {
+      const eq = state.getEquippedWeapon();
+      const affixes = eq ? eq.affixes : [];
+      const baseW = eq ? eq.baseWeapon : 'rifle';
+      const label = eq ? eq.name : '制式突擊步槍';
+      const fired = scene.fireTestDummy(affixes, baseW, label);
+      if (fired) {
+        const desc = eq
+          ? eq.affixes.map((id) => AFFIX_CATALOG[id].name).join('＋')
+          : '無詞綴制式彈道';
+        showToast(`🎯 基地假人靶試射：${label}（${desc}）`);
+      }
+    };
+
+    const renderArmorySection = () => {
+      const host = document.getElementById('sb-armory-body');
+      if (!host) return;
+      const key = JSON.stringify({
+        eq: state.equippedWeaponUid,
+        inh: state.inheritedAffix,
+        list: state.craftedWeapons.map((w) => [w.uid, w.tripsUsed, w.degraded, w.affixes.join(',')]),
+      });
+      if (key === lastArmoryRenderKey) return;
+      lastArmoryRenderKey = key;
+
+      const eqRaw = state.getEquippedWeaponRaw();
+      const inhDef = state.inheritedAffix ? AFFIX_CATALOG[state.inheritedAffix] : null;
+      const afCfg = state.sliceCfg.affixFoundry;
+
+      const inheritedHtml = inhDef
+        ? `<div class="slice-inherit-banner">🔥 爐火繼承槽：已鎖定 <b style="color:${inhDef.badgeColor}">【${inhDef.name}】</b>（下把鑄造必定繼承）</div>`
+        : `<div class="slice-inherit-hint">路線規則：冷媒線→<b>${AFFIX_CATEGORY_LABEL[afCfg.routeCategoryMap.coolant_line]}</b> ｜ 回收線→<b>${AFFIX_CATEGORY_LABEL[afCfg.routeCategoryMap.recycler_line]}</b></div>`;
+
+      const listHtml =
+        state.craftedWeapons.length === 0
+          ? `<p class="muted-hint" style="margin:6px 0 0;">尚無實驗詞綴武器。出門拾取發光「未鑑定凍結武裝核」帶回基地解凍＋加工即自動鑄造（慢檔 2 槽／快檔拆材＋變異）。</p>`
+          : state.craftedWeapons
+              .slice(0, 5)
+              .map((w) => {
+                const isEq = state.equippedWeaponUid === w.uid;
+                const tripsLeft = Math.max(0, w.maxTrips - w.tripsUsed);
+                const affixChips = w.affixes
+                  .map((id) => {
+                    const d = AFFIX_CATALOG[id];
+                    return `<div class="slice-affix-line"><span class="slice-affix-chip" style="border-color:${d.badgeColor};color:${d.badgeColor};">${d.name}</span><span>${d.description}</span></div>`;
+                  })
+                  .join('');
+                const resmeltBtns = w.affixes
+                  .map((id) => {
+                    const d = AFFIX_CATALOG[id];
+                    return `<button class="btn btn-sm slice-resmelt-btn" data-resmelt-uid="${w.uid}" data-keep-affix="${id}" type="button">♻ 回爐留【${d.shortName}】</button>`;
+                  })
+                  .join('');
+                return `
+                  <div class="slice-weapon-card ${isEq ? 'is-equipped' : ''} ${w.degraded ? 'is-degraded' : ''}">
+                    <div class="slice-weapon-head">
+                      <strong>${w.name}</strong>
+                      <span class="badge ${w.degraded ? 'badge-warn' : isEq ? 'badge-ok' : 'badge-muted'}">
+                        ${w.degraded ? '❄ 已結晶退化' : isEq ? `裝備中 · ${tripsLeft}/${w.maxTrips}趟` : `${tripsLeft}/${w.maxTrips}趟`}
+                      </span>
+                    </div>
+                    <div class="slice-weapon-meta">${w.baseWeapon === 'rifle' ? '步槍底' : '霰彈底'} · ${w.thawModeUsed === 'slow' ? '慢檔2槽' : '快檔變異'} · ${CRAFT_ROUTE_LABEL[w.routeUsed]}</div>
+                    <div class="slice-affix-list">${affixChips}</div>
+                    <div class="slice-weapon-actions">
+                      ${
+                        !w.degraded && !isEq
+                          ? `<button class="btn btn-primary btn-sm" data-equip-uid="${w.uid}" type="button">裝備</button>`
+                          : isEq
+                            ? `<button class="btn btn-sm" data-equip-uid="none" type="button">改用制式</button>`
+                            : ''
+                      }
+                      ${resmeltBtns}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      host.innerHTML = `${inheritedHtml}${listHtml}`;
+      if (eqRaw?.degraded) {
+        host.insertAdjacentHTML(
+          'afterbegin',
+          `<div class="slice-degraded-alert">❄ 「${eqRaw.name}」已滿 ${eqRaw.maxTrips} 趟結晶退化，請點下方「♻ 回爐留詞綴」轉移至下一把！</div>`,
+        );
+      }
+
+      host.querySelectorAll<HTMLButtonElement>('[data-equip-uid]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const raw = btn.dataset.equipUid;
+          const uid = raw === 'none' ? null : Number(raw);
+          const r = state.dispatch({ type: 'EQUIP_WEAPON', weaponUid: uid });
+          showToast(r.message, r.ok ? 'info' : 'warn');
+          renderArmorySection();
+        });
+      });
+
+      host.querySelectorAll<HTMLButtonElement>('[data-resmelt-uid]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const uid = Number(btn.dataset.resmeltUid);
+          const keepAffix = btn.dataset.keepAffix as AffixId;
+          const r = state.dispatch({ type: 'RESMELT_WEAPON', weaponUid: uid, keepAffix });
+          showToast(r.message, r.ok ? 'info' : 'warn');
+          renderArmorySection();
+        });
+      });
+    };
+
     const refreshBaseUi = () => {
       const snap = state.getSnapshot();
       const tel = state.sim.getTelemetry();
 
       const loadoutEl = document.getElementById('slice-base-loadout');
       if (loadoutEl) {
-        loadoutEl.textContent = `HP ${snap.playerHp}/${snap.playerMaxHp} · 步${snap.rifleMag}+${snap.rifleReserve} · 霰${snap.shotgunMag}+${snap.shotgunReserve} · 補${snap.medkits}`;
+        const eq = state.getEquippedWeapon();
+        const wTag = eq ? ` · ✦${eq.affixes.map((id) => AFFIX_CATALOG[id].shortName).join('/')}` : '';
+        loadoutEl.textContent = `HP ${snap.playerHp}/${snap.playerMaxHp} · 步${snap.rifleMag}+${snap.rifleReserve} · 霰${snap.shotgunMag}+${snap.shotgunReserve} · 補${snap.medkits}${wTag}`;
       }
 
       const mProd = document.getElementById('slice-mini-prod');
@@ -689,7 +1088,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       if (baseScene) {
         canvasHost.dataset.baseSprites = baseScene.getBaseArtDebugState().loaded.join(',');
+        canvasHost.dataset.difficulty = state.sliceCfg.difficulty;
+        canvasHost.dataset.weapons = String(state.craftedWeapons.length);
       }
+      renderArmorySection();
       refreshTutorialUi();
     };
 
@@ -700,15 +1102,17 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       if (buildingId === null) {
         typeEl.textContent = '未選取';
         typeEl.className = 'badge badge-muted';
-        body.innerHTML = '<p class="muted-hint">點選場上機台檢視狀態或切換慢/快檔、平均/優先模式。</p>';
+        body.innerHTML = '<p class="muted-hint">點選場上機台檢視狀態、工藝路線鎖定，或點擊倉庫旁假人靶試射詞綴武器。</p>';
         return;
       }
       const b = state.sim.getBuildingById(buildingId);
       if (!b) return;
       typeEl.textContent = `${b.type.toUpperCase()} (${b.x},${b.y})`;
       typeEl.className = 'badge badge-ok';
+      let extraInfo = '';
       let btns = '';
       if (b.type === 'thawer') {
+        extraInfo = `<div class="inspector-kv"><span>武裝核解凍效果</span><strong>${b.thawMode === 'slow' ? '慢檔：保留 2 詞綴槽' : '快檔：拆材＋高機率變異'}</strong></div>`;
         btns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbi-thaw">切${b.thawMode === 'slow' ? '快檔' : '慢檔'} [T]</button>`;
       } else if (b.type === 'splitter') {
         btns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbi-split">切${b.splitterMode === 'even' ? '優先' : '平均'} [T]</button>`;
@@ -716,6 +1120,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           btns += `<button class="btn btn-sm pb-touch-target" id="sbi-prio">換優先側 [F]</button>`;
         }
       } else if (b.type === 'processor') {
+        const route = state.sim.detectProcessorCraftRoute(b.id);
+        const cat = state.sliceCfg.affixFoundry.routeCategoryMap[route];
+        extraInfo = `<div class="inspector-kv"><span>工藝詞綴路線</span><strong>${route === 'recycler_line' ? '♻ 回收線' : '❄ 冷媒線'} → ${AFFIX_CATEGORY_LABEL[cat]}</strong></div>`;
         btns += `<button class="btn btn-sm pb-touch-target" id="sbi-slag">翻轉廢渣口 [F]</button>`;
       }
       if (b.type !== 'furnace') {
@@ -723,6 +1130,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       }
       body.innerHTML = `
         <div class="inspector-kv"><span>進/出緩衝</span><strong>${b.inputBuffer.length}/3 · ${b.outputBuffer.length}/3</strong></div>
+        ${extraInfo}
         <div class="inspector-actions">${btns}</div>
       `;
       document.getElementById('sbi-thaw')?.addEventListener('click', () => {
@@ -775,6 +1183,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       },
       {
         useArtSprites: true,
+        onTestDummyClick: triggerBaseTestFire,
         getAtmosphere: () => {
           const needTot = Math.max(
             1,
@@ -803,9 +1212,27 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       scene: [scene],
     });
 
+    // Difficulty 3-tier selector bindings (synced between topbar & mobile drawer)
+    document.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tier = btn.dataset.diff as DifficultyTier;
+        const r = state.dispatch({ type: 'SET_DIFFICULTY', difficulty: tier });
+        document.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((x) => {
+          x.classList.toggle('active', x.dataset.diff === tier);
+        });
+        showToast(r.message);
+        refreshBaseUi();
+      });
+    });
+
+    // Test-fire buttons (Sidebar + Quick canvas corner)
+    document.getElementById('sb-test-fire-btn')?.addEventListener('click', triggerBaseTestFire);
+    document.getElementById('sb-test-fire-quick')?.addEventListener('click', triggerBaseTestFire);
+
     // Base button events
     document.getElementById('slice-btn-deploy')?.addEventListener('click', () => {
       lastReturnNotice = null;
+      activeThawReveal = null;
       const res = state.dispatch({ type: 'START_EXPEDITION' });
       renderExpeditionView();
       showToast(res.message);
@@ -987,30 +1414,34 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
     refreshBaseUi();
     refreshTutorialUi(true);
+    renderThawRevealOverlay();
     syncPause();
   }
 
   // ============================================================================
-  // MODE 2: EXPEDITION (出門搜打撤 ＋ 寒潮計時 ＋ 基地背景步進 ＋ 信標雷達加成)
+  // MODE 2: EXPEDITION (出門搜打撤 ＋ 難度三檔 ＋ 詞綴武器 ＋ 寒潮計時 ＋ 信標加成)
   // ============================================================================
   function renderExpeditionView(): void {
     destroyActiveGame();
 
+    const initDiff = state.getEffectiveDifficulty();
     rootEl.innerHTML = `
       <div class="pa-root slice-exp-root">
         <header class="pa-topbar ui-interactive">
           <div class="pa-hud-left">
+            <span id="se-diff-pill" class="pa-pill slice-diff-badge is-${initDiff.id}">${initDiff.label}</span>
             <div class="pa-hp-wrap">
               <span class="pa-hp-label">HP</span>
               <div class="pa-hp-bar"><div id="se-hp-fill" style="width:100%"></div></div>
               <strong id="se-hp-text" class="mono">120/120</strong>
             </div>
-            <span id="se-clock-pill" class="pa-pill mono" title="第8分提醒撤離、第10分寒潮加壓">00:00 / 10:00</span>
+            <span id="se-clock-pill" class="pa-pill mono" title="撤離提醒與寒潮倒數">00:00 / 10:00</span>
             <span id="se-cargo-pill" class="pa-pill" title="16格揹包（死亡掉落）＋2格安全格（死亡保留）">${iconImg('frozen', 'slice-ico-sm')}<span id="se-cargo-text">揹 0/16 · 安 0/2</span></span>
             <span id="se-base-pill" class="pa-pill desktop-only" title="基地產線即時在背景運行並強化雷達與抗寒">${iconImg('alloy', 'slice-ico-sm')}<span id="se-base-text">信標 25kW · 成品 0</span></span>
           </div>
 
           <div class="pa-hud-right">
+            <button class="pa-btn ui-interactive" id="se-btn-bag" title="檢視揹包、安全格與裝備詞綴武器說明">🎒 揹包/武器</button>
             <button class="pa-btn ui-interactive" id="se-btn-swap-safe" title="一鍵互換最高價值揹包料與安全格">${iconImg('frozen', 'slice-ico-sm')}安全格互換</button>
             <button class="pa-btn ui-interactive" id="se-btn-med" title="使用回血包 +60 HP (H)">${iconImg('medkit', 'slice-ico-sm')}<span id="se-med-cnt">1</span></button>
             <button class="pa-btn ui-interactive ${state.sliceCfg.showDebugFastForward ? '' : 'hidden'}" id="se-btn-ff2" title="除錯快轉 +2 分鐘（同步推進基地產線，快速測 8 分／10 分寒潮）">⏩+2分</button>
@@ -1023,6 +1454,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           <div id="se-phaser-host" class="pa-phaser-host"></div>
           <div id="slice-tut-host" class="slice-tut-host slice-tut-exp hidden"></div>
           <div id="slice-toast-host" class="toast-container" aria-live="polite"></div>
+
+          <!-- Active Experimental Affix Weapon Strip (visible whenever carrying an affix weapon) -->
+          <div id="se-affix-strip" class="slice-exp-affix-strip hidden"></div>
 
           <!-- Floating Dual-Stick Visuals -->
           <div id="se-stick-left" class="pa-stick hidden">
@@ -1039,10 +1473,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           <!-- Bottom Weapon & Reserve Ammo HUD -->
           <div class="pa-bottom-hud">
             <div class="pa-weapon-card ui-interactive active" id="se-w1">
-              <kbd>1</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name">步槍</span><strong class="pa-w-ammo mono" id="se-ammo-1">24+96</strong>
+              <kbd>1</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name" id="se-w1-name">步槍</span><strong class="pa-w-ammo mono" id="se-ammo-1">24+96</strong>
             </div>
             <div class="pa-weapon-card ui-interactive" id="se-w2">
-              <kbd>2</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name">霰彈</span><strong class="pa-w-ammo mono" id="se-ammo-2">6+18</strong>
+              <kbd>2</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name" id="se-w2-name">霰彈</span><strong class="pa-w-ammo mono" id="se-ammo-2">6+18</strong>
             </div>
             <div id="se-reload-chip" class="pa-reload-chip hidden">換彈中</div>
           </div>
@@ -1118,6 +1552,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       }
     };
 
+    let lastAffixStripKey = '';
     const updateExpHud = (s: ExpeditionHudSnapshot) => {
       const hpPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.maxHp)) * 100));
       const hpFill = document.getElementById('se-hp-fill');
@@ -1130,18 +1565,21 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       const clk = document.getElementById('se-clock-pill');
       if (clk) {
+        const greedMark = s.countdownSpeedMult > 1.01 ? ' ⚡貪寒' : '';
+        const targetTxt = fmtMinSec(s.coldStartSec);
         clk.textContent = s.inColdFront
           ? `❄ ${fmtMinSec(s.tripElapsedSec)} (-${s.effectiveColdDps.toFixed(1)}/s)`
           : s.inWarningPhase
-            ? `⚠ ${fmtMinSec(s.tripElapsedSec)} / 10:00`
-            : `${fmtMinSec(s.tripElapsedSec)} / 10:00`;
+            ? `⚠ ${fmtMinSec(s.tripElapsedSec)} / ${targetTxt}${greedMark}`
+            : `${fmtMinSec(s.tripElapsedSec)} / ${targetTxt}${greedMark}`;
         clk.classList.toggle('pa-pill-sprint', s.inWarningPhase && !s.inColdFront);
         clk.classList.toggle('slice-cold-pill', s.inColdFront);
       }
 
       const cargoTxt = document.getElementById('se-cargo-text');
       if (cargoTxt) {
-        cargoTxt.textContent = `揹 ${s.backpackUsed.toFixed(1)}/${s.backpackMax} · 安 ${s.safeUsed.toFixed(1)}/${s.safeMax} (${s.backpackCount + s.safeCount}件)`;
+        const coreSuffix = s.coresInCargo > 0 ? ` · ✦核${s.coresInCargo}` : '';
+        cargoTxt.textContent = `揹 ${s.backpackUsed.toFixed(1)}/${s.backpackMax} · 安 ${s.safeUsed.toFixed(1)}/${s.safeMax}${coreSuffix}`;
       }
 
       const baseTxt = document.getElementById('se-base-text');
@@ -1154,10 +1592,39 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       document.getElementById('se-w1')?.classList.toggle('active', s.weaponId === 'rifle');
       document.getElementById('se-w2')?.classList.toggle('active', s.weaponId === 'shotgun');
+      const w1Name = document.getElementById('se-w1-name');
+      if (w1Name) w1Name.textContent = s.equippedBaseWeapon === 'rifle' && s.equippedWeaponName ? '✦實驗步槍' : '步槍';
+      const w2Name = document.getElementById('se-w2-name');
+      if (w2Name) w2Name.textContent = s.equippedBaseWeapon === 'shotgun' && s.equippedWeaponName ? '✦實驗霰彈' : '霰彈';
+
       const a1 = document.getElementById('se-ammo-1');
       if (a1) a1.textContent = `${s.rifleMag}+${s.rifleReserve}`;
       const a2 = document.getElementById('se-ammo-2');
       if (a2) a2.textContent = `${s.shotgunMag}+${s.shotgunReserve}`;
+
+      const strip = document.getElementById('se-affix-strip');
+      if (strip) {
+        const stripKey = `${s.equippedWeaponName ?? ''}|${s.activeAffixes.join(',')}|${s.weaponTripsText ?? ''}|${s.magnetBoostSec > 0 ? 1 : 0}`;
+        if (stripKey !== lastAffixStripKey) {
+          lastAffixStripKey = stripKey;
+          if (s.equippedWeaponName && s.activeAffixes.length > 0) {
+            strip.classList.remove('hidden');
+            strip.innerHTML = `
+              <strong>${s.equippedWeaponName}</strong>
+              ${s.activeAffixes
+                .map((id) => {
+                  const d = AFFIX_CATALOG[id];
+                  return `<span class="slice-affix-chip" style="border-color:${d.badgeColor};color:${d.badgeColor};">${d.name}</span>`;
+                })
+                .join('')}
+              <span class="mono" style="font-size:10px;color:#cbd5e1;">${s.weaponTripsText ?? ''}</span>
+              ${s.magnetBoostSec > 0 ? '<span class="slice-affix-chip" style="border-color:#fde047;color:#fde047;">⚡ 磁吸加速中</span>' : ''}
+            `;
+          } else {
+            strip.classList.add('hidden');
+          }
+        }
+      }
 
       const rc = document.getElementById('se-reload-chip');
       if (rc) {
@@ -1185,6 +1652,8 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         const dbg = expScene.getVisualDebugState();
         stageEl.dataset.fps = String(dbg.fps);
         stageEl.dataset.enemies = String(dbg.enemiesAlive);
+        stageEl.dataset.difficulty = s.difficulty;
+        stageEl.dataset.crates = String(dbg.cratesRemaining);
         stageEl.dataset.sprites = Object.entries(dbg.spritesReady)
           .filter(([, ok]) => ok)
           .map(([k]) => k)
@@ -1252,6 +1721,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     bindTouchBtn('se-w1', () => intentCtrl?.triggerSwitchWeapon(0, false));
     bindTouchBtn('se-w2', () => intentCtrl?.triggerSwitchWeapon(1, false));
 
+    document.getElementById('se-btn-bag')?.addEventListener('click', openBagModal);
     document.getElementById('se-btn-med')?.addEventListener('click', () => scene.useMedkit());
     document.getElementById('se-btn-swap-safe')?.addEventListener('click', () => {
       const r = state.dispatch({ type: 'SWAP_SAFE_POUCH' });

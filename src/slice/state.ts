@@ -1,14 +1,29 @@
 import { SCRAP_CATALOG } from '../prototype-b/config.ts';
 import { PRESET_LAYOUTS } from '../prototype-b/presets.ts';
 import { PrototypeBSim } from '../prototype-b/sim.ts';
-import { SimItem } from '../prototype-b/types.ts';
-import { DEFAULT_PROTOTYPE_A_CONFIG, PrototypeAConfig, clonePrototypeAConfig } from '../prototype-a/config.ts';
+import { Building, SimItem } from '../prototype-b/types.ts';
+import { DEFAULT_PROTOTYPE_A_CONFIG, PrototypeAConfig, WeaponId, clonePrototypeAConfig } from '../prototype-a/config.ts';
+import {
+  AFFIX_CATALOG,
+  AFFIX_CATEGORY_LABEL,
+  AffixCategory,
+  AffixId,
+  CRAFT_ROUTE_LABEL,
+  CraftRouteKind,
+  CraftedWeapon,
+  ThawRevealEvent,
+  buildCraftedWeaponName,
+  pickWeightedAffix,
+} from './affix.ts';
 import {
   DEFAULT_SLICE_CONFIG,
+  DifficultyPresetConfig,
+  DifficultyTier,
   LootSizeClass,
   PRODUCT_CATALOG,
   SliceConfig,
   cloneSliceConfig,
+  getEffectiveDifficultyPreset,
   getProductMeta,
 } from './config.ts';
 
@@ -22,10 +37,14 @@ export interface LootCargoItem {
   /** Slot cost: small = 0.5 (2/slot), medium = 1.0, large = 2.0 */
   slotCost: number;
   priorityValue: number;
+  /** v1.2 Unidentified Frozen Weapon Core metadata */
+  isWeaponCore?: boolean;
+  coreTier?: 'standard' | 'high';
 }
 
 export interface ExpeditionRunRecord {
   tripNumber: number;
+  difficulty: DifficultyTier;
   outcome: 'extracted' | 'died';
   deviceMode: 'desktop' | 'touch' | 'mixed';
   durationSec: number;
@@ -33,6 +52,7 @@ export interface ExpeditionRunRecord {
   reachedColdFront: boolean;
   coldFrontSurvivedSec: number;
   itemsLooted: number;
+  coresLooted: number;
   itemsDeliveredToUnload: number;
   itemsLostOnDeath: number;
   safePouchSaved: number;
@@ -74,6 +94,7 @@ export interface TutorialState {
  * All gameplay mutations pass through dispatch() to keep a clean boundary for future 2P sync.
  */
 export type SliceCommand =
+  | { type: 'SET_DIFFICULTY'; difficulty: DifficultyTier }
   | { type: 'START_EXPEDITION' }
   | { type: 'LOOT_ITEM'; item: LootCargoItem }
   | { type: 'LOOT_CRATE'; items: LootCargoItem[] }
@@ -100,6 +121,17 @@ export type SliceCommand =
   | { type: 'EXCHANGE_AMMO' }
   | { type: 'EXCHANGE_MEDKIT' }
   | { type: 'CONTRIBUTE_FURNACE_UPGRADE' }
+  | { type: 'EQUIP_WEAPON'; weaponUid: number | null }
+  | { type: 'RESMELT_WEAPON'; weaponUid: number; keepAffix: AffixId }
+  | { type: 'DEBUG_INJECT_CORES'; count?: number; coreTier?: 'standard' | 'high' }
+  | {
+      type: 'DEBUG_GRANT_WEAPON';
+      affixes: AffixId[];
+      baseWeapon?: WeaponId;
+      routeUsed?: CraftRouteKind;
+      thawModeUsed?: 'slow' | 'fast';
+      coreTier?: 'standard' | 'high';
+    }
   | { type: 'SKIP_TUTORIAL' }
   | { type: 'COMPLETE_TUTORIAL' }
   | { type: 'RESTART_TUTORIAL' }
@@ -116,10 +148,13 @@ export interface SliceCommandResult {
   taken?: number;
   remainingItems?: LootCargoItem[];
   roundsLoaded?: number;
+  craftedWeapon?: CraftedWeapon;
+  weaponDegraded?: boolean;
 }
 
 export interface SliceWorldSnapshot {
-  version: 'v1.0';
+  version: 'v1.2';
+  difficulty: DifficultyTier;
   mode: 'base' | 'expedition';
   tripCount: number;
   playerHp: number;
@@ -137,6 +172,9 @@ export interface SliceWorldSnapshot {
   safeCount: number;
   warehouseProducts: Record<string, number>;
   totalWarehouseProducts: number;
+  craftedWeapons: CraftedWeapon[];
+  equippedWeaponUid: number | null;
+  inheritedAffix: AffixId | null;
   furnaceUpgrade: {
     heatExchanger: number;
     heatExchangerNeed: number;
@@ -183,10 +221,21 @@ export class SliceWorldState {
   public safePouch: LootCargoItem[] = [];
   private nextLootUid = 1;
   private tripItemsLooted = 0;
+  private tripCoresLooted = 0;
   public productsFinishedThisTrip = 0;
 
   // Warehouse finished product stock (6 product IDs)
   public warehouseProducts: Record<string, number> = {};
+
+  // v1.2 Craft-Affix Foundry armory & re-smelt transfer slot
+  public craftedWeapons: CraftedWeapon[] = [];
+  public equippedWeaponUid: number | null = null;
+  public inheritedAffix: AffixId | null = null;
+  public lastThawReveal: ThawRevealEvent | null = null;
+  public recentThawReveals: ThawRevealEvent[] = [];
+  private nextWeaponUid = 1;
+  private nextRevealId = 1;
+  private craftBaseToggle = 0;
 
   // Furnace Lv1 -> Lv2 Upgrade Progress ONLY (修正一：不解鎖 Lv2 功能)
   public furnaceAlloyContributed = 0;
@@ -212,10 +261,12 @@ export class SliceWorldState {
 
   // Optional listeners for live UI notifications (e.g., product finished while outside!)
   public onProductArrivedWhileOutside?: (productName: string, totalStored: number) => void;
+  public onThawReveal?: (ev: ThawRevealEvent) => void;
+  public onWeaponCrafted?: (weapon: CraftedWeapon) => void;
   public onStateChanged?: () => void;
 
   constructor(sliceCfg?: Partial<SliceConfig>, combatCfg?: Partial<PrototypeAConfig>) {
-    this.sliceCfg = { ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...sliceCfg };
+    this.sliceCfg = cloneSliceConfig({ ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...sliceCfg });
     this.combatCfg = { ...clonePrototypeAConfig(DEFAULT_PROTOTYPE_A_CONFIG), ...combatCfg };
 
     this.playerHp = this.combatCfg.playerMaxHp;
@@ -231,12 +282,222 @@ export class SliceWorldState {
 
     this.sim = new PrototypeBSim();
     this.sim.loadPreset(PRESET_LAYOUTS[0], this.sim.config.defaultSeed);
+    this.sim.onThawComplete = (item: SimItem, b: Building) => this.handleSimThawComplete(item, b);
     this.sim.onProductStored = (item: SimItem) => this.handleSimProductStored(item);
+  }
+
+  /** Effective difficulty preset for current expedition (normal / hard [default] / hell) */
+  public getEffectiveDifficulty(): DifficultyPresetConfig {
+    return getEffectiveDifficultyPreset(this.sliceCfg);
+  }
+
+  /** Returns a cloned PrototypeAConfig scaled by the selected difficulty without mutating shared defaults */
+  public getEffectiveCombatConfig(): PrototypeAConfig {
+    const base = clonePrototypeAConfig(this.combatCfg);
+    const diff = this.getEffectiveDifficulty();
+    base.crawlerHp = diff.crawlerHp;
+    base.crawlerDamage = diff.crawlerDamage;
+    base.shooterHp = diff.shooterHp;
+    base.shooterDamage = diff.shooterDamage;
+    return base;
+  }
+
+  /** Active (non-degraded) equipped experimental weapon, or null if using standard issue */
+  public getEquippedWeapon(): CraftedWeapon | null {
+    if (this.equippedWeaponUid === null) return null;
+    const w = this.craftedWeapons.find((x) => x.uid === this.equippedWeaponUid) ?? null;
+    if (!w || w.degraded) return null;
+    return w;
+  }
+
+  /** Equipped weapon even if crystallized/degraded (for UI display & re-smelt prompt) */
+  public getEquippedWeaponRaw(): CraftedWeapon | null {
+    if (this.equippedWeaponUid === null) return null;
+    return this.craftedWeapons.find((x) => x.uid === this.equippedWeaponUid) ?? null;
+  }
+
+  public getActiveAffixes(): AffixId[] {
+    const w = this.getEquippedWeapon();
+    return w ? [...w.affixes] : [];
+  }
+
+  public hasActiveAffix(affix: AffixId): boolean {
+    const w = this.getEquippedWeapon();
+    return Boolean(w && w.affixes.includes(affix));
+  }
+
+  /** Effective expedition countdown thresholds (Greed Cold Front speeds up cold front countdown by 20%) */
+  public getEffectiveColdFrontTiming(): {
+    warnMin: number;
+    coldStartMin: number;
+    countdownSpeedMult: number;
+  } {
+    const greed = this.hasActiveAffix('greed_coldfront');
+    const mult = greed ? 1 + this.sliceCfg.affixFoundry.greedColdfrontSpeedup : 1;
+    return {
+      warnMin: this.sliceCfg.expeditionTargetMin / mult,
+      coldStartMin: this.sliceCfg.coldFrontStartMin / mult,
+      countdownSpeedMult: mult,
+    };
+  }
+
+  /** Create a glowing Unidentified Frozen Weapon Core cargo item (occupies 1 slot, auto-protected in Safe Pouch) */
+  public createUnidentifiedCoreItem(coreTier: 'standard' | 'high' = 'standard'): LootCargoItem {
+    return {
+      uid: this.nextLootUid++,
+      scrapId: coreTier === 'high' ? 'weapon_core_high' : 'weapon_core_std',
+      scrapName: coreTier === 'high' ? '高階未鑑定武裝核' : '未鑑定凍結武裝核',
+      outputId: 'energy_core',
+      outputName: coreTier === 'high' ? '高階武裝鑄胚' : '武裝鑄胚',
+      size: 'medium',
+      slotCost: 1.0,
+      priorityValue: coreTier === 'high' ? 145 : 130,
+      isWeaponCore: true,
+      coreTier,
+    };
+  }
+
+  private handleSimThawComplete(item: SimItem, building: Building, rng: () => number = Math.random): void {
+    if (!item.isWeaponCore) return;
+    const isFast = item.fastWorkFraction >= 0.5;
+    const tier = item.coreTier ?? 'standard';
+    item.coreThawMode = isFast ? 'fast' : 'slow';
+
+    let slots = 2;
+    let mutationAffix: AffixId | null = null;
+    let salvageBonus = 0;
+    let headline = '';
+    let detail = '';
+
+    if (!isFast) {
+      // Slow thaw: preserves 2 affix slots (1 behavior slot + 1 interaction slot)
+      slots = 2;
+      item.coreAffixSlots = 2;
+      item.coreMutationAffix = null;
+      headline = `✨ 慢檔解凍開獎 · ${tier === 'high' ? '高階' : ''}武裝核完整現形！`;
+      detail = '保留 2 詞綴槽（1 射擊行為槽＋1 系統咬合槽），進入加工機依路線鎖定類別鑄造。';
+    } else {
+      // Fast thaw: salvages into material + high chance of 1 high-risk mutation affix
+      salvageBonus = 1;
+      this.warehouseProducts['alloy_ingot'] = (this.warehouseProducts['alloy_ingot'] ?? 0) + salvageBonus;
+      const mutChance = this.sliceCfg.affixFoundry.fastThawMutationChance;
+      if (rng() < mutChance) {
+        mutationAffix = pickWeightedAffix('mutation', this.sliceCfg.affixFoundry.affixWeights, rng);
+        slots = 1;
+        item.coreAffixSlots = 1;
+        item.coreMutationAffix = mutationAffix;
+        const def = AFFIX_CATALOG[mutationAffix];
+        headline = `⚡ 快檔急凍變異開獎！【${def.name}】`;
+        detail = `拆解出合金錠 +1 並觸發高風險變異詞綴：${def.description}`;
+      } else {
+        slots = 0;
+        item.coreAffixSlots = 0;
+        item.coreMutationAffix = null;
+        headline = '⚡ 快檔拆解完成（純材料）';
+        detail = '急凍拆解為基礎合金錠 +1，未觸發高風險變異詞綴。';
+      }
+    }
+
+    const ev: ThawRevealEvent = {
+      id: this.nextRevealId++,
+      x: building.x,
+      y: building.y,
+      thawMode: isFast ? 'fast' : 'slow',
+      coreTier: tier,
+      slots,
+      mutationAffix,
+      salvageAlloyBonus: salvageBonus,
+      headline,
+      detail,
+      createdAtMs: Date.now(),
+    };
+    this.lastThawReveal = ev;
+    this.recentThawReveals.unshift(ev);
+    if (this.recentThawReveals.length > 10) this.recentThawReveals.length = 10;
+    this.onThawReveal?.(ev);
+    this.onStateChanged?.();
+  }
+
+  /** Forge an experimental affix weapon when a processed Weapon Core arrives at Warehouse */
+  private forgeWeaponFromCoreItem(item: SimItem, rng: () => number = Math.random): CraftedWeapon | null {
+    const thawMode = item.coreThawMode ?? 'slow';
+    const tier = item.coreTier ?? 'standard';
+    const route: CraftRouteKind = item.coreRouteKind ?? 'coolant_line';
+    const afCfg = this.sliceCfg.affixFoundry;
+
+    // Fast-thawed core with no mutation -> pure salvage bonus, no weapon created
+    if (thawMode === 'fast' && !item.coreMutationAffix && !this.inheritedAffix) {
+      this.warehouseProducts['alloy_ingot'] = (this.warehouseProducts['alloy_ingot'] ?? 0) + 1;
+      return null;
+    }
+
+    const affixes: AffixId[] = [];
+    const used = new Set<AffixId>();
+    let inheritedUsed = false;
+
+    if (this.inheritedAffix) {
+      affixes.push(this.inheritedAffix);
+      used.add(this.inheritedAffix);
+      this.inheritedAffix = null;
+      inheritedUsed = true;
+    }
+
+    if (thawMode === 'fast') {
+      if (item.coreMutationAffix && !used.has(item.coreMutationAffix as AffixId)) {
+        affixes.push(item.coreMutationAffix as AffixId);
+        used.add(item.coreMutationAffix as AffixId);
+      }
+    } else {
+      // Slow thaw (2 slots): Slot 1 locked by processing route, Slot 2 fills complementary behavior/interaction slot
+      const lockedCat: AffixCategory = afCfg.routeCategoryMap[route] ?? 'shooting';
+      const secondCat: AffixCategory = lockedCat === 'shooting' ? 'system' : 'shooting';
+
+      const hasLocked = affixes.some((id) => AFFIX_CATALOG[id].category === lockedCat);
+      if (!hasLocked) {
+        const picked = pickWeightedAffix(lockedCat, afCfg.affixWeights, rng, used);
+        affixes.push(picked);
+        used.add(picked);
+      }
+      if (affixes.length < 2) {
+        const picked2 = pickWeightedAffix(secondCat, afCfg.affixWeights, rng, used);
+        affixes.push(picked2);
+        used.add(picked2);
+      }
+    }
+
+    const baseWeapon: WeaponId = this.craftBaseToggle % 2 === 0 ? 'rifle' : 'shotgun';
+    this.craftBaseToggle++;
+
+    const weapon: CraftedWeapon = {
+      uid: this.nextWeaponUid++,
+      name: buildCraftedWeaponName(baseWeapon, affixes, tier),
+      baseWeapon,
+      affixes,
+      routeUsed: route,
+      thawModeUsed: thawMode,
+      coreTier: tier,
+      tripsUsed: 0,
+      maxTrips: Math.max(1, Math.round(afCfg.weaponMaxTrips)),
+      degraded: false,
+      ...(inheritedUsed ? { inheritedFromUid: 1 } : {}),
+    };
+
+    this.craftedWeapons.unshift(weapon);
+    if (!this.getEquippedWeapon()) {
+      this.equippedWeaponUid = weapon.uid;
+    }
+    this.onWeaponCrafted?.(weapon);
+    return weapon;
   }
 
   private handleSimProductStored(item: SimItem): void {
     const id = item.outputId || 'alloy_ingot';
     this.warehouseProducts[id] = (this.warehouseProducts[id] ?? 0) + 1;
+
+    if (item.isWeaponCore) {
+      this.forgeWeaponFromCoreItem(item);
+    }
+
     // Tutorial Step 4 -> 5: first finished product enters warehouse
     if (this.tutorial.status === 'active' && this.tutorial.step <= 4 && this.getTotalWarehouseProducts() > 0) {
       this.tutorial.step = 5;
@@ -261,15 +522,20 @@ export class SliceWorldState {
     return this.backpack.length + this.safePouch.length;
   }
 
-  public rollRandomLootItem(rng: () => number = Math.random): LootCargoItem {
-    // Pick scrap type using catalog weights (8 frozen scrap -> 6 outputs)
-    const totalW = SCRAP_CATALOG.reduce((s, x) => s + x.weight, 0);
+  public rollRandomLootItem(rng: () => number = Math.random, qualityBoost = false): LootCargoItem {
+    // Pick scrap type using catalog weights (8 frozen scrap -> 6 outputs). Greed Cold Front biases toward high-value items!
+    const weighted = SCRAP_CATALOG.map((s) => {
+      const meta = getProductMeta(s.outputId);
+      const boost = qualityBoost && meta.priorityValue >= 85 ? 2.4 : 1.0;
+      return { scrap: s, w: s.weight * boost };
+    });
+    const totalW = weighted.reduce((s, x) => s + x.w, 0);
     let r = rng() * totalW;
     let scrap = SCRAP_CATALOG[0];
-    for (const s of SCRAP_CATALOG) {
-      r -= s.weight;
+    for (const entry of weighted) {
+      r -= entry.w;
       if (r <= 0) {
-        scrap = s;
+        scrap = entry.scrap;
         break;
       }
     }
@@ -323,7 +589,8 @@ export class SliceWorldState {
     // Pure bonus mitigation: 0% at floor (never penalizes!), up to 45% at full beacon + products
     const combinedBonus = beaconFrac * 0.65 + prodFrac * 0.35;
     const coldMitigationPct = combinedBonus * this.sliceCfg.beaconMaxColdMitigationPct;
-    const effectiveColdDps = this.sliceCfg.coldFrontBaseDps * (1 - coldMitigationPct);
+    const baseColdDps = this.getEffectiveDifficulty().coldFrontBaseDps;
+    const effectiveColdDps = baseColdDps * (1 - coldMitigationPct);
 
     return {
       beaconKw,
@@ -335,16 +602,49 @@ export class SliceWorldState {
     };
   }
 
+  /** Advance equipped experimental weapon wear by 1 trip; returns notice if crystallized/degraded */
+  private recordEquippedWeaponTripWear(): { degradedNow: boolean; notice: string } {
+    const w = this.getEquippedWeapon();
+    if (!w) return { degradedNow: false, notice: '' };
+    w.tripsUsed++;
+    if (w.tripsUsed >= w.maxTrips) {
+      w.degraded = true;
+      return {
+        degradedNow: true,
+        notice: ` ｜ ❄ 實驗武器「${w.name}」已滿 ${w.maxTrips} 趟結晶退化，可於基地回爐保留 1 詞綴轉移！`,
+      };
+    }
+    return { degradedNow: false, notice: '' };
+  }
+
   /** Unified command dispatcher (serializable sync boundary) */
   public dispatch(cmd: SliceCommand): SliceCommandResult {
     this.commandLogCount++;
     let result: SliceCommandResult;
 
     switch (cmd.type) {
+      case 'SET_DIFFICULTY': {
+        this.sliceCfg.difficulty = cmd.difficulty;
+        const diff = this.getEffectiveDifficulty();
+        // Keep mirror fields aligned for any legacy readers
+        this.sliceCfg.crateCount = diff.crateCount;
+        this.sliceCfg.enemyDropChance = diff.enemyDropChance;
+        this.sliceCfg.coldFrontBaseDps = diff.coldFrontBaseDps;
+        this.sliceCfg.coldFrontReinforceIntervalSec = diff.coldFrontReinforceIntervalSec;
+        this.sliceCfg.normalReinforceIntervalSec = diff.normalReinforceIntervalSec;
+        this.sliceCfg.maxConcurrentEnemies = diff.maxConcurrentEnemies;
+        result = {
+          ok: true,
+          message: `搜打撤難度切換為：${diff.label}（${diff.badge} · 初始 ${diff.initialCrawlers + diff.initialShooters} 敵 / 上限 ${diff.maxConcurrentEnemies}）`,
+        };
+        break;
+      }
+
       case 'START_EXPEDITION': {
         this.mode = 'expedition';
         this.tripCount++;
         this.tripItemsLooted = 0;
+        this.tripCoresLooted = 0;
         this.productsFinishedThisTrip = 0;
         if (this.playerHp <= 0) this.playerHp = this.combatCfg.playerMaxHp;
         if (this.tutorial.status === 'active') {
@@ -355,7 +655,11 @@ export class SliceWorldState {
             this.tutorial.status = 'completed';
           }
         }
-        result = { ok: true, message: `第 ${this.tripCount} 趟出門搜打撤開始（基地產線於背景持續運作）` };
+        const diff = this.getEffectiveDifficulty();
+        result = {
+          ok: true,
+          message: `第 ${this.tripCount} 趟出門搜打撤開始［${diff.label}］（基地產線於背景持續運作）`,
+        };
         break;
       }
 
@@ -389,6 +693,7 @@ export class SliceWorldState {
 
       case 'EXTRACT_TO_BASE': {
         const allItems = [...this.safePouch, ...this.backpack];
+        const coreCount = allItems.filter((it) => it.isWeaponCore).length;
         const dump = this.sim.enqueueFrozenItems(allItems);
         // Remove dumped items from cargo; keep any overflow if Unload buffer (48) was completely full
         const remaining = allItems.slice(dump.accepted);
@@ -398,16 +703,20 @@ export class SliceWorldState {
           this.handleLootItem(rem, false);
         }
 
+        const timing = this.getEffectiveColdFrontTiming();
+        const wear = this.recordEquippedWeaponTripWear();
         const tel = this.sim.getTelemetry();
         this.tripHistory.unshift({
           tripNumber: this.tripCount,
+          difficulty: this.sliceCfg.difficulty,
           outcome: 'extracted',
           deviceMode: cmd.deviceMode,
           durationSec: cmd.durationSec,
-          reached8MinWarning: cmd.durationSec >= this.sliceCfg.expeditionTargetMin * 60,
-          reachedColdFront: cmd.durationSec >= this.sliceCfg.coldFrontStartMin * 60,
+          reached8MinWarning: cmd.durationSec >= timing.warnMin * 60,
+          reachedColdFront: cmd.durationSec >= timing.coldStartMin * 60,
           coldFrontSurvivedSec: cmd.coldFrontSurvivedSec,
           itemsLooted: this.tripItemsLooted,
+          coresLooted: this.tripCoresLooted,
           itemsDeliveredToUnload: dump.accepted,
           itemsLostOnDeath: 0,
           safePouchSaved: 0,
@@ -425,21 +734,24 @@ export class SliceWorldState {
           this.tutorial.step = this.getTotalWarehouseProducts() > 0 ? 5 : 4;
           this.tutorial.collapsed = false;
         }
+        const coreTag = coreCount > 0 ? `（含 ${coreCount} 顆未鑑定武裝核）` : '';
         result = {
           ok: true,
           delivered: dump.accepted,
+          weaponDegraded: wear.degradedNow,
           message:
-            dump.overflow > 0
-              ? `撤離成功！已自動倒貨 ${dump.accepted} 件進卸貨口（${dump.overflow} 件因暫存 48 格滿留於揹包）`
-              : `撤離成功！${dump.accepted} 件凍結料已自動倒進卸貨口暫存`,
+            (dump.overflow > 0
+              ? `撤離成功！已自動倒貨 ${dump.accepted} 件進卸貨口${coreTag}（${dump.overflow} 件因暫存 48 格滿留於揹包）`
+              : `撤離成功！${dump.accepted} 件凍結料${coreTag}已自動倒進卸貨口暫存`) + wear.notice,
         };
         break;
       }
 
       case 'HANDLE_DEATH': {
-        // Death rule: Backpack dropped (lost), Safe Pouch PRESERVED & auto-dumped at base, Base factory unaffected!
+        // Death rule: Backpack dropped (lost), Safe Pouch PRESERVED (incl. Weapon Cores!) & auto-dumped at base, Base factory unaffected!
         const lostCount = this.backpack.length;
         const savedItems = [...this.safePouch];
+        const savedCores = savedItems.filter((it) => it.isWeaponCore).length;
         this.backpack = [];
         this.safePouch = [];
 
@@ -449,18 +761,23 @@ export class SliceWorldState {
           this.safePouch.push(rem);
         }
 
+        const timing = this.getEffectiveColdFrontTiming();
+        const wear = this.recordEquippedWeaponTripWear();
+
         // Respawn at Base with full HP
         this.playerHp = this.combatCfg.playerMaxHp;
         const tel = this.sim.getTelemetry();
         this.tripHistory.unshift({
           tripNumber: this.tripCount,
+          difficulty: this.sliceCfg.difficulty,
           outcome: 'died',
           deviceMode: cmd.deviceMode,
           durationSec: cmd.durationSec,
-          reached8MinWarning: cmd.durationSec >= this.sliceCfg.expeditionTargetMin * 60,
-          reachedColdFront: cmd.durationSec >= this.sliceCfg.coldFrontStartMin * 60,
+          reached8MinWarning: cmd.durationSec >= timing.warnMin * 60,
+          reachedColdFront: cmd.durationSec >= timing.coldStartMin * 60,
           coldFrontSurvivedSec: cmd.coldFrontSurvivedSec,
           itemsLooted: this.tripItemsLooted,
+          coresLooted: this.tripCoresLooted,
           itemsDeliveredToUnload: dump.accepted,
           itemsLostOnDeath: lostCount,
           safePouchSaved: savedItems.length,
@@ -470,12 +787,14 @@ export class SliceWorldState {
           damageTaken: cmd.damageTaken,
         });
         this.mode = 'base';
+        const coreNote = savedCores > 0 ? `含 ${savedCores} 顆武裝核` : '已倒進卸貨口';
         result = {
           ok: true,
           lost: lostCount,
           saved: savedItems.length,
           delivered: dump.accepted,
-          message: `陣亡重生回基地：揹包掉落 ${lostCount} 件；安全格保住 ${savedItems.length} 件（已倒進卸貨口）；產線未受影響`,
+          weaponDegraded: wear.degradedNow,
+          message: `陣亡重生回基地：揹包掉落 ${lostCount} 件；安全格保住 ${savedItems.length} 件（${coreNote}）；產線未受影響${wear.notice}`,
         };
         break;
       }
@@ -656,6 +975,102 @@ export class SliceWorldState {
         break;
       }
 
+      case 'EQUIP_WEAPON': {
+        if (cmd.weaponUid === null) {
+          this.equippedWeaponUid = null;
+          result = { ok: true, message: '已切換回制式武器（無詞綴，不退化）' };
+          break;
+        }
+        const target = this.craftedWeapons.find((w) => w.uid === cmd.weaponUid);
+        if (!target) {
+          result = { ok: false, message: '找不到指定的實驗武器' };
+        } else if (target.degraded) {
+          result = {
+            ok: false,
+            message: `「${target.name}」已結晶退化，請點「回爐保留 1 詞綴」轉移至下一把武器`,
+          };
+        } else {
+          this.equippedWeaponUid = target.uid;
+          result = { ok: true, message: `已裝備實驗武器：${target.name}（剩餘 ${target.maxTrips - target.tripsUsed}/${target.maxTrips} 趟）` };
+        }
+        break;
+      }
+
+      case 'RESMELT_WEAPON': {
+        const idx = this.craftedWeapons.findIndex((w) => w.uid === cmd.weaponUid);
+        if (idx < 0) {
+          result = { ok: false, message: '找不到可回爐的實驗武器' };
+          break;
+        }
+        const target = this.craftedWeapons[idx];
+        if (!target.affixes.includes(cmd.keepAffix)) {
+          result = { ok: false, message: '指定的保留詞綴不存在於該把武器上' };
+          break;
+        }
+        this.craftedWeapons.splice(idx, 1);
+        if (this.equippedWeaponUid === target.uid) {
+          const nextActive = this.craftedWeapons.find((w) => !w.degraded) ?? null;
+          this.equippedWeaponUid = nextActive ? nextActive.uid : null;
+        }
+        this.inheritedAffix = cmd.keepAffix;
+        this.warehouseProducts['alloy_ingot'] = (this.warehouseProducts['alloy_ingot'] ?? 0) + 1;
+        const keptDef = AFFIX_CATALOG[cmd.keepAffix];
+        result = {
+          ok: true,
+          message: `♻ 已回爐「${target.name}」！保留詞綴【${keptDef.name}】存入爐火繼承槽（下把鑄造必定繼承），並回收合金錠 +1`,
+        };
+        break;
+      }
+
+      case 'DEBUG_INJECT_CORES': {
+        const cnt = Math.max(1, Math.min(6, Math.round(cmd.count ?? 2)));
+        const tier = cmd.coreTier ?? 'standard';
+        const items: LootCargoItem[] = [];
+        for (let i = 0; i < cnt; i++) {
+          items.push(this.createUnidentifiedCoreItem(tier));
+        }
+        // Pair with matching frozen scrap so processors always have a pair to finish immediately
+        for (let i = 0; i < cnt; i++) {
+          items.push(this.rollRandomLootItem());
+        }
+        const dump = this.sim.enqueueFrozenItems(items);
+        result = {
+          ok: dump.accepted > 0,
+          delivered: dump.accepted,
+          message: `已投入 ${cnt} 顆${tier === 'high' ? '高階' : ''}未鑑定武裝核（含配對凍結料，共 ${dump.accepted} 件）進卸貨口`,
+        };
+        break;
+      }
+
+      case 'DEBUG_GRANT_WEAPON': {
+        const baseWeapon: WeaponId = cmd.baseWeapon ?? 'rifle';
+        const routeUsed: CraftRouteKind = cmd.routeUsed ?? 'coolant_line';
+        const thawModeUsed: 'slow' | 'fast' = cmd.thawModeUsed ?? 'slow';
+        const coreTier: 'standard' | 'high' = cmd.coreTier ?? 'standard';
+        const affixes = cmd.affixes.slice(0, 2);
+        const w: CraftedWeapon = {
+          uid: this.nextWeaponUid++,
+          name: buildCraftedWeaponName(baseWeapon, affixes, coreTier),
+          baseWeapon,
+          affixes,
+          routeUsed,
+          thawModeUsed,
+          coreTier,
+          tripsUsed: 0,
+          maxTrips: Math.max(1, Math.round(this.sliceCfg.affixFoundry.weaponMaxTrips)),
+          degraded: false,
+        };
+        this.craftedWeapons.unshift(w);
+        this.equippedWeaponUid = w.uid;
+        this.onWeaponCrafted?.(w);
+        result = {
+          ok: true,
+          craftedWeapon: w,
+          message: `已鑄造並裝備實驗武器：${w.name}（${CRAFT_ROUTE_LABEL[routeUsed]} · ${AFFIX_CATEGORY_LABEL[AFFIX_CATALOG[affixes[0]]?.category ?? 'shooting']}）`,
+        };
+        break;
+      }
+
       case 'SKIP_TUTORIAL': {
         this.tutorial.status = 'skipped';
         this.tutorial.collapsed = false;
@@ -696,34 +1111,58 @@ export class SliceWorldState {
     const safeUsed = this.getUsedSlots(this.safePouch);
     const bpUsed = this.getUsedSlots(this.backpack);
 
+    const recordCount = () => {
+      if (!countForTrip) return;
+      this.tripItemsLooted++;
+      if (item.isWeaponCore) this.tripCoresLooted++;
+    };
+
     // 1. Direct fit in Safe Pouch
     if (safeUsed + item.slotCost <= this.sliceCfg.safePouchSlots + 1e-6) {
       this.safePouch.push(item);
-      if (countForTrip) this.tripItemsLooted++;
+      recordCount();
       return { ok: true, placedInSafe: true, message: `已拾取 ${item.scrapName}（${sizeLabel(item.size)}）→ 安全格` };
     }
 
-    // 2. If higher priority than lowest item in Safe Pouch and swapping fits both containers, auto-promote!
-    if (this.safePouch.length > 0) {
-      let lowestIdx = 0;
-      for (let i = 1; i < this.safePouch.length; i++) {
-        if (this.safePouch[i].priorityValue < this.safePouch[lowestIdx].priorityValue) {
-          lowestIdx = i;
+    // 2. If higher priority than lower-value item(s) in Safe Pouch and displacing them fits both containers, auto-promote!
+    if (this.safePouch.length > 0 && item.slotCost <= this.sliceCfg.safePouchSlots + 1e-6) {
+      const sortedSafeIndices = this.safePouch
+        .map((_, idx) => idx)
+        .filter((idx) => this.safePouch[idx].priorityValue < item.priorityValue)
+        .sort((a, b) => this.safePouch[a].priorityValue - this.safePouch[b].priorityValue);
+
+      const toDisplace: number[] = [];
+      let freedSlots = 0;
+      for (const idx of sortedSafeIndices) {
+        toDisplace.push(idx);
+        freedSlots += this.safePouch[idx].slotCost;
+        if (safeUsed - freedSlots + item.slotCost <= this.sliceCfg.safePouchSlots + 1e-6) {
+          break;
         }
       }
-      const displaced = this.safePouch[lowestIdx];
+
       if (
-        item.priorityValue > displaced.priorityValue &&
-        safeUsed - displaced.slotCost + item.slotCost <= this.sliceCfg.safePouchSlots + 1e-6 &&
-        bpUsed + displaced.slotCost <= this.sliceCfg.backpackSlots + 1e-6
+        toDisplace.length > 0 &&
+        safeUsed - freedSlots + item.slotCost <= this.sliceCfg.safePouchSlots + 1e-6 &&
+        bpUsed + freedSlots <= this.sliceCfg.backpackSlots + 1e-6
       ) {
-        this.safePouch.splice(lowestIdx, 1, item);
-        this.backpack.push(displaced);
-        if (countForTrip) this.tripItemsLooted++;
+        const displaceSet = new Set(toDisplace);
+        const displacedItems: LootCargoItem[] = [];
+        this.safePouch = this.safePouch.filter((it, idx) => {
+          if (displaceSet.has(idx)) {
+            displacedItems.push(it);
+            return false;
+          }
+          return true;
+        });
+        this.safePouch.push(item);
+        this.backpack.push(...displacedItems);
+        recordCount();
+        const displacedNames = displacedItems.map((d) => d.scrapName).join('、');
         return {
           ok: true,
           placedInSafe: true,
-          message: `高價值 ${item.scrapName} 自動移入安全格（${displaced.scrapName} 移至揹包）`,
+          message: `高價值 ${item.scrapName} 自動移入安全格（${displacedNames} 移至揹包）`,
         };
       }
     }
@@ -731,7 +1170,7 @@ export class SliceWorldState {
     // 3. Otherwise place into 16-slot Backpack
     if (bpUsed + item.slotCost <= this.sliceCfg.backpackSlots + 1e-6) {
       this.backpack.push(item);
-      if (countForTrip) this.tripItemsLooted++;
+      recordCount();
       return { ok: true, placedInSafe: false, message: `已拾取 ${item.scrapName}（${sizeLabel(item.size)}）→ 揹包` };
     }
 
@@ -818,7 +1257,8 @@ export class SliceWorldState {
 
   public getSnapshot(): SliceWorldSnapshot {
     return {
-      version: 'v1.0',
+      version: 'v1.2',
+      difficulty: this.sliceCfg.difficulty,
       mode: this.mode,
       tripCount: this.tripCount,
       playerHp: Math.ceil(this.playerHp),
@@ -836,6 +1276,9 @@ export class SliceWorldState {
       safeCount: this.safePouch.length,
       warehouseProducts: { ...this.warehouseProducts },
       totalWarehouseProducts: this.getTotalWarehouseProducts(),
+      craftedWeapons: this.craftedWeapons.map((w) => ({ ...w, affixes: [...w.affixes] })),
+      equippedWeaponUid: this.equippedWeaponUid,
+      inheritedAffix: this.inheritedAffix,
       furnaceUpgrade: {
         heatExchanger: this.furnaceHeatExchangerContributed,
         heatExchangerNeed: this.sliceCfg.furnaceUpgradeNeedHeatExchanger,
@@ -865,6 +1308,9 @@ export class SliceWorldState {
     backpack: LootCargoItem[];
     safePouch: LootCargoItem[];
     warehouseProducts: Record<string, number>;
+    craftedWeapons: CraftedWeapon[];
+    equippedWeaponUid: number | null;
+    inheritedAffix: AffixId | null;
     furnaceAlloyContributed: number;
     furnaceHeatExchangerContributed: number;
     furnaceUpgradeCompleted: boolean;
@@ -887,6 +1333,9 @@ export class SliceWorldState {
       backpack: this.backpack.map((it) => ({ ...it })),
       safePouch: this.safePouch.map((it) => ({ ...it })),
       warehouseProducts: { ...this.warehouseProducts },
+      craftedWeapons: this.craftedWeapons.map((w) => ({ ...w, affixes: [...w.affixes] })),
+      equippedWeaponUid: this.equippedWeaponUid,
+      inheritedAffix: this.inheritedAffix,
       furnaceAlloyContributed: this.furnaceAlloyContributed,
       furnaceHeatExchangerContributed: this.furnaceHeatExchangerContributed,
       furnaceUpgradeCompleted: this.furnaceUpgradeCompleted,
@@ -904,7 +1353,17 @@ export class SliceWorldState {
     if (data.saveVersion !== SLICE_SAVE_VERSION) return false;
     if (!data.factory || !Array.isArray(data.factory.buildings)) return false;
 
-    const mergedCfg = { ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...(data.sliceCfg ?? {}) };
+    const mergedCfg = cloneSliceConfig({
+      ...cloneSliceConfig(DEFAULT_SLICE_CONFIG),
+      ...(data.sliceCfg ?? {}),
+    });
+    if (
+      mergedCfg.difficulty !== 'normal' &&
+      mergedCfg.difficulty !== 'hard' &&
+      mergedCfg.difficulty !== 'hell'
+    ) {
+      mergedCfg.difficulty = 'hard';
+    }
     // Always keep latest visual outdoor snow palette defaults so old saves receive v0.6 palette fix
     mergedCfg.outdoorFloorColor = DEFAULT_SLICE_CONFIG.outdoorFloorColor;
     mergedCfg.outdoorGridColor = DEFAULT_SLICE_CONFIG.outdoorGridColor;
@@ -934,6 +1393,31 @@ export class SliceWorldState {
     for (const p of PRODUCT_CATALOG) {
       this.warehouseProducts[p.id] = Number(data.warehouseProducts?.[p.id] ?? 0);
     }
+
+    // Restore v1.2 Craft-Affix Foundry armory cleanly (old saves default to empty)
+    this.craftedWeapons = Array.isArray(data.craftedWeapons)
+      ? data.craftedWeapons
+          .filter((w) => w && typeof w.uid === 'number' && Array.isArray(w.affixes))
+          .map((w) => ({
+            ...w,
+            affixes: w.affixes.filter((id): id is AffixId => Boolean(AFFIX_CATALOG[id as AffixId])),
+          }))
+      : [];
+    let maxWUid = 1;
+    for (const w of this.craftedWeapons) {
+      maxWUid = Math.max(maxWUid, w.uid + 1);
+    }
+    this.nextWeaponUid = Math.max(this.nextWeaponUid, maxWUid);
+    this.equippedWeaponUid =
+      typeof data.equippedWeaponUid === 'number' &&
+      this.craftedWeapons.some((w) => w.uid === data.equippedWeaponUid)
+        ? data.equippedWeaponUid
+        : null;
+    this.inheritedAffix =
+      typeof data.inheritedAffix === 'string' && AFFIX_CATALOG[data.inheritedAffix as AffixId]
+        ? (data.inheritedAffix as AffixId)
+        : null;
+
     this.furnaceAlloyContributed = Number(data.furnaceAlloyContributed ?? 0);
     this.furnaceHeatExchangerContributed = Number(data.furnaceHeatExchangerContributed ?? 0);
     this.furnaceUpgradeCompleted = Boolean(data.furnaceUpgradeCompleted);
@@ -946,7 +1430,13 @@ export class SliceWorldState {
         furnaceHeatExchangerContributed: this.furnaceHeatExchangerContributed,
       };
     }
-    this.tripHistory = Array.isArray(data.tripHistory) ? data.tripHistory.map((t) => ({ ...t })) : [];
+    this.tripHistory = Array.isArray(data.tripHistory)
+      ? data.tripHistory.map((t) => ({
+          ...t,
+          difficulty: t.difficulty ?? 'normal',
+          coresLooted: Number(t.coresLooted ?? 0),
+        }))
+      : [];
 
     this.sim.importSerializedState(data.factory);
 

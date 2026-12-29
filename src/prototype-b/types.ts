@@ -62,6 +62,13 @@ export interface SimItem {
   /** Product value: 1.0 intact, 0.4 damaged salvage, 0.7 mixed */
   value: number;
   createdAtSec: number;
+  /** Optional v1.2 Craft-Affix Foundry metadata (strictly unused in ?mode=b) */
+  isWeaponCore?: boolean;
+  coreTier?: 'standard' | 'high';
+  coreThawMode?: ThawMode;
+  coreAffixSlots?: number;
+  coreMutationAffix?: string | null;
+  coreRouteKind?: 'coolant_line' | 'recycler_line';
 }
 
 export type MachineStatus =

@@ -1,7 +1,9 @@
 import Phaser from 'phaser';
-import { CoverRect, WeaponId } from '../prototype-a/config.ts';
+import { CoverRect, PrototypeAConfig, WeaponId } from '../prototype-a/config.ts';
 import { InputDeviceKind, IntentController } from '../prototype-a/input.ts';
 import { CombatSfx } from '../prototype-a/sfx.ts';
+import { AFFIX_CATALOG, AffixId } from './affix.ts';
+import { DifficultyPresetConfig, DifficultyTier } from './config.ts';
 import { LootCargoItem, SliceWorldState, sizeLabel } from './state.ts';
 
 type EnemyKind = 'crawler' | 'shooter';
@@ -22,6 +24,12 @@ interface SliceEnemy {
   lungeDirX: number;
   lungeDirY: number;
   strafeSign: number;
+  /** v1.2 Perception & Surround AI (no whole-map instant lock-on) */
+  alerted: boolean;
+  alertTimerSec: number;
+  patrolAngle: number;
+  patrolTimerSec: number;
+  surroundAngleOffset: number;
 }
 
 interface ScrapCrate {
@@ -37,6 +45,7 @@ interface GroundDrop {
   x: number;
   y: number;
   item: LootCargoItem;
+  magnetized?: boolean;
 }
 
 interface Projectile {
@@ -51,6 +60,23 @@ interface Projectile {
   remainingDist: number;
   color: number;
   radius: number;
+  /** v1.2 Affix behaviors */
+  ricochetSplit?: boolean;
+  ricochetDepth?: number;
+  pierceLeft?: number;
+  piercesThinCover?: boolean;
+  hitEnemyIds?: Set<number>;
+  explosiveRadius?: number;
+}
+
+interface FxRing {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: number;
+  life: number;
+  maxLife: number;
 }
 
 interface Particle {
@@ -75,9 +101,17 @@ interface FloatingText {
 }
 
 export interface ExpeditionHudSnapshot {
+  difficulty: DifficultyTier;
+  difficultyLabel: string;
   hp: number;
   maxHp: number;
   weaponId: WeaponId;
+  equippedWeaponName: string | null;
+  equippedBaseWeapon: WeaponId | null;
+  activeAffixes: AffixId[];
+  weaponTripsText: string | null;
+  countdownSpeedMult: number;
+  coldStartSec: number;
   rifleMag: number;
   rifleReserve: number;
   shotgunMag: number;
@@ -85,6 +119,7 @@ export interface ExpeditionHudSnapshot {
   reloading: boolean;
   reloadProgress: number;
   sprinting: boolean;
+  magnetBoostSec: number;
   medkits: number;
   tripElapsedSec: number;
   inWarningPhase: boolean;
@@ -102,6 +137,7 @@ export interface ExpeditionHudSnapshot {
   safeUsed: number;
   safeMax: number;
   safeCount: number;
+  coresInCargo: number;
   cratesRemaining: number;
   enemiesAlive: number;
   interactPrompt: string | null;
@@ -139,6 +175,11 @@ const CRATE_SPOTS = [
   { x: 190, y: 800 },
   { x: 590, y: 595 },
   { x: 1410, y: 800 },
+  // Extra 4 spots for Hard (11 crates) & Hell (13 crates)
+  { x: 480, y: 130 },
+  { x: 1100, y: 130 },
+  { x: 1010, y: 595 },
+  { x: 520, y: 820 },
 ];
 
 const SPRITE_KEYS = {
@@ -195,6 +236,9 @@ export class SliceExpeditionScene extends Phaser.Scene {
   public sfx = new CombatSfx();
   private callbacks!: SliceExpeditionCallbacks;
 
+  private effDiff!: DifficultyPresetConfig;
+  private effCombatCfg!: PrototypeAConfig;
+
   private externalPaused = false;
   private finished = false;
 
@@ -207,6 +251,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private muzzleFlashSec = 0;
   private recoilOffset = 0;
   private isSprinting = false;
+  private magnetBoostSec = 0;
   private playerBobPhase = 0;
   private playerMoving = false;
 
@@ -230,6 +275,8 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private reinforceTimerSec = 0;
   private killsTotal = 0;
   private damageTaken = 0;
+  private coresSpawnedThisTrip = 0;
+  private tripCoreTarget = 2;
 
   // World entities
   private crates: ScrapCrate[] = [];
@@ -237,6 +284,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private enemies: SliceEnemy[] = [];
   private projectiles: Projectile[] = [];
   private particles: Particle[] = [];
+  private fxRings: FxRing[] = [];
   private snowFlakes: SnowFlake[] = [];
   private floats: FloatingText[] = [];
   private nextId = 1;
@@ -555,7 +603,8 @@ export class SliceExpeditionScene extends Phaser.Scene {
     }
 
     if (this.hasSprite(SPRITE_KEYS.lootCrate)) {
-      for (let i = 0; i < cfg.crateCount; i++) {
+      const cratePoolMax = Math.max(CRATE_SPOTS.length, cfg.crateCount);
+      for (let i = 0; i < cratePoolMax; i++) {
         const img = this.add
           .image(-999, -999, SPRITE_KEYS.lootCrate)
           .setOrigin(SPRITE_DISPLAY.lootCrate.originX, SPRITE_DISPLAY.lootCrate.originY)
@@ -566,14 +615,15 @@ export class SliceExpeditionScene extends Phaser.Scene {
       }
     }
 
-    // Pre-allocate enemy sprite pool up to maxConcurrentEnemies (zero churn during combat)
+    // Pre-allocate enemy sprite pool up to max across all difficulty tiers (zero churn during combat)
     const fallbackEnemyKey = this.hasSprite(SPRITE_KEYS.crawler)
       ? SPRITE_KEYS.crawler
       : this.hasSprite(SPRITE_KEYS.shooter)
         ? SPRITE_KEYS.shooter
         : null;
     if (fallbackEnemyKey) {
-      for (let i = 0; i < cfg.maxConcurrentEnemies; i++) {
+      const enemyPoolMax = Math.max(20, this.worldState.getEffectiveDifficulty().maxConcurrentEnemies);
+      for (let i = 0; i < enemyPoolMax; i++) {
         const img = this.add
           .image(-999, -999, fallbackEnemyKey)
           .setDepth(6)
@@ -598,8 +648,24 @@ export class SliceExpeditionScene extends Phaser.Scene {
     }
   }
 
+  private getActiveFiringAffixes(): AffixId[] {
+    const eq = this.worldState.getEquippedWeapon();
+    if (!eq || eq.baseWeapon !== this.weaponId) return [];
+    return eq.affixes;
+  }
+
   private initTripEntities(): void {
     const cfg = this.worldState.sliceCfg;
+    this.effDiff = this.worldState.getEffectiveDifficulty();
+    this.effCombatCfg = this.worldState.getEffectiveCombatConfig();
+    const greedActive = this.worldState.hasActiveAffix('greed_coldfront');
+
+    // Auto-select equipped experimental weapon's base firearm on deploy so player feels it immediately
+    const eq = this.worldState.getEquippedWeapon();
+    if (eq) {
+      this.weaponId = eq.baseWeapon;
+    }
+
     this.finished = false;
     this.px = this.extractX;
     this.py = this.extractY - 12;
@@ -607,16 +673,24 @@ export class SliceExpeditionScene extends Phaser.Scene {
     this.tripElapsedSec = 0;
     this.coldFrontSurvivedSec = 0;
     this.spawnSafeSec = 3.5; // >= 3s guaranteed spawn reaction grace
+    this.magnetBoostSec = 0;
     this.warned8Min = false;
     this.warned10Min = false;
-    this.reinforceTimerSec = 18;
+    this.reinforceTimerSec = Math.max(14, this.effDiff.normalReinforceIntervalSec * 0.65);
     this.killsTotal = 0;
     this.damageTaken = 0;
     this.extractHoldElapsed = 0;
 
-    // Populate 9 Frozen Scrap Crates (3-4 items each -> ~30 items on map so player can comfortably fill 16+2 slots ~22-26 items!)
+    // Guaranteed 2-3 Unidentified Frozen Weapon Cores per trip (3-4 on Hell; Greed boosts high-tier chance)
+    const minCores = Math.max(cfg.affixFoundry.coreGuaranteeMin, this.effDiff.coreGuaranteeMin);
+    const maxCores = Math.max(minCores, cfg.affixFoundry.coreGuaranteeMax, this.effDiff.coreGuaranteeMax);
+    this.tripCoreTarget = minCores + Math.floor(Math.random() * (maxCores - minCores + 1));
+    this.coresSpawnedThisTrip = 0;
+    const highChance = Math.min(0.85, this.effDiff.highTierCoreChance + (greedActive ? 0.3 : 0));
+
+    // Populate Frozen Scrap Crates scaled by difficulty (Normal: 9, Hard: 11, Hell: 13)
     this.crates = [];
-    const count = Math.min(cfg.crateCount, CRATE_SPOTS.length);
+    const count = Math.min(this.effDiff.crateCount, CRATE_SPOTS.length);
     for (let i = 0; i < count; i++) {
       const spot = CRATE_SPOTS[i];
       const n =
@@ -624,7 +698,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
         Math.floor(Math.random() * Math.max(1, cfg.crateMaxItems - cfg.crateMinItems + 1));
       const items: LootCargoItem[] = [];
       for (let k = 0; k < n; k++) {
-        items.push(this.worldState.rollRandomLootItem());
+        items.push(this.worldState.rollRandomLootItem(Math.random, greedActive));
       }
       this.crates.push({
         id: this.nextId++,
@@ -635,43 +709,78 @@ export class SliceExpeditionScene extends Phaser.Scene {
       });
     }
 
-    // Spawn initial roaming enemies away from extraction pad
-    this.enemies = [];
+    // Spawn 1 visible glowing Unidentified Weapon Core drop right outside the South safe zone + seed remaining guaranteed cores in crates
     this.groundDrops = [];
+    const firstCoreTier = Math.random() < highChance ? 'high' : 'standard';
+    this.groundDrops.push({
+      id: this.nextId++,
+      x: 795,
+      y: 718,
+      item: this.worldState.createUnidentifiedCoreItem(firstCoreTier),
+    });
+    this.coresSpawnedThisTrip++;
+
+    const remainingGuaranteed = Math.max(1, this.tripCoreTarget - this.coresSpawnedThisTrip);
+    const crateOrder = this.crates.map((_, idx) => idx);
+    for (let i = crateOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [crateOrder[i], crateOrder[j]] = [crateOrder[j], crateOrder[i]];
+    }
+    for (let c = 0; c < Math.min(remainingGuaranteed, crateOrder.length); c++) {
+      const crate = this.crates[crateOrder[c]];
+      const tier = Math.random() < highChance ? 'high' : 'standard';
+      crate.items.unshift(this.worldState.createUnidentifiedCoreItem(tier));
+      this.coresSpawnedThisTrip++;
+    }
+
+    // Spawn initial roaming enemies scaled by difficulty (Normal: 4+2=6, Hard: 6+3=9, Hell: 8+4=12)
+    this.enemies = [];
     this.projectiles = [];
     this.particles = [];
+    this.fxRings = [];
     this.floats = [];
-    this.spawnEnemies(4, 2);
+    this.spawnEnemies(this.effDiff.initialCrawlers, this.effDiff.initialShooters);
 
     this.cameras.main.centerOn(this.px, this.py);
-    this.showBanner(`第 ${this.worldState.tripCount} 趟出門 · 搜集凍結料並於寒潮前撤離`, 2.6);
+    const greedTag = greedActive ? ' · ⚡貪婪寒流(倒數×1.2)' : '';
+    this.showBanner(
+      `第 ${this.worldState.tripCount} 趟［${this.effDiff.label}］· 搜集凍結料與發光武裝核${greedTag}`,
+      2.8,
+    );
   }
 
   private spawnEnemies(crawlers: number, shooters: number): void {
-    const cfg = this.worldState.sliceCfg;
-    const cCfg = this.worldState.combatCfg;
+    const diff = this.effDiff ?? this.worldState.getEffectiveDifficulty();
+    const cCfg = this.effCombatCfg ?? this.worldState.getEffectiveCombatConfig();
     const spots = [
       { x: 200, y: 120 },
-      { x: 800, y: 120 },
+      { x: 520, y: 260 },
+      { x: 800, y: 125 },
+      { x: 1080, y: 260 },
       { x: 1400, y: 120 },
-      { x: 160, y: 450 },
-      { x: 1440, y: 450 },
-      { x: 520, y: 280 },
-      { x: 1080, y: 280 },
+      { x: 170, y: 450 },
+      { x: 560, y: 480 },
+      { x: 1040, y: 480 },
+      { x: 1430, y: 450 },
+      { x: 340, y: 610 },
+      { x: 1260, y: 610 },
+      { x: 800, y: 530 },
     ];
 
-    const pickSpot = () => {
+    const pickSpot = (idx: number) => {
       for (let tries = 0; tries < spots.length; tries++) {
-        const s = spots[Math.floor(Math.random() * spots.length)];
-        if (Math.hypot(s.x - this.px, s.y - this.py) > 340) {
-          return { x: s.x + (Math.random() - 0.5) * 60, y: s.y + (Math.random() - 0.5) * 60 };
+        const s = spots[(idx + tries + Math.floor(Math.random() * 3)) % spots.length];
+        if (Math.hypot(s.x - this.px, s.y - this.py) > 310 && Math.hypot(s.x - this.extractX, s.y - this.extractY) > 260) {
+          return { x: s.x + (Math.random() - 0.5) * 56, y: s.y + (Math.random() - 0.5) * 56 };
         }
       }
-      return { x: 800, y: 130 };
+      return { x: 800, y: 140 };
     };
 
-    for (let i = 0; i < crawlers && this.enemies.length < cfg.maxConcurrentEnemies; i++) {
-      const p = pickSpot();
+    const spreadSlots = [-0.95, -0.58, -0.22, 0.22, 0.58, 0.95, -1.25, 1.25];
+    for (let i = 0; i < crawlers && this.enemies.length < diff.maxConcurrentEnemies; i++) {
+      const p = pickSpot(i);
+      const surroundOffset = spreadSlots[(this.enemies.length + i) % spreadSlots.length];
       this.enemies.push({
         id: this.nextId++,
         kind: 'crawler',
@@ -688,11 +797,16 @@ export class SliceExpeditionScene extends Phaser.Scene {
         lungeDirX: 0,
         lungeDirY: 0,
         strafeSign: i % 2 === 0 ? 1 : -1,
+        alerted: false,
+        alertTimerSec: 0,
+        patrolAngle: Math.random() * Math.PI * 2,
+        patrolTimerSec: 1.5 + Math.random() * 2.5,
+        surroundAngleOffset: surroundOffset,
       });
     }
 
-    for (let i = 0; i < shooters && this.enemies.length < cfg.maxConcurrentEnemies; i++) {
-      const p = pickSpot();
+    for (let i = 0; i < shooters && this.enemies.length < diff.maxConcurrentEnemies; i++) {
+      const p = pickSpot(crawlers + i + 3);
       this.enemies.push({
         id: this.nextId++,
         kind: 'shooter',
@@ -709,7 +823,22 @@ export class SliceExpeditionScene extends Phaser.Scene {
         lungeDirX: 0,
         lungeDirY: 0,
         strafeSign: i % 2 === 0 ? 1 : -1,
+        alerted: false,
+        alertTimerSec: 0,
+        patrolAngle: Math.random() * Math.PI * 2,
+        patrolTimerSec: 1.5 + Math.random() * 2.5,
+        surroundAngleOffset: 0,
       });
+    }
+  }
+
+  private alertEnemiesByGunshot(srcX: number, srcY: number): void {
+    const r = this.effDiff.gunshotAlertRadiusPx;
+    for (const e of this.enemies) {
+      if (Math.hypot(e.x - srcX, e.y - srcY) <= r) {
+        e.alerted = true;
+        e.alertTimerSec = Math.max(e.alertTimerSec, 11);
+      }
     }
   }
 
@@ -719,16 +848,19 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private checkColdFrontMilestones(): void {
-    const cfg = this.worldState.sliceCfg;
-    if (!this.warned8Min && this.tripElapsedSec >= cfg.expeditionTargetMin * 60) {
+    const timing = this.worldState.getEffectiveColdFrontTiming();
+    if (!this.warned8Min && this.tripElapsedSec >= timing.warnMin * 60) {
       this.warned8Min = true;
-      this.showBanner('⚠ 第 8 分鐘：寒潮逼近！建議準備前往南方撤離點', 3.5);
-      this.callbacks.onToast('⚠ 8 分鐘撤離提醒：2 分鐘後進入寒潮加壓', 'warn');
+      this.showBanner('⚠ 寒潮逼近！建議準備前往南方撤離點', 3.5);
+      this.callbacks.onToast('⚠ 撤離提醒：即將進入寒潮加壓階段', 'warn');
     }
-    if (!this.warned10Min && this.tripElapsedSec >= cfg.coldFrontStartMin * 60) {
+    if (!this.warned10Min && this.tripElapsedSec >= timing.coldStartMin * 60) {
       this.warned10Min = true;
-      this.showBanner('❄ 寒潮降臨！持續掉溫＋敵人增援（信標純加成減傷中）', 4.0);
-      this.callbacks.onToast('❄ 第 10 分鐘寒潮開始！請盡速撤離（基地無人永遠安全）', 'err');
+      this.showBanner(
+        `❄ 寒潮降臨！持續掉溫＋敵移速 ×${this.effDiff.coldFrontEnemySpeedMult.toFixed(2)}＋增援`,
+        4.0,
+      );
+      this.callbacks.onToast('❄ 寒潮開始！請盡速撤離（基地無人永遠安全）', 'err');
       this.spawnEnemies(2, 1);
     }
   }
@@ -742,13 +874,15 @@ export class SliceExpeditionScene extends Phaser.Scene {
     // 1. Step Base Factory continuously in background (base always safe!)
     this.worldState.stepBackgroundFactory(dt);
 
-    // 2. Expedition timers & Cold Front pressure
+    // 2. Expedition timers & Cold Front pressure (respects Greed Cold Front 20% faster countdown)
     this.tripElapsedSec += dt;
     this.checkColdFrontMilestones();
 
     const sCfg = this.worldState.sliceCfg;
-    const cCfg = this.worldState.combatCfg;
-    const inColdFront = this.tripElapsedSec >= sCfg.coldFrontStartMin * 60;
+    const cCfg = this.effCombatCfg;
+    const diff = this.effDiff;
+    const timing = this.worldState.getEffectiveColdFrontTiming();
+    const inColdFront = this.tripElapsedSec >= timing.coldStartMin * 60;
     const synergy = this.worldState.getLiveSynergy();
 
     if (inColdFront) {
@@ -763,14 +897,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
       }
     }
 
-    // Periodic reinforcements (faster during Cold Front)
+    // Periodic reinforcements (scaled by selected difficulty tier)
     this.reinforceTimerSec -= dt;
     if (this.reinforceTimerSec <= 0) {
       this.reinforceTimerSec = inColdFront
-        ? sCfg.coldFrontReinforceIntervalSec
-        : sCfg.normalReinforceIntervalSec;
-      if (this.enemies.length < sCfg.maxConcurrentEnemies) {
-        this.spawnEnemies(inColdFront ? 2 : 1, inColdFront ? 1 : this.enemies.length < 4 ? 1 : 0);
+        ? diff.coldFrontReinforceIntervalSec
+        : diff.normalReinforceIntervalSec;
+      if (this.enemies.length < diff.maxConcurrentEnemies) {
+        this.spawnEnemies(inColdFront ? 2 : 1, inColdFront ? 1 : this.enemies.length < 5 ? 1 : 0);
       }
     }
 
@@ -781,6 +915,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
     if (this.bannerSec > 0) this.bannerSec = Math.max(0, this.bannerSec - dt);
     if (this.recoilOffset > 0) this.recoilOffset = Math.max(0, this.recoilOffset - dt * 38);
     if (this.screenShakeSec > 0) this.screenShakeSec = Math.max(0, this.screenShakeSec - dt);
+    if (this.magnetBoostSec > 0) this.magnetBoostSec = Math.max(0, this.magnetBoostSec - dt);
 
     // 3. Sample unified PlayerIntent (convert player world pos to viewport coords for camera scroll!)
     const cam = this.cameras.main;
@@ -812,18 +947,31 @@ export class SliceExpeditionScene extends Phaser.Scene {
       }
     }
 
-    // Move & Sprint
+    // Move & Sprint (+ Magnet Scavenge kill speed boost)
     const moveMag = Math.hypot(intent.moveVector.x, intent.moveVector.y);
     this.playerMoving = moveMag > 0.08;
     this.isSprinting = intent.sprint && this.playerMoving;
     if (this.playerMoving) {
-      this.playerBobPhase += dt * (this.isSprinting ? 17 : 12);
-      const speed = cCfg.playerMoveSpeedPx * (this.isSprinting ? cCfg.sprintSpeedMultiplier : 1);
+      const magnetMult = this.magnetBoostSec > 0 ? 1.28 : 1.0;
+      this.playerBobPhase += dt * (this.isSprinting || this.magnetBoostSec > 0 ? 17 : 12);
+      const speed = cCfg.playerMoveSpeedPx * (this.isSprinting ? cCfg.sprintSpeedMultiplier : 1) * magnetMult;
       this.px += intent.moveVector.x * speed * dt;
       this.py += intent.moveVector.y * speed * dt;
       const res = this.resolveCircle(this.px, this.py, cCfg.playerRadiusPx);
       this.px = res.x;
       this.py = res.y;
+      if (this.magnetBoostSec > 0 && Math.random() < 0.35) {
+        this.particles.push({
+          x: this.px + (Math.random() - 0.5) * 14,
+          y: this.py + 8,
+          vx: -intent.moveVector.x * 40,
+          vy: -intent.moveVector.y * 40,
+          life: 0.25,
+          maxLife: 0.25,
+          size: 3.2,
+          color: 0xfde047,
+        });
+      }
     } else {
       this.playerBobPhase = 0;
     }
@@ -870,22 +1018,36 @@ export class SliceExpeditionScene extends Phaser.Scene {
       }
     }
 
-    // Auto-pickup ground enemy drops on walk-over
+    // Magnetized ground drops zip smoothly toward player + walk-over pickup
     for (let i = this.groundDrops.length - 1; i >= 0; i--) {
       const d = this.groundDrops[i];
-      if (Math.hypot(this.px - d.x, this.py - d.y) <= 36) {
+      const distToP = Math.hypot(this.px - d.x, this.py - d.y);
+      if (d.magnetized && distToP > 14) {
+        const pullSpd = 540;
+        d.x += ((this.px - d.x) / distToP) * pullSpd * dt;
+        d.y += ((this.py - d.y) / distToP) * pullSpd * dt;
+      }
+      if (Math.hypot(this.px - d.x, this.py - d.y) <= 38) {
         const lootRes = this.worldState.dispatch({ type: 'LOOT_ITEM', item: d.item });
         if (lootRes.ok) {
           this.sfx.playSupplyUse();
+          const isCore = Boolean(d.item.isWeaponCore);
           this.floats.push({
             x: d.x,
-            y: d.y - 16,
-            vy: -30,
-            text: `+${d.item.scrapName}(${sizeLabel(d.item.size)})`,
-            color: lootRes.placedInSafe ? '#fde047' : '#7dd3fc',
-            life: 0.9,
-            maxLife: 0.9,
+            y: d.y - 18,
+            vy: -32,
+            text: isCore
+              ? `✦ ${d.item.scrapName}${lootRes.placedInSafe ? '→安全格' : ''}`
+              : `+${d.item.scrapName}(${sizeLabel(d.item.size)})`,
+            color: isCore ? '#f5d0fe' : lootRes.placedInSafe ? '#fde047' : '#7dd3fc',
+            life: isCore ? 1.4 : 0.9,
+            maxLife: isCore ? 1.4 : 0.9,
           });
+          if (isCore) {
+            this.callbacks.onToast(
+              `✦ 拾取【${d.item.scrapName}】${lootRes.placedInSafe ? '（已自動保護至安全格）' : '（放入揹包）'}`,
+            );
+          }
           this.groundDrops.splice(i, 1);
         }
       }
@@ -917,7 +1079,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
     }
 
     // Step Enemies, Projectiles, FX
-    this.stepEnemies(dt);
+    this.stepEnemies(dt, inColdFront);
     this.stepProjectiles(dt);
     this.stepFx(dt);
 
@@ -969,16 +1131,32 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private fireActiveWeapon(): void {
-    const w = this.worldState.combatCfg.weapons[this.weaponId];
+    const w = this.effCombatCfg.weapons[this.weaponId];
+    const afCfg = this.worldState.sliceCfg.affixFoundry;
+    const activeAffixes = this.getActiveFiringAffixes();
+    const hasRicochet = activeAffixes.includes('ricochet_prism');
+    const hasPierce = activeAffixes.includes('pierce_through');
+    const hasRecoilBlast = activeAffixes.includes('recoil_blast');
+
     this.setActiveMag(this.getActiveMag() - 1);
     this.fireCooldownSec = 1 / w.fireRatePerSec;
-    this.muzzleFlashSec = 0.055;
+    this.muzzleFlashSec = 0.06;
     this.recoilOffset = this.weaponId === 'shotgun' ? 8 : 3.5;
 
-    const muzzleDist = this.worldState.combatCfg.playerRadiusPx + 14;
+    // Alert enemies within gunshot attraction radius (700px)
+    this.alertEnemiesByGunshot(this.px, this.py);
+
+    // Determine visually distinct tracer color based on active affix
+    let tracerColor = w.tracerColor;
+    if (hasRecoilBlast) tracerColor = AFFIX_CATALOG.recoil_blast.tracerColor;
+    else if (hasPierce) tracerColor = AFFIX_CATALOG.pierce_through.tracerColor;
+    else if (hasRicochet) tracerColor = AFFIX_CATALOG.ricochet_prism.tracerColor;
+    else if (activeAffixes.length > 0) tracerColor = AFFIX_CATALOG[activeAffixes[0]].tracerColor;
+
+    const muzzleDist = this.effCombatCfg.playerRadiusPx + 14;
     const mx = this.px + Math.cos(this.aimAngle) * muzzleDist;
     const my = this.py + Math.sin(this.aimAngle) * muzzleDist;
-    const dmgPerPellet = w.totalDamage / w.pellets;
+    const dmgPerPellet = (w.totalDamage / w.pellets) * (hasRecoilBlast ? 2.0 : 1.0);
     const halfSpreadRad = Phaser.Math.DegToRad(w.spreadDeg * 0.5);
 
     for (let i = 0; i < w.pellets; i++) {
@@ -995,14 +1173,45 @@ export class SliceExpeditionScene extends Phaser.Scene {
         vx: Math.cos(a) * w.projectileSpeedPx,
         vy: Math.sin(a) * w.projectileSpeedPx,
         damage: dmgPerPellet,
-        remainingDist: w.rangePx,
-        color: w.tracerColor,
-        radius: this.weaponId === 'shotgun' ? 3.5 : 3.2,
+        remainingDist: w.rangePx * (hasPierce ? 1.18 : 1.0),
+        color: tracerColor,
+        radius: hasRecoilBlast ? 5.2 : this.weaponId === 'shotgun' ? 3.5 : 3.4,
+        ricochetSplit: hasRicochet,
+        ricochetDepth: 0,
+        pierceLeft: hasPierce ? 3 : 0,
+        piercesThinCover: hasPierce,
+        hitEnemyIds: hasPierce ? new Set<number>() : undefined,
+        explosiveRadius: hasRecoilBlast ? afCfg.recoilBlastRadiusPx : 0,
       });
     }
 
-    this.screenShakeSec = Math.max(this.screenShakeSec, this.weaponId === 'shotgun' ? 0.11 : 0.04);
-    this.screenShakeMag = Math.max(this.screenShakeMag, w.cameraKickPx);
+    // High-Risk Mutation: Recoil Blast pushes the player violently backward on every shot!
+    if (hasRecoilBlast) {
+      const kb = afCfg.recoilBlastKnockbackPx;
+      const pushed = this.resolveCircle(
+        this.px - Math.cos(this.aimAngle) * kb,
+        this.py - Math.sin(this.aimAngle) * kb,
+        this.effCombatCfg.playerRadiusPx,
+      );
+      this.px = pushed.x;
+      this.py = pushed.y;
+      this.spawnSparks(mx, my, 0xf97316, 8);
+      this.fxRings.push({
+        x: this.px,
+        y: this.py,
+        radius: 10,
+        maxRadius: 42,
+        color: 0xf97316,
+        life: 0.22,
+        maxLife: 0.22,
+      });
+    }
+
+    this.screenShakeSec = Math.max(
+      this.screenShakeSec,
+      hasRecoilBlast ? 0.16 : this.weaponId === 'shotgun' ? 0.11 : 0.04,
+    );
+    this.screenShakeMag = Math.max(this.screenShakeMag, hasRecoilBlast ? w.cameraKickPx + 6.5 : w.cameraKickPx);
     if (this.weaponId === 'rifle') this.sfx.playRifle();
     else this.sfx.playShotgun();
 
@@ -1073,10 +1282,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
     this.callbacks.onReturnToBase('died', res.message);
   }
 
-  private stepEnemies(dt: number): void {
-    const cCfg = this.worldState.combatCfg;
+  private stepEnemies(dt: number, inColdFront: boolean): void {
+    const cCfg = this.effCombatCfg;
+    const diff = this.effDiff;
     const safeR = this.getSafeZoneRadius();
     const playerProtected = this.isPlayerInSafeZone();
+    const coldSpeedMult = inColdFront ? diff.coldFrontEnemySpeedMult : 1.0;
 
     if (this.spawnSafeSec > 0) {
       this.spawnSafeSec = Math.max(0, this.spawnSafeSec - dt);
@@ -1092,11 +1303,24 @@ export class SliceExpeditionScene extends Phaser.Scene {
       const dist = Math.max(1, Math.hypot(dx, dy));
       const dirX = dx / dist;
       const dirY = dy / dist;
-      e.facing = Math.atan2(dy, dx);
+
+      // Perception check (520px sense radius; cancels whole-map instant lock-on!)
+      if (inColdFront) {
+        e.alerted = true;
+        e.alertTimerSec = 10;
+      } else if (!playerProtected && dist <= diff.enemySenseRadiusPx) {
+        e.alerted = true;
+        e.alertTimerSec = 9;
+      } else if (e.alerted) {
+        e.alertTimerSec -= dt;
+        if (e.alertTimerSec <= 0 && dist > diff.enemySenseRadiusPx * 1.25) {
+          e.alerted = false;
+        }
+      }
 
       let moveX = 0;
       let moveY = 0;
-      let speed = e.kind === 'crawler' ? cCfg.crawlerMoveSpeedPx : cCfg.shooterMoveSpeedPx;
+      let speed = (e.kind === 'crawler' ? cCfg.crawlerMoveSpeedPx : cCfg.shooterMoveSpeedPx) * coldSpeedMult;
 
       // Cancel attack windup if player is protected inside Extraction Safe Zone or spawn grace
       if (playerProtected && e.windingUp) {
@@ -1104,86 +1328,111 @@ export class SliceExpeditionScene extends Phaser.Scene {
         e.windupSec = 0;
       }
 
-      if (e.kind === 'crawler') {
-        if (e.windingUp) {
-          e.windupSec -= dt;
-          moveX = e.lungeDirX;
-          moveY = e.lungeDirY;
-          speed = cCfg.crawlerLungeSpeedPx * 0.45;
-          if (e.windupSec <= 0) {
-            e.windingUp = false;
-            e.attackCooldownSec = cCfg.crawlerAttackCooldownSec;
-            e.x += e.lungeDirX * 16;
-            e.y += e.lungeDirY * 16;
-            if (!playerProtected && Math.hypot(this.px - e.x, this.py - e.y) <= cCfg.crawlerAttackRangePx + 14) {
-              this.damagePlayer(cCfg.crawlerDamage, e.x, e.y);
+      // Unalerted patrol: roam calmly near spawn sector until sensing player or hearing gunshot (700px)
+      if (!e.alerted) {
+        e.patrolTimerSec -= dt;
+        if (e.patrolTimerSec <= 0) {
+          e.patrolTimerSec = 2.0 + Math.random() * 2.5;
+          e.patrolAngle += (Math.random() - 0.5) * 2.2;
+        }
+        moveX = Math.cos(e.patrolAngle);
+        moveY = Math.sin(e.patrolAngle);
+        e.facing = e.patrolAngle;
+        speed *= 0.36;
+      } else {
+        e.facing = Math.atan2(dy, dx);
+
+        if (e.kind === 'crawler') {
+          if (e.windingUp) {
+            e.windupSec -= dt;
+            moveX = e.lungeDirX;
+            moveY = e.lungeDirY;
+            speed = cCfg.crawlerLungeSpeedPx * 0.45 * coldSpeedMult;
+            if (e.windupSec <= 0) {
+              e.windingUp = false;
+              e.attackCooldownSec = cCfg.crawlerAttackCooldownSec;
+              e.x += e.lungeDirX * 16;
+              e.y += e.lungeDirY * 16;
+              if (!playerProtected && Math.hypot(this.px - e.x, this.py - e.y) <= cCfg.crawlerAttackRangePx + 14) {
+                this.damagePlayer(cCfg.crawlerDamage, e.x, e.y);
+              }
             }
-          }
-        } else if (!playerProtected && dist <= cCfg.crawlerAttackRangePx && e.attackCooldownSec <= 0) {
-          e.windingUp = true;
-          e.windupSec = cCfg.crawlerAttackWindupSec;
-          e.lungeDirX = dirX;
-          e.lungeDirY = dirY;
-        } else if (playerProtected) {
-          // Hold patrol outside the safe perimeter instead of swarming the spawn circle
-          const exDx = e.x - this.extractX;
-          const exDy = e.y - this.extractY;
-          const exDist = Math.max(1, Math.hypot(exDx, exDy));
-          if (exDist < safeR + 130) {
-            moveX = (exDx / exDist) * 0.6 - (exDy / exDist) * e.strafeSign * 0.8;
-            moveY = (exDy / exDist) * 0.6 + (exDx / exDist) * e.strafeSign * 0.8;
+          } else if (!playerProtected && dist <= cCfg.crawlerAttackRangePx && e.attackCooldownSec <= 0) {
+            e.windingUp = true;
+            e.windupSec = cCfg.crawlerAttackWindupSec;
+            e.lungeDirX = dirX;
+            e.lungeDirY = dirY;
+          } else if (playerProtected) {
+            // Hold patrol outside the safe perimeter instead of swarming the spawn circle
+            const exDx = e.x - this.extractX;
+            const exDy = e.y - this.extractY;
+            const exDist = Math.max(1, Math.hypot(exDx, exDy));
+            if (exDist < safeR + 130) {
+              moveX = (exDx / exDist) * 0.6 - (exDy / exDist) * e.strafeSign * 0.8;
+              moveY = (exDy / exDist) * 0.6 + (exDx / exDist) * e.strafeSign * 0.8;
+            } else {
+              moveX = -dirY * e.strafeSign * 0.5;
+              moveY = dirX * e.strafeSign * 0.5;
+            }
+            speed *= 0.65;
           } else {
+            // Crawler surround spread angle: flank around target when mid-range instead of conga-lining
+            let targetDirX = dirX;
+            let targetDirY = dirY;
+            if (dist > 82 && dist < 440) {
+              const baseAng = Math.atan2(dy, dx);
+              const flankStrength = Phaser.Math.Clamp((dist - 82) / 260, 0.15, 0.85);
+              const flankAng = baseAng + e.surroundAngleOffset * flankStrength;
+              targetDirX = Math.cos(flankAng);
+              targetDirY = Math.sin(flankAng);
+            }
+            const st = this.steerAroundCover(e.x, e.y, targetDirX, targetDirY, e.radius);
+            moveX = st.x;
+            moveY = st.y;
+          }
+        } else {
+          const hasLos = !this.segmentHitsAnyCover(e.x, e.y, this.px, this.py);
+          if (e.windingUp) {
+            e.windupSec -= dt;
+            speed *= 0.2;
+            moveX = -dirY * e.strafeSign;
+            moveY = dirX * e.strafeSign;
+            if (e.windupSec <= 0) {
+              e.windingUp = false;
+              e.attackCooldownSec = cCfg.shooterAttackCooldownSec;
+              if (!playerProtected) {
+                const a = Math.atan2(this.py - e.y, this.px - e.x);
+                this.projectiles.push({
+                  fromPlayer: false,
+                  x: e.x + Math.cos(a) * (e.radius + 8),
+                  y: e.y + Math.sin(a) * (e.radius + 8),
+                  prevX: e.x,
+                  prevY: e.y,
+                  vx: Math.cos(a) * cCfg.shooterProjectileSpeedPx,
+                  vy: Math.sin(a) * cCfg.shooterProjectileSpeedPx,
+                  damage: cCfg.shooterDamage,
+                  remainingDist: cCfg.shooterRangePx + 120,
+                  color: 0x38bdf8,
+                  radius: 6.5,
+                });
+                this.sfx.playEnemyShot();
+              }
+            }
+          } else if (!playerProtected && dist <= cCfg.shooterRangePx && hasLos && e.attackCooldownSec <= 0) {
+            e.windingUp = true;
+            e.windupSec = cCfg.shooterWindupSec;
+          } else if (playerProtected) {
             moveX = -dirY * e.strafeSign * 0.5;
             moveY = dirX * e.strafeSign * 0.5;
+            speed *= 0.65;
+          } else if (!hasLos || dist > cCfg.shooterPreferredRangePx + 50) {
+            const st = this.steerAroundCover(e.x, e.y, dirX, dirY, e.radius);
+            moveX = st.x;
+            moveY = st.y;
+          } else {
+            moveX = -dirY * e.strafeSign;
+            moveY = dirX * e.strafeSign;
           }
-          speed *= 0.65;
-        } else {
-          const st = this.steerAroundCover(e.x, e.y, dirX, dirY, e.radius);
-          moveX = st.x;
-          moveY = st.y;
-        }
-      } else {
-        const hasLos = !this.segmentHitsAnyCover(e.x, e.y, this.px, this.py);
-        if (e.windingUp) {
-          e.windupSec -= dt;
-          speed *= 0.2;
-          moveX = -dirY * e.strafeSign;
-          moveY = dirX * e.strafeSign;
-          if (e.windupSec <= 0) {
-            e.windingUp = false;
-            e.attackCooldownSec = cCfg.shooterAttackCooldownSec;
-            if (!playerProtected) {
-              const a = Math.atan2(this.py - e.y, this.px - e.x);
-              this.projectiles.push({
-                fromPlayer: false,
-                x: e.x + Math.cos(a) * (e.radius + 8),
-                y: e.y + Math.sin(a) * (e.radius + 8),
-                prevX: e.x,
-                prevY: e.y,
-                vx: Math.cos(a) * cCfg.shooterProjectileSpeedPx,
-                vy: Math.sin(a) * cCfg.shooterProjectileSpeedPx,
-                damage: cCfg.shooterDamage,
-                remainingDist: cCfg.shooterRangePx + 120,
-                color: 0x38bdf8,
-                radius: 6.5,
-              });
-              this.sfx.playEnemyShot();
-            }
-          }
-        } else if (!playerProtected && dist <= cCfg.shooterRangePx && hasLos && e.attackCooldownSec <= 0) {
-          e.windingUp = true;
-          e.windupSec = cCfg.shooterWindupSec;
-        } else if (playerProtected) {
-          moveX = -dirY * e.strafeSign * 0.5;
-          moveY = dirX * e.strafeSign * 0.5;
-          speed *= 0.65;
-        } else if (!hasLos || dist > cCfg.shooterPreferredRangePx + 50) {
-          const st = this.steerAroundCover(e.x, e.y, dirX, dirY, e.radius);
-          moveX = st.x;
-          moveY = st.y;
-        } else {
-          moveX = -dirY * e.strafeSign;
-          moveY = dirX * e.strafeSign;
         }
       }
 
@@ -1229,11 +1478,134 @@ export class SliceExpeditionScene extends Phaser.Scene {
     }
   }
 
+  private handleEnemyKilled(enemyIdx: number): void {
+    const e = this.enemies[enemyIdx];
+    if (!e) return;
+    const afCfg = this.worldState.sliceCfg.affixFoundry;
+    const diff = this.effDiff;
+    const greedActive = this.worldState.hasActiveAffix('greed_coldfront');
+    const magnetActive = this.worldState.hasActiveAffix('magnet_scavenge');
+    const deepfreezeActive = this.worldState.hasActiveAffix('perfect_deepfreeze');
+
+    this.killsTotal++;
+    this.sfx.playHitmarker(true);
+    this.spawnSparks(e.x, e.y, deepfreezeActive ? 0x5eead4 : 0xbae6fd, 12);
+
+    // Regular scrap drop scaled by difficulty (Normal: 55%, Hard: 65%, Hell: 78%)
+    if (Math.random() < diff.enemyDropChance) {
+      this.groundDrops.push({
+        id: this.nextId++,
+        x: e.x,
+        y: e.y,
+        item: this.worldState.rollRandomLootItem(Math.random, greedActive),
+      });
+    }
+
+    // Core guarantee fallback: if trip target not met yet, enemies can also drop an unidentified core
+    if (this.coresSpawnedThisTrip < this.tripCoreTarget && Math.random() < 0.45) {
+      const tier = Math.random() < diff.highTierCoreChance + (greedActive ? 0.3 : 0) ? 'high' : 'standard';
+      this.groundDrops.push({
+        id: this.nextId++,
+        x: e.x + 14,
+        y: e.y - 8,
+        item: this.worldState.createUnidentifiedCoreItem(tier),
+      });
+      this.coresSpawnedThisTrip++;
+    }
+
+    // System Bite Affix: Perfect Deep Freeze -> icy burst + chance to drop extra High-Tier Unidentified Core
+    if (deepfreezeActive) {
+      this.fxRings.push({
+        x: e.x,
+        y: e.y,
+        radius: 8,
+        maxRadius: 68,
+        color: 0x2dd4bf,
+        life: 0.34,
+        maxLife: 0.34,
+      });
+      if (Math.random() < afCfg.perfectDeepfreezeCoreChance) {
+        this.groundDrops.push({
+          id: this.nextId++,
+          x: e.x - 10,
+          y: e.y + 8,
+          item: this.worldState.createUnidentifiedCoreItem('high'),
+        });
+        this.floats.push({
+          x: e.x,
+          y: e.y - 24,
+          vy: -36,
+          text: '❄ 完美深凍 · 高階武裝核！',
+          color: '#5eead4',
+          life: 1.35,
+          maxLife: 1.35,
+        });
+      }
+    }
+
+    // System Bite Affix: Magnet Scavenge -> golden pull pulse + short speed boost
+    if (magnetActive) {
+      this.magnetBoostSec = Math.max(this.magnetBoostSec, afCfg.magnetBoostSec);
+      this.fxRings.push({
+        x: this.px,
+        y: this.py,
+        radius: 14,
+        maxRadius: Math.min(180, afCfg.magnetPullRadiusPx * 0.55),
+        color: 0xfbbf24,
+        life: 0.32,
+        maxLife: 0.32,
+      });
+      for (const drop of this.groundDrops) {
+        if (Math.hypot(drop.x - this.px, drop.y - this.py) <= afCfg.magnetPullRadiusPx) {
+          drop.magnetized = true;
+        }
+      }
+      this.floats.push({
+        x: this.px,
+        y: this.py - 32,
+        vy: -30,
+        text: '⚡ 磁吸加速',
+        color: '#fde047',
+        life: 0.75,
+        maxLife: 0.75,
+      });
+    }
+
+    this.enemies.splice(enemyIdx, 1);
+  }
+
+  private detonateBlast(bx: number, by: number, radius: number, splashDamage: number, excludeEnemyId?: number): void {
+    this.fxRings.push({
+      x: bx,
+      y: by,
+      radius: 10,
+      maxRadius: radius,
+      color: 0xf97316,
+      life: 0.28,
+      maxLife: 0.28,
+    });
+    this.spawnSparks(bx, by, 0xfb923c, 14);
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.id === excludeEnemyId) continue;
+      if (Math.hypot(e.x - bx, e.y - by) <= radius + e.radius) {
+        e.hp -= splashDamage;
+        e.hitFlashSec = 0.1;
+        e.alerted = true;
+        e.alertTimerSec = 10;
+        if (e.hp <= 0) {
+          this.handleEnemyKilled(i);
+        }
+      }
+    }
+  }
+
   private stepProjectiles(dt: number): void {
     const sCfg = this.worldState.sliceCfg;
-    const cCfg = this.worldState.combatCfg;
+    const cCfg = this.effCombatCfg;
     const safeR = this.getSafeZoneRadius();
     const kept: Projectile[] = [];
+    const spawnedSplits: Projectile[] = [];
 
     for (const p of this.projectiles) {
       p.prevX = p.x;
@@ -1242,15 +1614,27 @@ export class SliceExpeditionScene extends Phaser.Scene {
       p.y += p.vy * dt;
       p.remainingDist -= Math.hypot(p.vx * dt, p.vy * dt);
 
+      const hitCoverKind = this.segmentHitCoverKind(p.prevX, p.prevY, p.x, p.y);
+      const blockedByCover =
+        hitCoverKind === 'thick' || (hitCoverKind === 'thin' && !p.piercesThinCover);
+      if (hitCoverKind === 'thin' && p.piercesThinCover) {
+        // Pierce Through visually punches icy-violet sparks through thin cover!
+        this.spawnSparks(p.x, p.y, 0xc084fc, 4);
+      }
+
       if (
         p.remainingDist <= 0 ||
         p.x < 28 ||
         p.x > sCfg.mapWidth - 28 ||
         p.y < 28 ||
         p.y > sCfg.mapHeight - 28 ||
-        this.segmentHitsAnyCover(p.prevX, p.prevY, p.x, p.y)
+        blockedByCover
       ) {
-        this.spawnSparks(p.x, p.y, 0x94a3b8, 3);
+        if (p.fromPlayer && p.explosiveRadius && p.explosiveRadius > 0) {
+          this.detonateBlast(p.x, p.y, p.explosiveRadius, p.damage * 0.65);
+        } else {
+          this.spawnSparks(p.x, p.y, p.color, 3);
+        }
         continue;
       }
 
@@ -1263,32 +1647,77 @@ export class SliceExpeditionScene extends Phaser.Scene {
         continue;
       }
 
-      let hit = false;
+      let consumeProjectile = false;
       if (p.fromPlayer) {
         for (let i = this.enemies.length - 1; i >= 0; i--) {
           const e = this.enemies[i];
+          if (p.hitEnemyIds?.has(e.id)) continue;
           if (this.segmentHitsCircle(p.prevX, p.prevY, p.x, p.y, e.x, e.y, e.radius + p.radius)) {
             e.hp -= p.damage;
             e.hitFlashSec = 0.09;
-            this.spawnSparks(p.x, p.y, 0x7dd3fc, 5);
-            if (e.hp <= 0) {
-              this.killsTotal++;
-              this.sfx.playHitmarker(true);
-              this.spawnSparks(e.x, e.y, 0xbae6fd, 12);
-              if (Math.random() < sCfg.enemyDropChance) {
-                this.groundDrops.push({
-                  id: this.nextId++,
-                  x: e.x,
-                  y: e.y,
-                  item: this.worldState.rollRandomLootItem(),
+            e.alerted = true;
+            e.alertTimerSec = 10;
+            this.spawnSparks(p.x, p.y, p.color, 6);
+
+            // Shooting Affix: Ricochet Prism -> split into 2 icy-cyan ricochet shards on hit!
+            if (p.ricochetSplit && (p.ricochetDepth ?? 0) === 0) {
+              const baseAng = Math.atan2(p.vy, p.vx);
+              const spd = Math.hypot(p.vx, p.vy) * 0.92;
+              const splitAngles = [baseAng + 0.62, baseAng - 0.62];
+              // Bias toward nearby enemies if any exist within 260px
+              const nearby = this.enemies
+                .filter((o) => o.id !== e.id && Math.hypot(o.x - e.x, o.y - e.y) <= 260)
+                .slice(0, 2);
+              for (let s = 0; s < 2; s++) {
+                const ang = nearby[s]
+                  ? Math.atan2(nearby[s].y - e.y, nearby[s].x - e.x)
+                  : splitAngles[s];
+                spawnedSplits.push({
+                  fromPlayer: true,
+                  x: e.x + Math.cos(ang) * (e.radius + 6),
+                  y: e.y + Math.sin(ang) * (e.radius + 6),
+                  prevX: e.x,
+                  prevY: e.y,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd,
+                  damage: p.damage * 0.68,
+                  remainingDist: 260,
+                  color: 0xa5f3fc,
+                  radius: 2.8,
+                  ricochetSplit: false,
+                  ricochetDepth: 1,
                 });
               }
-              this.enemies.splice(i, 1);
+              this.fxRings.push({
+                x: e.x,
+                y: e.y,
+                radius: 6,
+                maxRadius: 34,
+                color: 0x67e8f9,
+                life: 0.2,
+                maxLife: 0.2,
+              });
+            }
+
+            // High-Risk Mutation: Recoil Blast AoE detonation on impact
+            if (p.explosiveRadius && p.explosiveRadius > 0) {
+              this.detonateBlast(e.x, e.y, p.explosiveRadius, p.damage * 0.65, e.id);
+            }
+
+            const hitId = e.id;
+            if (e.hp <= 0) {
+              this.handleEnemyKilled(i);
             } else {
               this.sfx.playHitmarker(false);
             }
-            hit = true;
-            break;
+
+            if (p.pierceLeft && p.pierceLeft > 0) {
+              p.pierceLeft--;
+              p.hitEnemyIds?.add(hitId);
+            } else {
+              consumeProjectile = true;
+              break;
+            }
           }
         }
       } else if (
@@ -1304,11 +1733,11 @@ export class SliceExpeditionScene extends Phaser.Scene {
       ) {
         this.damagePlayer(p.damage, p.prevX, p.prevY);
         this.spawnSparks(p.x, p.y, 0x38bdf8, 5);
-        hit = true;
+        consumeProjectile = true;
       }
-      if (!hit) kept.push(p);
+      if (!consumeProjectile) kept.push(p);
     }
-    this.projectiles = kept;
+    this.projectiles = kept.concat(spawnedSplits);
   }
 
   private damagePlayer(amount: number, srcX: number, srcY: number): void {
@@ -1360,6 +1789,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
       pt.vy *= 0.92;
       pt.life -= dt;
       return pt.life > 0;
+    });
+    this.fxRings = this.fxRings.filter((rg) => {
+      rg.life -= dt;
+      const t = 1 - Math.max(0, rg.life / rg.maxLife);
+      rg.radius = Phaser.Math.Linear(8, rg.maxRadius, t);
+      return rg.life > 0;
     });
     this.floats = this.floats.filter((f) => {
       f.y += f.vy * dt;
@@ -1466,6 +1901,53 @@ export class SliceExpeditionScene extends Phaser.Scene {
     return false;
   }
 
+  /** Classify cover intersection as none / thin (pierceable by 穿透貫通) / thick */
+  private segmentHitCoverKind(x1: number, y1: number, x2: number, y2: number): 'none' | 'thin' | 'thick' {
+    const thinMax = this.worldState.sliceCfg.affixFoundry.thinCoverMaxThicknessPx;
+    let hitThin = false;
+    for (const r of SLICE_COVERS) {
+      let t0 = 0;
+      let t1 = 1;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const checks: Array<[number, number]> = [
+        [-dx, x1 - r.x],
+        [dx, r.x + r.w - x1],
+        [-dy, y1 - r.y],
+        [dy, r.y + r.h - y1],
+      ];
+      let hit = true;
+      for (const [p, q] of checks) {
+        if (Math.abs(p) < 1e-8) {
+          if (q < 0) {
+            hit = false;
+            break;
+          }
+        } else {
+          const t = q / p;
+          if (p < 0) {
+            if (t > t1) {
+              hit = false;
+              break;
+            }
+            if (t > t0) t0 = t;
+          } else {
+            if (t < t0) {
+              hit = false;
+              break;
+            }
+            if (t < t1) t1 = t;
+          }
+        }
+      }
+      if (hit && t0 <= t1) {
+        if (Math.min(r.w, r.h) > thinMax) return 'thick';
+        hitThin = true;
+      }
+    }
+    return hitThin ? 'thin' : 'none';
+  }
+
   private segmentHitsCircle(
     x1: number,
     y1: number,
@@ -1556,7 +2038,6 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
     const sCfg = this.worldState.sliceCfg;
     const synergy = this.worldState.getLiveSynergy();
-    const inColdFront = this.tripElapsedSec >= sCfg.coldFrontStartMin * 60;
     const beaconPulse = 0.5 + 0.5 * Math.sin(this.tripElapsedSec * 3.0);
 
     // 1. Extraction Pad + Safe Sanctuary Perimeter + Center Beacon Warm Aura (Enemies CANNOT enter or attack inside!)
@@ -1625,11 +2106,16 @@ export class SliceExpeditionScene extends Phaser.Scene {
       g.fillStyle(0x020617, c.looted ? 0.28 : 0.52);
       g.fillEllipse(c.x, c.y + spec.shadowOffsetY, spec.shadowW, spec.shadowH);
 
+      const hasCoreInside = !c.looted && c.items.some((it) => it.isWeaponCore);
       if (hasCrateSprite) {
         const img = this.crateSpritePool[i];
         if (!c.looted) {
-          g.fillStyle(0x22d3ee, this.nearCrate === c ? 0.24 : 0.13);
-          g.fillEllipse(c.x, c.y + 4, spec.width * 1.15, spec.height * 0.75);
+          g.fillStyle(hasCoreInside ? 0xd946ef : 0x22d3ee, this.nearCrate === c ? 0.28 : 0.16);
+          g.fillEllipse(c.x, c.y + 4, spec.width * 1.22, spec.height * 0.8);
+          if (hasCoreInside) {
+            g.lineStyle(2, 0xfde047, 0.55 + beaconPulse * 0.35);
+            g.strokeEllipse(c.x, c.y + 4, spec.width * 1.25, spec.height * 0.82);
+          }
         }
         const hoverScale = !c.looted && this.nearCrate === c ? 1.06 + Math.sin(this.tripElapsedSec * 6) * 0.025 : 1.0;
         img
@@ -1647,11 +2133,11 @@ export class SliceExpeditionScene extends Phaser.Scene {
           g.fillRoundedRect(c.x - 16, c.y - 14, 32, 28, 6);
           continue;
         }
-        g.fillStyle(0x38bdf8, 0.16);
+        g.fillStyle(hasCoreInside ? 0xd946ef : 0x38bdf8, 0.18);
         g.fillCircle(c.x, c.y, 28);
         g.fillStyle(0x0c4a6e, 1);
         g.fillRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
-        g.lineStyle(2, 0x7dd3fc, 1);
+        g.lineStyle(2, hasCoreInside ? 0xfde047 : 0x7dd3fc, 1);
         g.strokeRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
         g.lineStyle(2, 0xe0f2fe, 0.9);
         g.lineBetween(c.x - 6, c.y, c.x + 6, c.y);
@@ -1662,14 +2148,48 @@ export class SliceExpeditionScene extends Phaser.Scene {
       this.crateSpritePool[i].setVisible(false);
     }
 
-    // 3. Enemy Ground Scrap Drops
+    // 3. Enemy Ground Scrap Drops & Glowing Unidentified Frozen Weapon Cores (v1.2)
     for (const d of this.groundDrops) {
-      g.fillStyle(0x38bdf8, 0.25);
-      g.fillCircle(d.x, d.y, 14);
-      g.fillStyle(0x7dd3fc, 1);
-      g.fillRoundedRect(d.x - 7, d.y - 7, 14, 14, 3);
-      g.lineStyle(1.5, 0xffffff, 1);
-      g.strokeRoundedRect(d.x - 7, d.y - 7, 14, 14, 3);
+      if (d.item.isWeaponCore) {
+        const corePulse = 0.5 + 0.5 * Math.sin(this.tripElapsedSec * 5.2 + d.id);
+        const bob = Math.sin(this.tripElapsedSec * 3.8 + d.id) * 3.2;
+        const isHigh = d.item.coreTier === 'high';
+        const auraCol = isHigh ? 0xe879f9 : 0xfbbf24;
+        const coreCol = isHigh ? 0xf5d0fe : 0xfef08a;
+        // Ground shadow
+        g.fillStyle(0x020617, 0.52);
+        g.fillEllipse(d.x, d.y + 12, 30, 12);
+        // Outer luminous pulse rings
+        g.fillStyle(auraCol, 0.14 + corePulse * 0.12);
+        g.fillCircle(d.x, d.y + bob, 24 + corePulse * 6);
+        g.lineStyle(2, auraCol, 0.72 + corePulse * 0.28);
+        g.strokeCircle(d.x, d.y + bob, 16 + corePulse * 4);
+        // Faceted crystalline diamond core
+        const cy = d.y + bob;
+        fx.fillStyle(auraCol, 0.96);
+        fx.beginPath();
+        fx.moveTo(d.x, cy - 13);
+        fx.lineTo(d.x + 11, cy);
+        fx.lineTo(d.x, cy + 13);
+        fx.lineTo(d.x - 11, cy);
+        fx.closePath();
+        fx.fillPath();
+        fx.lineStyle(2, 0xffffff, 0.95);
+        fx.strokePath();
+        // Inner bright star core
+        fx.fillStyle(coreCol, 1);
+        fx.fillCircle(d.x, cy, 4.5 + corePulse * 1.4);
+        fx.lineStyle(1.6, 0xffffff, 0.9);
+        fx.lineBetween(d.x - 8, cy, d.x + 8, cy);
+        fx.lineBetween(d.x, cy - 8, d.x, cy + 8);
+      } else {
+        g.fillStyle(0x38bdf8, 0.25);
+        g.fillCircle(d.x, d.y, 14);
+        g.fillStyle(0x7dd3fc, 1);
+        g.fillRoundedRect(d.x - 7, d.y - 7, 14, 14, 3);
+        g.lineStyle(1.5, 0xffffff, 1);
+        g.strokeRoundedRect(d.x - 7, d.y - 7, 14, 14, 3);
+      }
     }
 
     // 4. Live Base-Beacon Pure-Bonus Radar Ring around Player!
@@ -1681,6 +2201,16 @@ export class SliceExpeditionScene extends Phaser.Scene {
     if (Math.hypot(this.extractX - this.px, this.extractY - this.py) > sCfg.extractRadiusPx) {
       g.fillStyle(0x34d399, 0.95);
       g.fillCircle(this.px + Math.cos(exAng) * radarRingR, this.py + Math.sin(exAng) * radarRingR, 5);
+    }
+    // Glowing Weapon Core radar ping (gold-violet star dot)
+    for (const d of this.groundDrops) {
+      if (!d.item.isWeaponCore) continue;
+      const dist = Math.hypot(d.x - this.px, d.y - this.py);
+      if (dist > 60 && dist <= synergy.radarRangePx * 1.25) {
+        const a = Math.atan2(d.y - this.py, d.x - this.px);
+        g.fillStyle(0xfbbf24, 0.96);
+        g.fillCircle(this.px + Math.cos(a) * radarRingR, this.py + Math.sin(a) * radarRingR, 4.6);
+      }
     }
     // Unlooted crates within live beacon radar range
     for (const c of this.crates) {
@@ -1882,11 +2412,20 @@ export class SliceExpeditionScene extends Phaser.Scene {
       fx.fillStyle(pt.color, Math.max(0, pt.life / pt.maxLife));
       fx.fillCircle(pt.x, pt.y, pt.size);
     }
+    for (const rg of this.fxRings) {
+      const a = Math.max(0, rg.life / rg.maxLife);
+      fx.lineStyle(3.2 * a + 1.2, rg.color, a * 0.92);
+      fx.strokeCircle(rg.x, rg.y, rg.radius);
+      fx.fillStyle(rg.color, a * 0.14);
+      fx.fillCircle(rg.x, rg.y, rg.radius);
+    }
 
-    // 8. Parameterized Atmosphere Layer: Vignette + Progressive Cold Front Fog & Cold Tint (v1.0)
+    // 8. Parameterized Atmosphere Layer: Vignette + Progressive Cold Front Fog & Cold Tint (v1.0 + v1.2 Greed timing)
     const cam = this.cameras.main;
     const vw = 1280;
     const vh = 720;
+    const timing = this.worldState.getEffectiveColdFrontTiming();
+    const inColdFrontEffective = this.tripElapsedSec >= timing.coldStartMin * 60;
 
     if (sCfg.enableVignette) {
       // Soft dark-navy screen edge vignette (purely atmospheric, never obscures combat center)
@@ -1903,8 +2442,8 @@ export class SliceExpeditionScene extends Phaser.Scene {
     }
 
     if (sCfg.enableColdFrontFog) {
-      const warnSec = sCfg.expeditionTargetMin * 60;
-      const coldSec = sCfg.coldFrontStartMin * 60;
+      const warnSec = timing.warnMin * 60;
+      const coldSec = timing.coldStartMin * 60;
       let fogLevel = 0;
       if (this.tripElapsedSec >= coldSec) {
         const ramp = Math.min(1, (this.tripElapsedSec - coldSec) / 45);
@@ -1919,7 +2458,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
       if (fogLevel > 0.01) {
         // Cool deep-blue atmospheric shift across screen
-        atmo.fillStyle(inColdFront ? 0x0c3a5e : 0x12324f, fogLevel * (inColdFront ? 0.24 : 0.13));
+        atmo.fillStyle(inColdFrontEffective ? 0x0c3a5e : 0x12324f, fogLevel * (inColdFrontEffective ? 0.24 : 0.13));
         atmo.fillRect(0, 0, vw, vh);
 
         // Layered icy frost-fog banks hugging edges & drifting slowly across screen
@@ -1947,7 +2486,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
         }
 
         // Extra blizzard streaks when Cold Front is actively biting
-        if (inColdFront) {
+        if (inColdFrontEffective) {
           atmo.lineStyle(1.8, 0xe0f2fe, 0.32 * fogLevel);
           const tShift = (this.tripElapsedSec * 360) % vw;
           for (let k = 0; k < 18; k++) {
@@ -1957,7 +2496,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
           }
         }
       }
-    } else if (inColdFront) {
+    } else if (inColdFrontEffective) {
       // Minimal indicator border if fog is toggled off in Parameter Table
       fx.lineStyle(12, 0x38bdf8, 0.22);
       fx.strokeRect(cam.scrollX + 6, cam.scrollY + 6, vw - 12, vh - 12);
@@ -1975,9 +2514,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
         .setText('[E] 撤離回基地並自動倒貨')
         .setVisible(true);
     } else if (this.nearCrate) {
+      const hasCore = this.nearCrate.items.some((it) => it.isWeaponCore);
       this.promptLabel
         .setPosition(this.nearCrate.x, this.nearCrate.y - 42)
-        .setText(`[E] 採集凍結料箱 (${this.nearCrate.items.length} 件)`)
+        .setText(
+          hasCore
+            ? `[E] 採集料箱 (${this.nearCrate.items.length} 件 · 含✦武裝核)`
+            : `[E] 採集凍結料箱 (${this.nearCrate.items.length} 件)`,
+        )
         .setVisible(true);
     } else {
       this.promptLabel.setVisible(false);
@@ -2020,16 +2564,30 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
   private emitHud(): void {
     const sCfg = this.worldState.sliceCfg;
-    const wCfg = this.worldState.combatCfg.weapons[this.weaponId];
+    const wCfg = this.effCombatCfg.weapons[this.weaponId];
     const syn = this.worldState.getLiveSynergy();
+    const timing = this.worldState.getEffectiveColdFrontTiming();
+    const eq = this.worldState.getEquippedWeapon();
+    const coresInCargo = [...this.worldState.safePouch, ...this.worldState.backpack].filter(
+      (it) => it.isWeaponCore,
+    ).length;
+
     let interactPrompt: string | null = null;
     if (this.nearExtract && this.tripElapsedSec > 2.5) interactPrompt = '撤離回基地';
     else if (this.nearCrate) interactPrompt = `採集 (${this.nearCrate.items.length})`;
 
     this.callbacks.onHudUpdate({
+      difficulty: this.effDiff.id,
+      difficultyLabel: this.effDiff.label,
       hp: Math.ceil(this.worldState.playerHp),
-      maxHp: this.worldState.combatCfg.playerMaxHp,
+      maxHp: this.effCombatCfg.playerMaxHp,
       weaponId: this.weaponId,
+      equippedWeaponName: eq ? eq.name : null,
+      equippedBaseWeapon: eq ? eq.baseWeapon : null,
+      activeAffixes: eq ? [...eq.affixes] : [],
+      weaponTripsText: eq ? `剩餘 ${eq.maxTrips - eq.tripsUsed}/${eq.maxTrips} 趟` : null,
+      countdownSpeedMult: timing.countdownSpeedMult,
+      coldStartSec: timing.coldStartMin * 60,
       rifleMag: this.worldState.rifleMag,
       rifleReserve: this.worldState.rifleReserve,
       shotgunMag: this.worldState.shotgunMag,
@@ -2037,10 +2595,11 @@ export class SliceExpeditionScene extends Phaser.Scene {
       reloading: this.reloading,
       reloadProgress: this.reloading ? Math.min(1, this.reloadElapsedSec / wCfg.reloadSec) : 0,
       sprinting: this.isSprinting,
+      magnetBoostSec: this.magnetBoostSec,
       medkits: this.worldState.medkits,
       tripElapsedSec: this.tripElapsedSec,
-      inWarningPhase: this.tripElapsedSec >= sCfg.expeditionTargetMin * 60,
-      inColdFront: this.tripElapsedSec >= sCfg.coldFrontStartMin * 60,
+      inWarningPhase: this.tripElapsedSec >= timing.warnMin * 60,
+      inColdFront: this.tripElapsedSec >= timing.coldStartMin * 60,
       coldFrontSurvivedSec: this.coldFrontSurvivedSec,
       effectiveColdDps: syn.effectiveColdDps,
       coldMitigationPct: syn.coldMitigationPct,
@@ -2054,6 +2613,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
       safeUsed: this.worldState.getUsedSlots(this.worldState.safePouch),
       safeMax: sCfg.safePouchSlots,
       safeCount: this.worldState.safePouch.length,
+      coresInCargo,
       cratesRemaining: this.crates.filter((c) => !c.looted).length,
       enemiesAlive: this.enemies.length,
       interactPrompt,

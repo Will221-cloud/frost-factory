@@ -103,6 +103,7 @@ export class PrototypeBScene extends Phaser.Scene {
   private callbacks!: SceneCallbacks;
   public useArtSprites = false;
   private getAtmosphere?: () => BaseAtmosphereState;
+  private onTestDummyClick?: () => void;
 
   public speedMultiplier = 1;
   public activeTool: ToolMode = 'select';
@@ -138,10 +139,35 @@ export class PrototypeBScene extends Phaser.Scene {
   // Visual belt item tracking (purely visual — never alters simulation timing!)
   private prevTransitMap = new Map<
     number,
-    { id: number; state: ItemState; outputId?: string; fromDir: Direction; toDir: Direction }
+    { id: number; state: ItemState; outputId?: string; isWeaponCore?: boolean; fromDir: Direction; toDir: Direction }
   >();
-  private visualGlides = new Map<number, VisualGlide>();
+  private visualGlides = new Map<number, VisualGlide & { isWeaponCore?: boolean }>();
   private stallTimers = new Map<number, number>();
+
+  // v1.2 Slice-Only Base Test Dummy & Thaw Reveal FX (strictly visual, zero impact on PrototypeBSim!)
+  private testShots: Array<{
+    x: number;
+    y: number;
+    prevX: number;
+    prevY: number;
+    vx: number;
+    vy: number;
+    color: number;
+    radius: number;
+    life: number;
+    maxLife: number;
+    hitDummy: boolean;
+    affixes: string[];
+    isSplit?: boolean;
+  }> = [];
+  private testRings: Array<{ x: number; y: number; r: number; maxR: number; color: number; life: number; maxLife: number }> = [];
+  private testSparks: Array<{ x: number; y: number; vx: number; vy: number; color: number; life: number; maxLife: number; size: number }> = [];
+  private testMagnetCubes: Array<{ x: number; y: number; tx: number; ty: number; life: number; maxLife: number }> = [];
+  private thawRevealBursts: Array<{ tx: number; ty: number; label: string; color: number; life: number; maxLife: number }> = [];
+  private dummyHitFlashSec = 0;
+  private dummyRecoilOffset = 0;
+  private dummyFeedbackText = '';
+  private dummyFeedbackSec = 0;
 
   // Pointer, pan & pinch-zoom state
   private hoverTile: { x: number; y: number } | null = null;
@@ -166,12 +192,17 @@ export class PrototypeBScene extends Phaser.Scene {
   public initData(
     sim: PrototypeBSim,
     callbacks: SceneCallbacks,
-    opts?: { useArtSprites?: boolean; getAtmosphere?: () => BaseAtmosphereState },
+    opts?: {
+      useArtSprites?: boolean;
+      getAtmosphere?: () => BaseAtmosphereState;
+      onTestDummyClick?: () => void;
+    },
   ): void {
     this.sim = sim;
     this.callbacks = callbacks;
     this.useArtSprites = Boolean(opts?.useArtSprites);
     this.getAtmosphere = opts?.getAtmosphere;
+    this.onTestDummyClick = opts?.onTestDummyClick;
     this.worldWidth = this.sim.config.gridCols * TILE_SIZE + GRID_PAD * 2;
     this.worldHeight = this.sim.config.gridRows * TILE_SIZE + GRID_PAD * 2;
   }
@@ -533,6 +564,15 @@ export class PrototypeBScene extends Phaser.Scene {
         const wasTap = this.panMovedDist < 10 && !p.middleButtonReleased();
         this.isPanning = false;
         if (wasTap && this.activeTool === 'select') {
+          if (this.useArtSprites && this.onTestDummyClick) {
+            const anchors = this.getTestRangeAnchors();
+            if (anchors && Math.hypot(p.worldX - anchors.dummyX, p.worldY - anchors.dummyY) <= 34) {
+              this.onTestDummyClick();
+              this.isDraggingBelt = false;
+              this.lastDragTile = null;
+              return;
+            }
+          }
           const tile = this.worldToTile(p.worldX, p.worldY);
           if (tile) {
             const b = this.sim.getBuildingAt(tile.x, tile.y);
@@ -709,6 +749,9 @@ export class PrototypeBScene extends Phaser.Scene {
     }
 
     this.updateVisualBeltTrackers(clampedDeltaSec);
+    if (this.useArtSprites) {
+      this.stepSliceVisualFx(clampedDeltaSec);
+    }
     this.renderFrame();
 
     this.uiSyncAccum += clampedDeltaSec;
@@ -716,6 +759,250 @@ export class PrototypeBScene extends Phaser.Scene {
       this.uiSyncAccum = 0;
       this.callbacks.onTelemetryTick();
     }
+  }
+
+  /** Compute Test Range stand + dummy anchor coordinates right beside Warehouse Port */
+  private getTestRangeAnchors(): {
+    standX: number;
+    standY: number;
+    dummyX: number;
+    dummyY: number;
+    wallX: number;
+  } | null {
+    const wh = this.sim.getWarehousePort();
+    if (!wh) return null;
+    const cols = this.sim.config.gridCols;
+    const dirSign = wh.x + 3 < cols ? 1 : -1;
+    const standTileX = wh.x + dirSign * 1.1;
+    const dummyTileX = wh.x + dirSign * 3.1;
+    const wallTileX = wh.x + dirSign * 3.75;
+    const standY = this.gridOriginY + (wh.y + 0.5) * TILE_SIZE;
+    return {
+      standX: this.gridOriginX + (standTileX + 0.5) * TILE_SIZE,
+      standY,
+      dummyX: this.gridOriginX + (dummyTileX + 0.5) * TILE_SIZE,
+      dummyY: standY,
+      wallX: this.gridOriginX + (wallTileX + 0.5) * TILE_SIZE,
+    };
+  }
+
+  /** Trigger a visual-only Thaw Reveal celebration burst above the Thawer at grid (tx, ty) */
+  public triggerThawRevealFx(tx: number, ty: number, label: string, color = 0xfbbf24): void {
+    this.thawRevealBursts.push({
+      tx,
+      ty,
+      label,
+      color,
+      life: 3.4,
+      maxLife: 3.4,
+    });
+    const { cx, cy } = this.tileCenter(tx, ty);
+    this.testRings.push({ x: cx, y: cy, r: 8, maxR: 54, color, life: 0.65, maxLife: 0.65 });
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      this.testSparks.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(a) * (70 + Math.random() * 80),
+        vy: Math.sin(a) * (70 + Math.random() * 80),
+        color,
+        life: 0.5,
+        maxLife: 0.5,
+        size: 3.4,
+      });
+    }
+  }
+
+  /** Fire a visual-only test volley at the Base Test Dummy beside Warehouse to preview affix projectiles */
+  public fireTestDummy(
+    affixes: string[],
+    baseWeapon: 'rifle' | 'shotgun' = 'rifle',
+    label = '制式步槍',
+  ): boolean {
+    const anchors = this.getTestRangeAnchors();
+    if (!anchors) return false;
+
+    const dirSign = anchors.dummyX >= anchors.standX ? 1 : -1;
+    const hasRicochet = affixes.includes('ricochet_prism');
+    const hasPierce = affixes.includes('pierce_through');
+    const hasRecoil = affixes.includes('recoil_blast');
+    const hasMagnet = affixes.includes('magnet_scavenge');
+    const hasDeepfreeze = affixes.includes('perfect_deepfreeze');
+    const hasGreed = affixes.includes('greed_coldfront');
+
+    let color = 0xfbbf24;
+    if (hasRecoil) color = 0xf97316;
+    else if (hasPierce) color = 0xc084fc;
+    else if (hasRicochet) color = 0x67e8f9;
+    else if (hasDeepfreeze) color = 0x2dd4bf;
+    else if (hasGreed) color = 0xe879f9;
+    else if (hasMagnet) color = 0xfde047;
+
+    const pellets = baseWeapon === 'shotgun' ? 5 : 3;
+    const speed = 380;
+    for (let i = 0; i < pellets; i++) {
+      const spread = baseWeapon === 'shotgun' ? (i - 2) * 0.08 : (i - 1) * 0.03;
+      const startX = anchors.standX - i * dirSign * 14;
+      const startY = anchors.standY + (i - Math.floor(pellets / 2)) * 3;
+      this.testShots.push({
+        x: startX,
+        y: startY,
+        prevX: startX,
+        prevY: startY,
+        vx: Math.cos(spread) * speed * dirSign,
+        vy: Math.sin(spread) * speed,
+        color,
+        radius: hasRecoil ? 5.2 : 3.6,
+        life: 0.9,
+        maxLife: 0.9,
+        hitDummy: false,
+        affixes: [...affixes],
+      });
+    }
+
+    if (hasRecoil) {
+      this.dummyRecoilOffset = -dirSign * 22;
+      this.testRings.push({
+        x: anchors.standX,
+        y: anchors.standY,
+        r: 6,
+        maxR: 34,
+        color: 0xf97316,
+        life: 0.35,
+        maxLife: 0.35,
+      });
+    }
+    this.dummyFeedbackText = `試射：${label}`;
+    this.dummyFeedbackSec = 2.4;
+    return true;
+  }
+
+  private stepSliceVisualFx(dt: number): void {
+    if (this.dummyHitFlashSec > 0) this.dummyHitFlashSec = Math.max(0, this.dummyHitFlashSec - dt);
+    if (this.dummyFeedbackSec > 0) this.dummyFeedbackSec = Math.max(0, this.dummyFeedbackSec - dt);
+    if (Math.abs(this.dummyRecoilOffset) > 0.2) {
+      this.dummyRecoilOffset *= Math.pow(0.08, dt);
+    } else {
+      this.dummyRecoilOffset = 0;
+    }
+
+    const anchors = this.getTestRangeAnchors();
+    const newSplits: typeof this.testShots = [];
+    this.testShots = this.testShots.filter((s) => {
+      s.prevX = s.x;
+      s.prevY = s.y;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= dt;
+      if (s.life <= 0) return false;
+
+      if (anchors && !s.isSplit && !s.hitDummy && Math.hypot(s.x - anchors.dummyX, s.y - anchors.dummyY) <= 20) {
+        s.hitDummy = true;
+        this.dummyHitFlashSec = 0.2;
+        const hasRicochet = s.affixes.includes('ricochet_prism');
+        const hasPierce = s.affixes.includes('pierce_through');
+        const hasRecoil = s.affixes.includes('recoil_blast');
+        const hasMagnet = s.affixes.includes('magnet_scavenge');
+        const hasDeepfreeze = s.affixes.includes('perfect_deepfreeze');
+        const hasGreed = s.affixes.includes('greed_coldfront');
+
+        for (let k = 0; k < 6; k++) {
+          const a = Math.random() * Math.PI * 2;
+          this.testSparks.push({
+            x: anchors.dummyX,
+            y: anchors.dummyY,
+            vx: Math.cos(a) * (60 + Math.random() * 110),
+            vy: Math.sin(a) * (60 + Math.random() * 110),
+            color: s.color,
+            life: 0.35,
+            maxLife: 0.35,
+            size: 3.0,
+          });
+        }
+
+        if (hasRicochet) {
+          const baseAng = Math.atan2(s.vy, s.vx);
+          for (const off of [-0.72, 0.72]) {
+            const ang = baseAng + off;
+            newSplits.push({
+              x: anchors.dummyX,
+              y: anchors.dummyY,
+              prevX: anchors.dummyX,
+              prevY: anchors.dummyY,
+              vx: Math.cos(ang) * 320,
+              vy: Math.sin(ang) * 320,
+              color: 0xa5f3fc,
+              radius: 3.0,
+              life: 0.38,
+              maxLife: 0.38,
+              hitDummy: true,
+              affixes: [],
+              isSplit: true,
+            });
+          }
+          this.testRings.push({ x: anchors.dummyX, y: anchors.dummyY, r: 6, maxR: 32, color: 0x67e8f9, life: 0.28, maxLife: 0.28 });
+        }
+        if (hasRecoil) {
+          this.testRings.push({ x: anchors.dummyX, y: anchors.dummyY, r: 8, maxR: 54, color: 0xf97316, life: 0.36, maxLife: 0.36 });
+        }
+        if (hasDeepfreeze) {
+          this.testRings.push({ x: anchors.dummyX, y: anchors.dummyY, r: 6, maxR: 44, color: 0x2dd4bf, life: 0.42, maxLife: 0.42 });
+        }
+        if (hasGreed) {
+          this.testRings.push({ x: anchors.dummyX, y: anchors.dummyY, r: 6, maxR: 42, color: 0xe879f9, life: 0.4, maxLife: 0.4 });
+        }
+        if (hasMagnet) {
+          this.testRings.push({ x: anchors.standX, y: anchors.standY, r: 8, maxR: 46, color: 0xfbbf24, life: 0.36, maxLife: 0.36 });
+          for (let m = 0; m < 3; m++) {
+            this.testMagnetCubes.push({
+              x: anchors.dummyX + (Math.random() - 0.5) * 34,
+              y: anchors.dummyY + (m - 1) * 18,
+              tx: anchors.standX,
+              ty: anchors.standY,
+              life: 0.45,
+              maxLife: 0.45,
+            });
+          }
+        }
+
+        // Pierce Through continues right through the dummy AND through the thin test wall!
+        if (hasPierce) {
+          this.testRings.push({ x: anchors.wallX, y: anchors.dummyY, r: 4, maxR: 26, color: 0xc084fc, life: 0.3, maxLife: 0.3 });
+          return true;
+        }
+        return false;
+      }
+      return true;
+    });
+    if (newSplits.length > 0) this.testShots.push(...newSplits);
+
+    this.testRings = this.testRings.filter((rg) => {
+      rg.life -= dt;
+      const t = 1 - Math.max(0, rg.life / rg.maxLife);
+      rg.r = Phaser.Math.Linear(6, rg.maxR, t);
+      return rg.life > 0;
+    });
+
+    this.testSparks = this.testSparks.filter((pt) => {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vx *= 0.9;
+      pt.vy *= 0.9;
+      pt.life -= dt;
+      return pt.life > 0;
+    });
+
+    this.testMagnetCubes = this.testMagnetCubes.filter((c) => {
+      c.life -= dt;
+      c.x = Phaser.Math.Linear(c.x, c.tx, Math.min(1, dt * 8));
+      c.y = Phaser.Math.Linear(c.y, c.ty, Math.min(1, dt * 8));
+      return c.life > 0;
+    });
+
+    this.thawRevealBursts = this.thawRevealBursts.filter((b) => {
+      b.life -= dt;
+      return b.life > 0;
+    });
   }
 
   /**
@@ -740,6 +1027,7 @@ export class PrototypeBScene extends Phaser.Scene {
         this.visualGlides.set(b.id, {
           state: prev.state,
           outputId: prev.outputId,
+          isWeaponCore: prev.isWeaponCore,
           fromDir: prev.fromDir,
           toDir: prev.toDir,
           elapsedRealSec: 0,
@@ -754,6 +1042,7 @@ export class PrototypeBScene extends Phaser.Scene {
           id: curr.id,
           state: curr.state,
           outputId: curr.outputId,
+          isWeaponCore: curr.isWeaponCore,
           fromDir: fromD,
           toDir: b.dir,
         });
@@ -991,14 +1280,29 @@ export class PrototypeBScene extends Phaser.Scene {
           stalled,
           1,
           b.transitItem.outputId,
+          b.transitItem.isWeaponCore,
         );
       } else {
         const glide = this.visualGlides.get(b.id);
         if (glide) {
           const t = Math.min(1, glide.elapsedRealSec / glide.durationRealSec);
-          this.drawTransitItem(b, glide.state, 0.2 + t * 0.8, glide.fromDir, false, 0.92, glide.outputId);
+          this.drawTransitItem(
+            b,
+            glide.state,
+            0.2 + t * 0.8,
+            glide.fromDir,
+            false,
+            0.92,
+            glide.outputId,
+            glide.isWeaponCore,
+          );
         }
       }
+    }
+
+    // Pass 3.5: v1.2 Slice-Only Base Test Dummy beside Warehouse + Thaw Reveal Moment Bursts
+    if (this.useArtSprites) {
+      this.drawSliceTestRangeAndBursts();
     }
 
     // Pass 4: Blueprint / Move / Confirm Highlight Ghost
@@ -1029,6 +1333,121 @@ export class PrototypeBScene extends Phaser.Scene {
 
     this.hideUnusedSprites();
     this.hideUnusedLabels();
+  }
+
+  /** Draw the Base Test Dummy beside the Warehouse Port, live test-fire affix FX, and Thaw Reveal bursts */
+  private drawSliceTestRangeAndBursts(): void {
+    const g = this.itemGfx;
+    const ov = this.overlayGfx;
+    const anchors = this.getTestRangeAnchors();
+
+    if (anchors) {
+      const { standX, standY, dummyX, dummyY, wallX } = anchors;
+      const sx = standX + this.dummyRecoilOffset;
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 4.2);
+
+      // Subtle dashed firing lane beside Warehouse
+      ov.lineStyle(1.4, 0xfbbf24, 0.28);
+      ov.lineBetween(standX, standY, dummyX, dummyY);
+
+      // Firing stand pedestal (moves back briefly on Recoil Blast!)
+      ov.fillStyle(0x0f172a, 0.85);
+      ov.fillRoundedRect(sx - 12, standY - 12, 24, 24, 6);
+      ov.lineStyle(1.8, 0xf59e0b, 0.85);
+      ov.strokeRoundedRect(sx - 12, standY - 12, 24, 24, 6);
+      ov.fillStyle(0xfef08a, 0.9);
+      ov.fillCircle(sx, standY, 4);
+
+      // Thin wooden test partition behind dummy (visualizes Pierce Through!)
+      ov.fillStyle(0x475569, 0.88);
+      ov.fillRoundedRect(wallX - 4, dummyY - 22, 8, 44, 3);
+      ov.lineStyle(1.5, 0x94a3b8, 0.9);
+      ov.strokeRoundedRect(wallX - 4, dummyY - 22, 8, 44, 3);
+
+      // Target Dummy beside Warehouse (inanimate wooden/steel bullseye dummy — never a living enemy!)
+      const flash = this.dummyHitFlashSec > 0;
+      ov.fillStyle(0x020617, 0.55);
+      ov.fillEllipse(dummyX, dummyY + 18, 34, 12);
+      // Stand pole + crossbeam
+      ov.fillStyle(0x78350f, 1);
+      ov.fillRect(dummyX - 3, dummyY - 10, 6, 28);
+      ov.fillRect(dummyX - 15, dummyY - 6, 30, 5);
+      // Target bullseye torso
+      ov.fillStyle(flash ? 0xffffff : 0x1e293b, 1);
+      ov.fillCircle(dummyX, dummyY - 4, 14);
+      ov.lineStyle(2.5, flash ? 0xfef08a : 0xf43f5e, 0.96);
+      ov.strokeCircle(dummyX, dummyY - 4, 14);
+      ov.lineStyle(2, 0xfef2f2, 0.9);
+      ov.strokeCircle(dummyX, dummyY - 4, 8);
+      ov.fillStyle(flash ? 0xfbbf24 : 0xef4444, 1);
+      ov.fillCircle(dummyX, dummyY - 4, 3.5);
+      // Subtle clickable glow ring
+      ov.lineStyle(1.5, 0xfbbf24, 0.25 + pulse * 0.25);
+      ov.strokeCircle(dummyX, dummyY - 4, 19 + pulse * 2);
+
+      this.acquireLabel(
+        dummyX,
+        dummyY - 27,
+        '🎯 試射假人靶',
+        '#fde68a',
+        '10.5px',
+        'rgba(8,14,24,0.92)',
+      );
+      if (this.dummyFeedbackSec > 0 && this.dummyFeedbackText) {
+        this.acquireLabel(
+          (standX + dummyX) * 0.5,
+          dummyY + 25,
+          this.dummyFeedbackText,
+          '#67e8f9',
+          '10.5px',
+          'rgba(8,14,24,0.94)',
+        );
+      }
+    }
+
+    // Render live test-fire trajectories, rings, sparks & magnet demo cubes
+    for (const c of this.testMagnetCubes) {
+      g.fillStyle(0xfde047, Math.min(1, c.life / c.maxLife));
+      g.fillRoundedRect(c.x - 5, c.y - 5, 10, 10, 2);
+      g.lineStyle(1.2, 0xffffff, 0.9);
+      g.strokeRoundedRect(c.x - 5, c.y - 5, 10, 10, 2);
+    }
+    for (const s of this.testShots) {
+      g.lineStyle(s.radius * 1.1, s.color, 0.95);
+      g.lineBetween(s.prevX, s.prevY, s.x, s.y);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(s.x, s.y, s.radius);
+    }
+    for (const rg of this.testRings) {
+      const a = Math.max(0, rg.life / rg.maxLife);
+      g.lineStyle(3 * a + 1, rg.color, a * 0.95);
+      g.strokeCircle(rg.x, rg.y, rg.r);
+      g.fillStyle(rg.color, a * 0.16);
+      g.fillCircle(rg.x, rg.y, rg.r);
+    }
+    for (const pt of this.testSparks) {
+      g.fillStyle(pt.color, Math.max(0, pt.life / pt.maxLife));
+      g.fillCircle(pt.x, pt.y, pt.size);
+    }
+
+    // Render Thaw Reveal celebration beam & floating banner over Thawer
+    for (const burst of this.thawRevealBursts) {
+      const a = Math.min(1, burst.life / 0.8);
+      const { cx, cy } = this.tileCenter(burst.tx, burst.ty);
+      const rise = (1 - burst.life / burst.maxLife) * 20;
+      g.fillStyle(burst.color, 0.22 * a);
+      g.fillRect(cx - 18, cy - 64, 36, 64);
+      g.lineStyle(2.5, burst.color, 0.92 * a);
+      g.strokeCircle(cx, cy, 24 + Math.sin(this.animTime * 9) * 4);
+      this.acquireLabel(
+        cx,
+        cy - 34 - rise,
+        burst.label,
+        '#fef08a',
+        '11.5px',
+        'rgba(15,23,42,0.95)',
+      );
+    }
   }
 
   private drawBuilding(b: Building): void {
@@ -1493,11 +1912,12 @@ export class PrototypeBScene extends Phaser.Scene {
       this.drawBufferTray(hudG, px + TILE_SIZE - 26, py + 4, b.outputBuffer, outFull, 0xfbbf24);
       this.drawBufferTray(hudG, px + TILE_SIZE - 26, py + 12, b.slagBuffer, slagFull, 0xea580c);
 
+      const routeKind = this.useArtSprites ? this.sim.detectProcessorCraftRoute(b.id) : null;
       this.acquireLabel(
         cx,
         useSpr ? py + TILE_SIZE - 17 : cy + 2,
-        '加工機',
-        '#fef3c7',
+        routeKind === 'recycler_line' ? '加工·回收' : routeKind === 'coolant_line' ? '加工·冷媒' : '加工機',
+        routeKind === 'recycler_line' ? '#6ee7b7' : '#fef3c7',
         lblSize,
         useSpr ? darkPill : undefined,
       );
@@ -1758,6 +2178,7 @@ export class PrototypeBScene extends Phaser.Scene {
     stalled: boolean,
     alpha = 1,
     outputId?: string,
+    isWeaponCore?: boolean,
   ): void {
     const g = this.itemGfx;
     const { cx, cy } = this.tileCenter(b.x, b.y);
@@ -1780,6 +2201,29 @@ export class PrototypeBScene extends Phaser.Scene {
       g.fillCircle(ix, iy, 15 + pulse * 2);
       g.lineStyle(2.2, 0xfb7185, 0.98);
       g.strokeCircle(ix, iy, 14);
+    }
+
+    // v1.2 Glowing Unidentified / Processed Weapon Core crystal on belt!
+    if (this.useArtSprites && isWeaponCore) {
+      const corePulse = 0.5 + 0.5 * Math.sin(this.animTime * 6.5);
+      const col = state === 'finished' ? 0xfbbf24 : state === 'frozen' ? 0xe879f9 : 0x38bdf8;
+      g.fillStyle(col, (0.22 + corePulse * 0.14) * alpha);
+      g.fillCircle(ix, iy, 14 + corePulse * 2);
+      g.fillStyle(0x050a12, 0.82 * alpha);
+      g.fillCircle(ix, iy + 1, 10);
+      g.fillStyle(col, 0.96 * alpha);
+      g.beginPath();
+      g.moveTo(ix, iy - 9);
+      g.lineTo(ix + 8, iy);
+      g.lineTo(ix, iy + 9);
+      g.lineTo(ix - 8, iy);
+      g.closePath();
+      g.fillPath();
+      g.lineStyle(1.8, 0xffffff, 0.96 * alpha);
+      g.strokePath();
+      g.fillStyle(0xfef9c3, alpha);
+      g.fillCircle(ix, iy, 2.8);
+      return;
     }
 
     // Dark high-contrast shadow disc so every item pops even when zoomed out on mobile

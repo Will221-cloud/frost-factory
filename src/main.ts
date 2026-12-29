@@ -4,29 +4,29 @@ import { mountPrototypeB } from './prototype-b/app.ts';
 import { mountVerticalSlice } from './slice/app.ts';
 
 function renderLauncher(root: HTMLElement): void {
-  document.title = 'Frost Factory · 垂直切片 v1.0';
+  document.title = 'Frost Factory · 垂直切片 v1.2';
   root.innerHTML = `
     <div class="launcher">
       <div class="launcher-inner">
         <div class="launcher-head">
-          <span class="brand-badge">Frost Factory · v1.0 美術總包上線</span>
+          <span class="brand-badge">Frost Factory · v1.2 難度三檔 × 工藝詞綴鑄造</span>
           <h1>選擇入口（垂直切片 / 原型甲 / 原型乙）</h1>
           <p class="launcher-sub">
-            整合垂直切片（<code>?mode=slice</code>）串接完整單人核心迴圈、v1.0 完整基地八機台／地面貼圖／氛圍層／場景物件＆六物品圖示與漸進式爐火教學；獨立原型甲（<code>?mode=a</code>）與原型乙（<code>?mode=b</code>）原樣保留供參數回歸。
+            整合垂直切片（<code>?mode=slice</code>）新增搜打撤三檔難度（普通／困難預設／地獄）與工藝詞綴鑄造最小版（未鑑定武裝核、慢／快檔解凍開獎、冷媒／回收半確定路線、6 種行為詞綴、3 趟結晶退化回爐轉移、倉庫旁假人試射靶）；獨立原型甲（<code>?mode=a</code>）與原型乙（<code>?mode=b</code>）原樣保留供參數回歸。
           </p>
         </div>
 
         <div class="launcher-cards">
           <a class="launcher-card card-slice" href="/?mode=slice">
             <div class="card-top">
-              <span class="badge badge-warn">最新交付 · 整合垂直切片 v1.0</span>
+              <span class="badge badge-warn">最新交付 · 整合垂直切片 v1.2</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=slice</span>
             </div>
-            <h2>🔥 整合垂直切片 v1.0：完整搜打撤 × 基地產線</h2>
+            <h2>🔥 整合垂直切片 v1.2：搜打撤難度 × 工藝詞綴鑄造</h2>
             <p>
-              基地八機台＋金屬地板貼圖＋六物品圖示＋可切換氛圍層（暗角／寒潮霧／爐火暖光／信標光圈）＋戶外雪地廢墟枯樹信標與爐火漸進教學。支援桌面＋手機橫向。
+              三檔難度（普通／困難／地獄）＋ 520px 感知與 700px 槍聲吸引 ＋ 未鑑定凍結武裝核 ＋ 慢檔 2 槽／快檔變異解凍開獎 ＋ 6 種行為詞綴 ＋ 3 趟退化回爐保留 1 詞綴 ＋ 基地倉庫旁假人試射靶。
             </p>
-            <div class="card-cta">進入整合垂直切片 v1.0 →</div>
+            <div class="card-cta">進入整合垂直切片 v1.2 →</div>
           </a>
 
           <a class="launcher-card card-a" href="/?mode=a">
@@ -66,7 +66,7 @@ function boot(): void {
   const mode = (params.get('mode') || '').toLowerCase();
 
   if (mode === 'slice') {
-    document.title = 'Frost Factory · 整合垂直切片 v1.0';
+    document.title = 'Frost Factory · 整合垂直切片 v1.2';
     mountVerticalSlice(root);
   } else if (mode === 'a') {
     document.title = 'Frost Factory · 原型甲 v0.1 單人射擊手感';

@@ -83,6 +83,10 @@ export class PrototypeBSim {
 
   /** Optional read-only hook fired whenever a finished product enters Warehouse */
   public onProductStored?: (item: SimItem) => void;
+  /** Optional v1.2 hook fired when a Thawer completes thawing an item */
+  public onThawComplete?: (item: SimItem, building: Building) => void;
+  /** Optional v1.2 hook fired when a Processor finishes a pair */
+  public onProcessorComplete?: (product: SimItem, pair: [SimItem, SimItem], building: Building) => void;
 
   constructor(config?: Partial<SimConfig>) {
     this.config = { ...cloneConfig(DEFAULT_SIM_CONFIG), ...config };
@@ -531,7 +535,14 @@ export class PrototypeBSim {
    * into the 48-slot Unload staging buffer. Returns how many fit vs overflowed.
    */
   public enqueueFrozenItems(
-    items: Array<{ scrapId: string; scrapName: string; outputId: string; outputName: string }>,
+    items: Array<{
+      scrapId: string;
+      scrapName: string;
+      outputId: string;
+      outputName: string;
+      isWeaponCore?: boolean;
+      coreTier?: 'standard' | 'high';
+    }>,
     seed = this.config.defaultSeed,
   ): { ok: boolean; accepted: number; overflow: number; reason?: string } {
     const unload = this.getUnloadPort();
@@ -553,6 +564,7 @@ export class PrototypeBSim {
         fastWorkFraction: 0,
         value: 1.0,
         createdAtSec: this.simTimeSec,
+        ...(src.isWeaponCore ? { isWeaponCore: true, coreTier: src.coreTier ?? 'standard' } : {}),
       });
     }
 
@@ -582,6 +594,48 @@ export class PrototypeBSim {
 
   public getProcessorSlagDir(b: Building): Direction {
     return b.slagSide === 'right' ? rotateDirCW(b.dir) : rotateDirCCW(b.dir);
+  }
+
+  /**
+   * Read-only route inspector for v1.2 semi-deterministic crafting.
+   * Follows belts/splitters from a Processor's slag output port:
+   * - reaches a Recycler -> 'recycler_line'
+   * - otherwise (Vent / coolant path) -> 'coolant_line'
+   */
+  public detectProcessorCraftRoute(processorId: number): 'coolant_line' | 'recycler_line' {
+    const proc = this.buildings.get(processorId);
+    if (!proc || proc.type !== 'processor') return 'coolant_line';
+    const slagDir = this.getProcessorSlagDir(proc);
+    const startDelta = DIR_DELTA[slagDir];
+    const startB = this.getBuildingAt(proc.x + startDelta.dx, proc.y + startDelta.dy);
+    if (!startB) return 'coolant_line';
+
+    const visited = new Set<number>([proc.id]);
+    const queue: Building[] = [startB];
+    let steps = 0;
+
+    while (queue.length > 0 && steps < 40) {
+      steps++;
+      const cur = queue.shift()!;
+      if (visited.has(cur.id)) continue;
+      visited.add(cur.id);
+
+      if (cur.type === 'recycler') return 'recycler_line';
+      if (cur.type === 'belt') {
+        const d = DIR_DELTA[cur.dir];
+        const next = this.getBuildingAt(cur.x + d.dx, cur.y + d.dy);
+        if (next && !visited.has(next.id)) queue.push(next);
+      } else if (cur.type === 'splitter') {
+        const sides: SplitterSide[] = ['front', 'left', 'right'];
+        for (const s of sides) {
+          const outDir = this.getSplitterOutputDir(cur, s);
+          const d = DIR_DELTA[outDir];
+          const next = this.getBuildingAt(cur.x + d.dx, cur.y + d.dy);
+          if (next && !visited.has(next.id)) queue.push(next);
+        }
+      }
+    }
+    return 'coolant_line';
   }
 
   public getSplitterOutputDir(b: Building, side: SplitterSide): Direction {
@@ -853,6 +907,7 @@ export class PrototypeBSim {
               }
               this.meltwaterTotalUnits += this.config.meltwaterPerThaw;
               b.outputBuffer.push(item);
+              this.onThawComplete?.(item, b);
               b.activeItem = null;
               b.progress = 0;
               b.processedCount++;
@@ -889,6 +944,7 @@ export class PrototypeBSim {
                     ? (1.0 + this.config.damagedValueRatio) / 2
                     : this.config.damagedValueRatio;
 
+              const coreSrc = a.isWeaponCore ? a : c.isWeaponCore ? c : null;
               const product: SimItem = {
                 id: this.nextItemId++,
                 scrapId: a.scrapId,
@@ -900,8 +956,19 @@ export class PrototypeBSim {
                 fastWorkFraction: 0,
                 value: prodValue,
                 createdAtSec: this.simTimeSec,
+                ...(coreSrc
+                  ? {
+                      isWeaponCore: true,
+                      coreTier: coreSrc.coreTier ?? 'standard',
+                      coreThawMode: coreSrc.coreThawMode ?? 'slow',
+                      coreAffixSlots: coreSrc.coreAffixSlots ?? 2,
+                      coreMutationAffix: coreSrc.coreMutationAffix ?? null,
+                      coreRouteKind: this.detectProcessorCraftRoute(b.id),
+                    }
+                  : {}),
               };
               b.outputBuffer.push(product);
+              this.onProcessorComplete?.(product, [a, c], b);
 
               // Slag closed mass balance: 1 slag per normal cycle; damaged salvage avoids double-counting slag
               let emitSlag = 0;
