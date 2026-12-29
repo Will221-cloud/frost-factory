@@ -20,6 +20,17 @@ function fmtMinSec(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+type SliceIconId = 'frozen' | 'alloy' | 'heat-exchanger' | 'slag' | 'ammo' | 'medkit';
+
+function iconImg(id: SliceIconId, cls = 'slice-ico'): string {
+  return `<img class="${cls}" src="/assets/icon-${id}.png" alt="" onerror="this.style.display='none'" />`;
+}
+
+function productIconId(productId: string): SliceIconId {
+  if (productId === 'heat_exchanger' || productId === 'energy_core') return 'heat-exchanger';
+  return 'alloy';
+}
+
 export function mountVerticalSlice(rootEl: HTMLElement): void {
   const state = new SliceWorldState();
   const restoredSave = state.loadFromLocalStorage();
@@ -91,7 +102,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-params-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v0.7 集中可調參數表（于平回饋可直接單項微調）</h3>
+            <h3>垂直切片 v1.0 集中可調參數表（于平回饋可直接單項微調）</h3>
             <button class="pa-btn" id="slice-params-close">✕</button>
           </div>
           <div class="modal-body" id="slice-params-body"></div>
@@ -107,7 +118,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-tel-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v0.7 迴圈遙測紀錄</h3>
+            <h3>垂直切片 v1.0 迴圈遙測紀錄</h3>
             <button class="pa-btn" id="slice-tel-close">✕</button>
           </div>
           <div class="modal-body" id="slice-tel-body"></div>
@@ -278,6 +289,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         const v = Number((document.getElementById(id) as HTMLInputElement | null)?.value);
         return Number.isFinite(v) && v >= 0 ? v : fb;
       };
+      const chk = (id: string, fb: boolean) => {
+        const el = document.getElementById(id) as HTMLInputElement | null;
+        return el ? el.checked : fb;
+      };
       state.sliceCfg.startingRifleReserve = num('sc-rifle-res', state.sliceCfg.startingRifleReserve);
       state.sliceCfg.startingShotgunReserve = num('sc-sg-res', state.sliceCfg.startingShotgunReserve);
       state.sliceCfg.medkitHealHp = num('sc-med-heal', state.sliceCfg.medkitHealHp);
@@ -288,11 +303,16 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         0.85,
         num('sc-cold-mit', state.sliceCfg.beaconMaxColdMitigationPct),
       );
-      const dbgChk = document.getElementById('sc-show-ff') as HTMLInputElement | null;
-      if (dbgChk) {
-        state.sliceCfg.showDebugFastForward = dbgChk.checked;
-        document.getElementById('se-btn-ff2')?.classList.toggle('hidden', !dbgChk.checked);
-      }
+      state.sliceCfg.showDebugFastForward = chk('sc-show-ff', state.sliceCfg.showDebugFastForward);
+      document
+        .getElementById('se-btn-ff2')
+        ?.classList.toggle('hidden', !state.sliceCfg.showDebugFastForward);
+
+      state.sliceCfg.enableVignette = chk('sc-atmo-vig', state.sliceCfg.enableVignette);
+      state.sliceCfg.enableColdFrontFog = chk('sc-atmo-fog', state.sliceCfg.enableColdFrontFog);
+      state.sliceCfg.enableFurnaceGlow = chk('sc-atmo-glow', state.sliceCfg.enableFurnaceGlow);
+      state.sliceCfg.enableBeaconAura = chk('sc-atmo-beacon', state.sliceCfg.enableBeaconAura);
+
       state.saveToLocalStorage();
       closeParams();
       showToast('已套用切片參數並存檔');
@@ -301,7 +321,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     document.getElementById('slice-tel-copy')?.addEventListener('click', async () => {
       const snap = state.getSnapshot();
       const lines = [
-        `[Frost Factory 垂直切片 v0.7] 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
+        `[Frost Factory 垂直切片 v1.0] 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
         `兌換紀錄: 彈藥包×${snap.exchanges.ammoExchanges} / 回血包×${snap.exchanges.medkitExchanges}`,
         ...snap.recentTrips.map(
           (t) =>
@@ -332,6 +352,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         <div class="config-field"><label>掉料機率 (0-1)</label><input type="number" id="sc-drop-ch" value="${c.enemyDropChance}" step="0.05" /></div>
         <div class="config-field"><label>信標最高抗寒 (0-0.85)</label><input type="number" id="sc-cold-mit" value="${c.beaconMaxColdMitigationPct}" step="0.05" /></div>
         <div class="config-field"><label for="sc-show-ff">顯示戶外除錯快轉 (⏩+2分)</label><input type="checkbox" id="sc-show-ff" ${c.showDebugFastForward ? 'checked' : ''} style="width:20px;height:20px;" /></div>
+        <div class="config-field"><label for="sc-atmo-vig">氛圍：暗角 Vignette</label><input type="checkbox" id="sc-atmo-vig" ${c.enableVignette ? 'checked' : ''} style="width:20px;height:20px;" /></div>
+        <div class="config-field"><label for="sc-atmo-fog">氛圍：戶外寒潮霧漸濃</label><input type="checkbox" id="sc-atmo-fog" ${c.enableColdFrontFog ? 'checked' : ''} style="width:20px;height:20px;" /></div>
+        <div class="config-field"><label for="sc-atmo-glow">氛圍：爐火暖光呼吸</label><input type="checkbox" id="sc-atmo-glow" ${c.enableFurnaceGlow ? 'checked' : ''} style="width:20px;height:20px;" /></div>
+        <div class="config-field"><label for="sc-atmo-beacon">氛圍：信標光圈</label><input type="checkbox" id="sc-atmo-beacon" ${c.enableBeaconAura ? 'checked' : ''} style="width:20px;height:20px;" /></div>
       </div>
       <table class="data-table">
         <thead><tr><th>模組</th><th>參數</th><th>目前數值</th></tr></thead>
@@ -428,7 +452,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="app" class="pb-app slice-app">
         <header class="topbar pb-topbar">
           <div class="brand pb-brand">
-            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v0.7 · 基地</span>
+            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.0 · 基地</span>
             <a class="scene-pill pb-entry-link" href="/" title="返回獨立入口">入口</a>
           </div>
 
@@ -475,11 +499,11 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
             }
 
             <div class="canvas-legend pb-legend">
-              <span class="legend-item"><i class="dot dot-frozen"></i>凍結</span>
+              <span class="legend-item">${iconImg('frozen', 'slice-ico-sm')}凍結</span>
               <span class="legend-item"><i class="dot dot-thawed"></i>解凍</span>
               <span class="legend-item"><i class="dot dot-damaged"></i>破損</span>
-              <span class="legend-item"><i class="dot dot-finished"></i>成品</span>
-              <span class="legend-item"><i class="dot dot-slag"></i>廢渣</span>
+              <span class="legend-item">${iconImg('alloy', 'slice-ico-sm')}成品</span>
+              <span class="legend-item">${iconImg('slag', 'slice-ico-sm')}廢渣</span>
             </div>
 
             <div class="pb-cam-controls">
@@ -535,13 +559,13 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
               <div id="sb-prod-pills" class="slice-prod-grid"></div>
               <div class="slice-exchange-stack">
                 <button class="btn btn-primary btn-sm pb-touch-target" id="sb-ex-ammo" type="button">
-                  彈藥包（1 成品 → 步+96 / 霰+18）
+                  ${iconImg('ammo')}彈藥包（1 成品 → 步+96 / 霰+18）
                 </button>
                 <button class="btn btn-sm pb-touch-target" id="sb-ex-med" type="button">
-                  回血包（1 成品 → +1 包 / +60HP）
+                  ${iconImg('medkit')}回血包（1 成品 → +1 包 / +60HP）
                 </button>
                 <button class="btn btn-accent btn-sm pb-touch-target" id="sb-ex-furnace" type="button">
-                  投入爐火 Lv2 升級料
+                  ${iconImg('heat-exchanger')}投入爐火 Lv2 升級料
                 </button>
               </div>
               <div class="slice-upgrade-box">
@@ -551,8 +575,8 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
                 </div>
                 <div class="mini-bar" style="height:9px;margin:4px 0;"><div id="sb-upg-bar" style="width:0%;background:linear-gradient(90deg,#f59e0b,#fde047);"></div></div>
                 <div class="drop-row" style="font-size:11px;color:var(--text-muted);">
-                  <span id="sb-upg-hx">精密熱交換芯 0/4</span>
-                  <span id="sb-upg-alloy">基礎合金錠 0/16</span>
+                  <span id="sb-upg-hx">${iconImg('heat-exchanger', 'slice-ico-sm')}精密熱交換芯 0/4</span>
+                  <span id="sb-upg-alloy">${iconImg('alloy', 'slice-ico-sm')}基礎合金錠 0/16</span>
                 </div>
               </div>
             </div>
@@ -570,9 +594,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
                 <div class="metric"><span class="metric-label">戶外純加成（雷達/抗寒）</span><strong id="sb-synergy" class="val-good">520px / -29%</strong></div>
               </div>
               <div class="inspector-actions" style="margin-top:8px;">
-                <button class="btn btn-accent btn-sm pb-touch-target hidden" id="sb-manual-dump" type="button">📦 手動補倒貨 (0)</button>
-                <button class="btn btn-sm pb-touch-target" id="sb-use-med" type="button">基地使用回血包</button>
-                <button class="btn btn-sm pb-touch-target" id="sb-swap-safe" type="button">互換安全格</button>
+                <button class="btn btn-accent btn-sm pb-touch-target hidden" id="sb-manual-dump" type="button">${iconImg('frozen', 'slice-ico-sm')}手動補倒貨 (0)</button>
+                <button class="btn btn-sm pb-touch-target" id="sb-use-med" type="button">${iconImg('medkit', 'slice-ico-sm')}基地使用回血包</button>
+                <button class="btn btn-sm pb-touch-target" id="sb-swap-safe" type="button">${iconImg('frozen', 'slice-ico-sm')}互換安全格</button>
                 <button class="btn btn-danger btn-sm pb-touch-target" id="sb-reset-save" type="button">重置存檔</button>
                 <button class="btn btn-outline btn-sm pb-touch-target mobile-only" id="slice-btn-params-m" type="button">參數表</button>
               </div>
@@ -621,7 +645,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       if (pillsHost) {
         pillsHost.innerHTML = PRODUCT_CATALOG.map((p) => {
           const cnt = snap.warehouseProducts[p.id] ?? 0;
-          return `<span class="slice-prod-pill ${p.usedForFurnaceLv2 ? 'is-upg' : ''}">${p.shortName} <b>${cnt}</b></span>`;
+          return `<span class="slice-prod-pill ${p.usedForFurnaceLv2 ? 'is-upg' : ''}"><span class="slice-prod-name">${iconImg(productIconId(p.id), 'slice-ico-sm')}${p.shortName}</span><b>${cnt}</b></span>`;
         }).join('');
       }
 
@@ -633,9 +657,9 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       const uBar = document.getElementById('sb-upg-bar');
       if (uBar) uBar.style.width = `${Math.min(100, (uTot / Math.max(1, uMax)) * 100)}%`;
       const uHx = document.getElementById('sb-upg-hx');
-      if (uHx) uHx.textContent = `精密熱交換芯 ${u.heatExchanger}/${u.heatExchangerNeed}`;
+      if (uHx) uHx.innerHTML = `${iconImg('heat-exchanger', 'slice-ico-sm')}精密熱交換芯 ${u.heatExchanger}/${u.heatExchangerNeed}`;
       const uAl = document.getElementById('sb-upg-alloy');
-      if (uAl) uAl.textContent = `基礎合金錠 ${u.alloyIngot}/${u.alloyIngotNeed}`;
+      if (uAl) uAl.innerHTML = `${iconImg('alloy', 'slice-ico-sm')}基礎合金錠 ${u.alloyIngot}/${u.alloyIngotNeed}`;
 
       const bBadge = document.getElementById('sb-beacon-badge');
       if (bBadge) {
@@ -660,7 +684,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       const dumpBtn = document.getElementById('sb-manual-dump');
       if (dumpBtn) {
         dumpBtn.classList.toggle('hidden', overflowCnt <= 0);
-        dumpBtn.textContent = `📦 手動補倒貨 (${overflowCnt} 件)`;
+        dumpBtn.innerHTML = `${iconImg('frozen', 'slice-ico-sm')}手動補倒貨 (${overflowCnt} 件)`;
       }
 
       if (baseScene) {
@@ -749,7 +773,23 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           bar.classList.remove('hidden');
         },
       },
-      { useArtSprites: true },
+      {
+        useArtSprites: true,
+        getAtmosphere: () => {
+          const needTot = Math.max(
+            1,
+            state.sliceCfg.furnaceUpgradeNeedHeatExchanger + state.sliceCfg.furnaceUpgradeNeedAlloyIngot,
+          );
+          const curTot = state.furnaceHeatExchangerContributed + state.furnaceAlloyContributed;
+          return {
+            enableVignette: state.sliceCfg.enableVignette,
+            enableFurnaceGlow: state.sliceCfg.enableFurnaceGlow,
+            enableBeaconAura: state.sliceCfg.enableBeaconAura,
+            furnaceProgressFrac: Math.min(1, curTot / needTot),
+            furnaceUpgraded: state.furnaceUpgradeCompleted,
+          };
+        },
+      },
     );
 
     activeGame = new Phaser.Game({
@@ -966,13 +1006,13 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
               <strong id="se-hp-text" class="mono">120/120</strong>
             </div>
             <span id="se-clock-pill" class="pa-pill mono" title="第8分提醒撤離、第10分寒潮加壓">00:00 / 10:00</span>
-            <span id="se-cargo-pill" class="pa-pill" title="16格揹包（死亡掉落）＋2格安全格（死亡保留）">揹 0/16 · 安 0/2</span>
-            <span id="se-base-pill" class="pa-pill desktop-only" title="基地產線即時在背景運行並強化雷達與抗寒">信標 25kW · 成品 0</span>
+            <span id="se-cargo-pill" class="pa-pill" title="16格揹包（死亡掉落）＋2格安全格（死亡保留）">${iconImg('frozen', 'slice-ico-sm')}<span id="se-cargo-text">揹 0/16 · 安 0/2</span></span>
+            <span id="se-base-pill" class="pa-pill desktop-only" title="基地產線即時在背景運行並強化雷達與抗寒">${iconImg('alloy', 'slice-ico-sm')}<span id="se-base-text">信標 25kW · 成品 0</span></span>
           </div>
 
           <div class="pa-hud-right">
-            <button class="pa-btn ui-interactive" id="se-btn-swap-safe" title="一鍵互換最高價值揹包料與安全格">安全格互換</button>
-            <button class="pa-btn ui-interactive" id="se-btn-med" title="使用回血包 +60 HP (H)">💊 1</button>
+            <button class="pa-btn ui-interactive" id="se-btn-swap-safe" title="一鍵互換最高價值揹包料與安全格">${iconImg('frozen', 'slice-ico-sm')}安全格互換</button>
+            <button class="pa-btn ui-interactive" id="se-btn-med" title="使用回血包 +60 HP (H)">${iconImg('medkit', 'slice-ico-sm')}<span id="se-med-cnt">1</span></button>
             <button class="pa-btn ui-interactive ${state.sliceCfg.showDebugFastForward ? '' : 'hidden'}" id="se-btn-ff2" title="除錯快轉 +2 分鐘（同步推進基地產線，快速測 8 分／10 分寒潮）">⏩+2分</button>
             <button class="pa-btn ui-interactive desktop-only" id="se-btn-params">參數表</button>
             <button class="pa-btn ui-interactive" id="se-btn-mute">🔊</button>
@@ -999,10 +1039,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           <!-- Bottom Weapon & Reserve Ammo HUD -->
           <div class="pa-bottom-hud">
             <div class="pa-weapon-card ui-interactive active" id="se-w1">
-              <kbd>1</kbd><span class="pa-w-name">步槍</span><strong class="pa-w-ammo mono" id="se-ammo-1">24+96</strong>
+              <kbd>1</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name">步槍</span><strong class="pa-w-ammo mono" id="se-ammo-1">24+96</strong>
             </div>
             <div class="pa-weapon-card ui-interactive" id="se-w2">
-              <kbd>2</kbd><span class="pa-w-name">霰彈</span><strong class="pa-w-ammo mono" id="se-ammo-2">6+18</strong>
+              <kbd>2</kbd>${iconImg('ammo', 'slice-ico-sm')}<span class="pa-w-name">霰彈</span><strong class="pa-w-ammo mono" id="se-ammo-2">6+18</strong>
             </div>
             <div id="se-reload-chip" class="pa-reload-chip hidden">換彈中</div>
           </div>
@@ -1099,18 +1139,18 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         clk.classList.toggle('slice-cold-pill', s.inColdFront);
       }
 
-      const cargo = document.getElementById('se-cargo-pill');
-      if (cargo) {
-        cargo.textContent = `揹 ${s.backpackUsed.toFixed(1)}/${s.backpackMax} · 安 ${s.safeUsed.toFixed(1)}/${s.safeMax} (${s.backpackCount + s.safeCount}件)`;
+      const cargoTxt = document.getElementById('se-cargo-text');
+      if (cargoTxt) {
+        cargoTxt.textContent = `揹 ${s.backpackUsed.toFixed(1)}/${s.backpackMax} · 安 ${s.safeUsed.toFixed(1)}/${s.safeMax} (${s.backpackCount + s.safeCount}件)`;
       }
 
-      const baseP = document.getElementById('se-base-pill');
-      if (baseP) {
-        baseP.textContent = `信標 ${s.beaconKw.toFixed(0)}kW · 雷達${Math.round(s.radarRangePx)} · 倉${s.warehouseProducts}(+${s.productsFinishedThisTrip})`;
+      const baseTxt = document.getElementById('se-base-text');
+      if (baseTxt) {
+        baseTxt.textContent = `信標 ${s.beaconKw.toFixed(0)}kW · 雷達${Math.round(s.radarRangePx)} · 倉${s.warehouseProducts}(+${s.productsFinishedThisTrip})`;
       }
 
-      const medBtn = document.getElementById('se-btn-med');
-      if (medBtn) medBtn.textContent = `💊 ${s.medkits}`;
+      const medCnt = document.getElementById('se-med-cnt');
+      if (medCnt) medCnt.textContent = String(s.medkits);
 
       document.getElementById('se-w1')?.classList.toggle('active', s.weaponId === 'rifle');
       document.getElementById('se-w2')?.classList.toggle('active', s.weaponId === 'shotgun');

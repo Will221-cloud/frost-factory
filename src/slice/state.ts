@@ -119,7 +119,7 @@ export interface SliceCommandResult {
 }
 
 export interface SliceWorldSnapshot {
-  version: 'v0.7';
+  version: 'v1.0';
   mode: 'base' | 'expedition';
   tripCount: number;
   playerHp: number;
@@ -818,7 +818,7 @@ export class SliceWorldState {
 
   public getSnapshot(): SliceWorldSnapshot {
     return {
-      version: 'v0.7',
+      version: 'v1.0',
       mode: this.mode,
       tripCount: this.tripCount,
       playerHp: Math.ceil(this.playerHp),

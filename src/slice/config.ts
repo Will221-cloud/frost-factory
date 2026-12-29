@@ -62,7 +62,7 @@ export interface SliceConfig {
   // Debug UI Toggle (default OFF in v0.3.1+)
   showDebugFastForward: boolean;
 
-  // Outdoor Art & Palette Parameters (v0.5 visual-only, zero gameplay effect)
+  // Outdoor Art & Palette Parameters (v0.5–v1.0 visual-only, zero gameplay effect)
   outdoorFloorColor: number; // 冷灰藍雪地底色
   outdoorGridColor: number;
   outdoorWallColor: number;
@@ -71,6 +71,12 @@ export interface SliceConfig {
   outdoorCoverTopColor: number;
   outdoorCoverRimColor: number;
   outdoorSnowParticleCount: number;
+
+  // Parameterized Atmosphere Layer Toggles (v1.0 visual-only, all toggleable in Parameter Table)
+  enableVignette: boolean; // 暗角 vignette（基地＋戶外）
+  enableColdFrontFog: boolean; // 戶外寒潮霧漸濃＋色調轉冷
+  enableFurnaceGlow: boolean; // 基地爐火暖光呼吸（半徑隨升級進度／等級）
+  enableBeaconAura: boolean; // 撤離點信標暖光圈＋基地信標光暈
 }
 
 export const DEFAULT_SLICE_CONFIG: SliceConfig = {
@@ -128,6 +134,12 @@ export const DEFAULT_SLICE_CONFIG: SliceConfig = {
   outdoorCoverTopColor: 0x36506b,
   outdoorCoverRimColor: 0x93c5fd,
   outdoorSnowParticleCount: 44,
+
+  // v1.0 Atmosphere Layer defaults (all ON, individually toggleable)
+  enableVignette: true,
+  enableColdFrontFog: true,
+  enableFurnaceGlow: true,
+  enableBeaconAura: true,
 };
 
 /** 6 Finished Product Definitions (from 8 Frozen Scrap types in SCRAP_CATALOG) */
@@ -175,5 +187,10 @@ export function getSliceParamRows(cfg: SliceConfig): SliceParamRow[] {
     { group: '寒潮壓力', label: '撤離提醒 / 寒潮開始', value: `第 ${cfg.expeditionTargetMin} 分鐘提醒 / 第 ${cfg.coldFrontStartMin} 分鐘扣血 ${cfg.coldFrontBaseDps} HP/s ＋ 每 ${cfg.coldFrontReinforceIntervalSec}s 增援` },
     { group: '基地信標加成', label: '雷達半徑（純加成）', value: `基礎 ${cfg.radarBaseRangePx}px ＋ 信標最高 +${cfg.radarBeaconMaxBonusPx}px ＋ 成品最高 +${cfg.radarProductMaxBonusPx}px` },
     { group: '基地信標加成', label: '寒潮傷害減免（純加成）', value: `最高減免 ${Math.round(cfg.beaconMaxColdMitigationPct * 100)}%（信標 15 kW 時無懲罰）` },
+    {
+      group: '氛圍層開關 (v1.0)',
+      label: '暗角 / 寒潮霧 / 爐火暖光 / 信標光圈',
+      value: `${cfg.enableVignette ? '開' : '關'} / ${cfg.enableColdFrontFog ? '開' : '關'} / ${cfg.enableFurnaceGlow ? '開' : '關'} / ${cfg.enableBeaconAura ? '開' : '關'}`,
+    },
   ];
 }

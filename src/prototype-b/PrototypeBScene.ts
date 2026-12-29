@@ -38,8 +38,17 @@ export interface SceneCallbacks {
   onPendingConfirmChange?: (pending: PendingConfirmAction | null) => void;
 }
 
+export interface BaseAtmosphereState {
+  enableVignette: boolean;
+  enableFurnaceGlow: boolean;
+  enableBeaconAura: boolean;
+  furnaceProgressFrac: number;
+  furnaceUpgraded: boolean;
+}
+
 interface VisualGlide {
   state: ItemState;
+  outputId?: string;
   fromDir: Direction;
   toDir: Direction;
   elapsedRealSec: number;
@@ -54,6 +63,15 @@ const BASE_SPRITE_KEYS = {
   thawer: 'base_thawer',
   splitter: 'base_sorter',
   processor: 'base_processor',
+  unload: 'base_intake',
+  warehouse: 'base_warehouse',
+  recycler: 'base_recycler',
+  vent: 'base_discharge',
+  floor: 'base_floor',
+  iconFrozen: 'base_icon_frozen',
+  iconAlloy: 'base_icon_alloy',
+  iconHeatExchanger: 'base_icon_heat_exchanger',
+  iconSlag: 'base_icon_slag',
 } as const;
 
 /** Exact aspect-ratio display sizes inside 54px tiles (exported PNGs are <= 2.0x these values) */
@@ -62,6 +80,10 @@ const BASE_SPRITE_DISPLAY = {
   thawer: { width: 52, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
   splitter: { width: 51, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
   processor: { width: 44, height: 52, offsetY: -2, shadowW: 44, shadowH: 16, shadowOffsetY: 16 },
+  unload: { width: 52, height: 46, offsetY: -1, shadowW: 48, shadowH: 16, shadowOffsetY: 16 },
+  warehouse: { width: 48, height: 54, offsetY: -2, shadowW: 46, shadowH: 16, shadowOffsetY: 17 },
+  recycler: { width: 52, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
+  vent: { width: 52, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
 } as const;
 
 const BUILDING_SHORT_NAME: Record<BuildingType, string> = {
@@ -80,6 +102,7 @@ export class PrototypeBScene extends Phaser.Scene {
   public sim!: PrototypeBSim;
   private callbacks!: SceneCallbacks;
   public useArtSprites = false;
+  private getAtmosphere?: () => BaseAtmosphereState;
 
   public speedMultiplier = 1;
   public activeTool: ToolMode = 'select';
@@ -97,11 +120,13 @@ export class PrototypeBScene extends Phaser.Scene {
   private worldHeight = 12 * TILE_SIZE + GRID_PAD * 2;
   private fitZoom = 1;
 
+  private floorTileSprite: Phaser.GameObjects.TileSprite | null = null;
   private floorGfx!: Phaser.GameObjects.Graphics;
   private buildingGfx!: Phaser.GameObjects.Graphics;
   private overlayGfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
   private ghostGfx!: Phaser.GameObjects.Graphics;
+  private vignetteGfx!: Phaser.GameObjects.Graphics;
 
   private failedTextures = new Set<string>();
   private buildingSpritePool: Phaser.GameObjects.Image[] = [];
@@ -113,7 +138,7 @@ export class PrototypeBScene extends Phaser.Scene {
   // Visual belt item tracking (purely visual — never alters simulation timing!)
   private prevTransitMap = new Map<
     number,
-    { id: number; state: ItemState; fromDir: Direction; toDir: Direction }
+    { id: number; state: ItemState; outputId?: string; fromDir: Direction; toDir: Direction }
   >();
   private visualGlides = new Map<number, VisualGlide>();
   private stallTimers = new Map<number, number>();
@@ -141,11 +166,12 @@ export class PrototypeBScene extends Phaser.Scene {
   public initData(
     sim: PrototypeBSim,
     callbacks: SceneCallbacks,
-    opts?: { useArtSprites?: boolean },
+    opts?: { useArtSprites?: boolean; getAtmosphere?: () => BaseAtmosphereState },
   ): void {
     this.sim = sim;
     this.callbacks = callbacks;
     this.useArtSprites = Boolean(opts?.useArtSprites);
+    this.getAtmosphere = opts?.getAtmosphere;
     this.worldWidth = this.sim.config.gridCols * TILE_SIZE + GRID_PAD * 2;
     this.worldHeight = this.sim.config.gridRows * TILE_SIZE + GRID_PAD * 2;
   }
@@ -160,6 +186,15 @@ export class PrototypeBScene extends Phaser.Scene {
       [BASE_SPRITE_KEYS.thawer, '/assets/thawer.png'],
       [BASE_SPRITE_KEYS.splitter, '/assets/sorter.png'],
       [BASE_SPRITE_KEYS.processor, '/assets/processor.png'],
+      [BASE_SPRITE_KEYS.unload, '/assets/intake.png'],
+      [BASE_SPRITE_KEYS.warehouse, '/assets/warehouse.png'],
+      [BASE_SPRITE_KEYS.recycler, '/assets/recycler.png'],
+      [BASE_SPRITE_KEYS.vent, '/assets/discharge.png'],
+      [BASE_SPRITE_KEYS.floor, '/assets/base-floor.webp'],
+      [BASE_SPRITE_KEYS.iconFrozen, '/assets/icon-frozen.png'],
+      [BASE_SPRITE_KEYS.iconAlloy, '/assets/icon-alloy.png'],
+      [BASE_SPRITE_KEYS.iconHeatExchanger, '/assets/icon-heat-exchanger.png'],
+      [BASE_SPRITE_KEYS.iconSlag, '/assets/icon-slag.png'],
     ];
     for (const [key, url] of manifest) {
       if (!this.textures.exists(key)) {
@@ -178,10 +213,24 @@ export class PrototypeBScene extends Phaser.Scene {
 
   public getBaseArtDebugState(): { useArtSprites: boolean; loaded: string[] } {
     const loaded: string[] = [];
-    if (this.hasSprite(BASE_SPRITE_KEYS.furnace)) loaded.push('furnace');
-    if (this.hasSprite(BASE_SPRITE_KEYS.thawer)) loaded.push('thawer');
-    if (this.hasSprite(BASE_SPRITE_KEYS.splitter)) loaded.push('sorter');
-    if (this.hasSprite(BASE_SPRITE_KEYS.processor)) loaded.push('processor');
+    const checks: Array<[string, string]> = [
+      ['furnace', BASE_SPRITE_KEYS.furnace],
+      ['thawer', BASE_SPRITE_KEYS.thawer],
+      ['sorter', BASE_SPRITE_KEYS.splitter],
+      ['processor', BASE_SPRITE_KEYS.processor],
+      ['intake', BASE_SPRITE_KEYS.unload],
+      ['warehouse', BASE_SPRITE_KEYS.warehouse],
+      ['recycler', BASE_SPRITE_KEYS.recycler],
+      ['discharge', BASE_SPRITE_KEYS.vent],
+      ['base-floor', BASE_SPRITE_KEYS.floor],
+      ['icon-frozen', BASE_SPRITE_KEYS.iconFrozen],
+      ['icon-alloy', BASE_SPRITE_KEYS.iconAlloy],
+      ['icon-heat-exchanger', BASE_SPRITE_KEYS.iconHeatExchanger],
+      ['icon-slag', BASE_SPRITE_KEYS.iconSlag],
+    ];
+    for (const [name, key] of checks) {
+      if (this.hasSprite(key)) loaded.push(name);
+    }
     return { useArtSprites: this.useArtSprites, loaded };
   }
 
@@ -192,13 +241,27 @@ export class PrototypeBScene extends Phaser.Scene {
   public create(): void {
     this.input.addPointer(2); // Enable multi-touch for pinch-zoom
 
+    if (this.hasSprite(BASE_SPRITE_KEYS.floor)) {
+      const gridW = this.sim.config.gridCols * TILE_SIZE;
+      const gridH = this.sim.config.gridRows * TILE_SIZE;
+      this.floorTileSprite = this.add
+        .tileSprite(this.gridOriginX, this.gridOriginY, gridW, gridH, BASE_SPRITE_KEYS.floor)
+        .setOrigin(0, 0)
+        .setTileScale(0.5, 0.5)
+        .setDepth(-1)
+        .setAlpha(0.95);
+    }
+
     this.floorGfx = this.add.graphics().setDepth(0);
     this.buildingGfx = this.add.graphics().setDepth(2);
     this.overlayGfx = this.add.graphics().setDepth(7);
     this.itemGfx = this.add.graphics().setDepth(8);
     this.ghostGfx = this.add.graphics().setDepth(14);
+    this.vignetteGfx = this.add.graphics().setDepth(15);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.floorTileSprite?.destroy();
+      this.floorTileSprite = null;
       for (const img of this.buildingSpritePool) img.destroy();
       this.buildingSpritePool = [];
     });
@@ -676,6 +739,7 @@ export class PrototypeBScene extends Phaser.Scene {
         const glideDur = this.speedMultiplier >= 4 ? 0.36 : 0.14;
         this.visualGlides.set(b.id, {
           state: prev.state,
+          outputId: prev.outputId,
           fromDir: prev.fromDir,
           toDir: prev.toDir,
           elapsedRealSec: 0,
@@ -689,6 +753,7 @@ export class PrototypeBScene extends Phaser.Scene {
         this.prevTransitMap.set(b.id, {
           id: curr.id,
           state: curr.state,
+          outputId: curr.outputId,
           fromDir: fromD,
           toDir: b.dir,
         });
@@ -794,6 +859,7 @@ export class PrototypeBScene extends Phaser.Scene {
     const cols = this.sim.config.gridCols;
     const rows = this.sim.config.gridRows;
     const art = this.useArtSprites;
+    const hasFloorTex = art && this.hasSprite(BASE_SPRITE_KEYS.floor);
 
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
@@ -802,26 +868,30 @@ export class PrototypeBScene extends Phaser.Scene {
         const ring = this.sim.getHeatRing(x, y);
 
         let fill = art ? 0x162433 : 0x0e1928;
-        let fillAlpha = 0.96;
-        let border = art ? 0x263b52 : 0x1e2e45;
-        let borderAlpha = 0.6;
+        let fillAlpha = hasFloorTex ? 0.14 : 0.96;
+        let border = art ? 0x5c7c9c : 0x1e2e45;
+        let borderAlpha = hasFloorTex ? 0.24 : 0.6;
 
         if (ring === 0) {
-          fill = art ? 0x2c1d16 : 0x2b160d;
+          fill = art ? 0x451a0a : 0x2b160d;
+          fillAlpha = hasFloorTex ? 0.34 : 0.96;
           border = 0xf97316;
-          borderAlpha = 0.65;
+          borderAlpha = 0.68;
         } else if (ring === 1) {
-          fill = art ? 0x26201c : 0x241711;
+          fill = art ? 0x431c0d : 0x241711;
+          fillAlpha = hasFloorTex ? 0.24 : 0.96;
           border = 0xf97316;
-          borderAlpha = 0.34;
+          borderAlpha = 0.38;
         } else if (ring <= this.sim.config.heatZoneGoldenMaxRing) {
-          fill = art ? 0x1b2a38 : 0x16222c;
-          border = art ? 0xb49f5c : 0xcab151;
-          borderAlpha = 0.24;
+          fill = art ? 0x1d2b38 : 0x16222c;
+          fillAlpha = hasFloorTex ? 0.14 : 0.96;
+          border = art ? 0xd4b65e : 0xcab151;
+          borderAlpha = hasFloorTex ? 0.26 : 0.24;
         } else {
-          fill = art ? 0x13202e : 0x0b1524;
-          border = art ? 0x4b779b : 0x38bdf8;
-          borderAlpha = 0.2;
+          fill = art ? 0x0e1c2b : 0x0b1524;
+          fillAlpha = hasFloorTex ? 0.28 : 0.96;
+          border = art ? 0x558ab3 : 0x38bdf8;
+          borderAlpha = hasFloorTex ? 0.22 : 0.2;
         }
 
         g.fillStyle(fill, fillAlpha);
@@ -837,7 +907,7 @@ export class PrototypeBScene extends Phaser.Scene {
     const gTop = Math.max(0, fy - 5);
     const gRight = Math.min(cols - 1, fx + 1 + 5);
     const gBottom = Math.min(rows - 1, fy + 1 + 5);
-    g.lineStyle(1.5, 0xeab308, 0.32);
+    g.lineStyle(1.5, 0xeab308, hasFloorTex ? 0.42 : 0.32);
     g.strokeRect(
       this.gridOriginX + gLeft * TILE_SIZE + 1,
       this.gridOriginY + gTop * TILE_SIZE + 1,
@@ -845,7 +915,7 @@ export class PrototypeBScene extends Phaser.Scene {
       (gBottom - gTop + 1) * TILE_SIZE - 2,
     );
 
-    g.lineStyle(1.5, 0xf97316, 0.45);
+    g.lineStyle(1.5, 0xf97316, hasFloorTex ? 0.56 : 0.45);
     g.strokeRect(
       this.gridOriginX + (fx - 1) * TILE_SIZE + 1,
       this.gridOriginY + (fy - 1) * TILE_SIZE + 1,
@@ -872,6 +942,17 @@ export class PrototypeBScene extends Phaser.Scene {
     return false;
   }
 
+  private getEffectiveAtmosphere(): BaseAtmosphereState {
+    if (this.getAtmosphere) return this.getAtmosphere();
+    return {
+      enableVignette: this.useArtSprites,
+      enableFurnaceGlow: true,
+      enableBeaconAura: this.useArtSprites,
+      furnaceProgressFrac: 0,
+      furnaceUpgraded: false,
+    };
+  }
+
   private renderFrame(): void {
     this.activeLabelCount = 0;
     this.activeSpriteCount = 0;
@@ -879,6 +960,7 @@ export class PrototypeBScene extends Phaser.Scene {
     this.overlayGfx.clear();
     this.itemGfx.clear();
     this.ghostGfx.clear();
+    this.vignetteGfx.clear();
 
     const buildings = this.sim.getAllBuildings();
 
@@ -896,23 +978,54 @@ export class PrototypeBScene extends Phaser.Scene {
       }
     }
 
-    // Pass 3: High-contrast moving & stalled items on Belts & Splitters (depth 8)
+    // Pass 3: High-contrast moving & stalled items on Belts & Splitters (depth 8/9)
     for (const b of buildings) {
       if (b.type !== 'belt' && b.type !== 'splitter') continue;
       if (b.transitItem) {
         const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
-        this.drawTransitItem(b, b.transitItem.state, b.transitProgress, b.transitFromDir, stalled);
+        this.drawTransitItem(
+          b,
+          b.transitItem.state,
+          b.transitProgress,
+          b.transitFromDir,
+          stalled,
+          1,
+          b.transitItem.outputId,
+        );
       } else {
         const glide = this.visualGlides.get(b.id);
         if (glide) {
           const t = Math.min(1, glide.elapsedRealSec / glide.durationRealSec);
-          this.drawTransitItem(b, glide.state, 0.2 + t * 0.8, glide.fromDir, false, 0.92);
+          this.drawTransitItem(b, glide.state, 0.2 + t * 0.8, glide.fromDir, false, 0.92, glide.outputId);
         }
       }
     }
 
     // Pass 4: Blueprint / Move / Confirm Highlight Ghost
     this.drawGhost();
+
+    // Pass 5: Base Vignette Atmosphere Overlay (v1.0 parameterized toggle)
+    if (this.useArtSprites) {
+      const atmo = this.getEffectiveAtmosphere();
+      if (atmo.enableVignette) {
+        const vg = this.vignetteGfx;
+        const gx = this.gridOriginX;
+        const gy = this.gridOriginY;
+        const gw = this.sim.config.gridCols * TILE_SIZE;
+        const gh = this.sim.config.gridRows * TILE_SIZE;
+        // Layered dark cold frame around the Base perimeter (subtle, never blocks center visibility)
+        const bands: Array<[number, number]> = [
+          [42, 0.08],
+          [26, 0.11],
+          [14, 0.15],
+          [6, 0.2],
+        ];
+        for (const [bw, a] of bands) {
+          vg.lineStyle(bw, 0x040b14, a);
+          vg.strokeRect(gx + bw * 0.5, gy + bw * 0.5, gw - bw, gh - bw);
+        }
+      }
+    }
 
     this.hideUnusedSprites();
     this.hideUnusedLabels();
@@ -924,6 +1037,9 @@ export class PrototypeBScene extends Phaser.Scene {
     const art = this.useArtSprites;
     const isSelected = b.id === this.selectedBuildingId;
     const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 6.0);
+    const lblSize = art ? '10.5px' : '9px';
+    const titleSize = art ? '11px' : '10px';
+    const darkPill = 'rgba(8,14,24,0.92)';
 
     if (b.type === 'furnace') {
       const px = this.gridOriginX + b.x * TILE_SIZE;
@@ -932,16 +1048,41 @@ export class PrototypeBScene extends Phaser.Scene {
       const cx = px + size / 2;
       const cy = py + size / 2;
 
-      const slowPulse = 0.5 + 0.5 * Math.sin(this.animTime * 3.2);
-      const beaconFrac = (this.sim.beaconKw - 15) / 10;
+      const slowPulse = 0.5 + 0.5 * Math.sin(this.animTime * 2.4);
+      const beaconFrac = Math.max(0, Math.min(1, (this.sim.beaconKw - 15) / 10));
       const auraColor = this.sim.isThrottled ? 0xf97316 : 0xfbbf24;
+      const atmo = this.getEffectiveAtmosphere();
 
-      g.fillStyle(auraColor, 0.1 + beaconFrac * 0.09 + slowPulse * 0.04);
-      g.fillCircle(cx, cy, size * 0.76);
+      // Parameterized Furnace Warm Breathing Glow (radius scales with Lv1->Lv2 progress / level!)
+      if (atmo.enableFurnaceGlow) {
+        const levelScale = 1.0 + atmo.furnaceProgressFrac * 0.35 + (atmo.furnaceUpgraded ? 0.15 : 0);
+        const breath = 1.0 + slowPulse * 0.08;
+        const baseR = size * 0.78 * levelScale * breath;
+        if (art) {
+          g.fillStyle(0xf97316, 0.055 + slowPulse * 0.03);
+          g.fillCircle(cx, cy, baseR * 1.85);
+          g.fillStyle(auraColor, 0.09 + beaconFrac * 0.06 + slowPulse * 0.045);
+          g.fillCircle(cx, cy, baseR * 1.25);
+          g.fillStyle(0xfef08a, 0.12 + slowPulse * 0.05);
+          g.fillCircle(cx, cy, baseR * 0.72);
+        } else {
+          g.fillStyle(auraColor, 0.1 + beaconFrac * 0.09 + slowPulse * 0.04);
+          g.fillCircle(cx, cy, size * 0.76);
+        }
+      }
+
+      // Parameterized Beacon Aura Ring
+      if (art && atmo.enableBeaconAura) {
+        const ringR = size * (0.76 + beaconFrac * 0.24 + slowPulse * 0.04);
+        g.lineStyle(2.2, this.sim.isThrottled ? 0xf97316 : 0x38bdf8, 0.24 + beaconFrac * 0.28 + slowPulse * 0.12);
+        g.strokeCircle(cx, cy, ringR);
+        g.lineStyle(1.4, 0xfde047, 0.2 + slowPulse * 0.18);
+        g.strokeCircle(cx, cy, ringR * 0.84);
+      }
 
       if (this.hasSprite(BASE_SPRITE_KEYS.furnace)) {
         const sp = BASE_SPRITE_DISPLAY.furnace;
-        g.fillStyle(0x040912, 0.55);
+        g.fillStyle(0x040912, 0.56);
         g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
         this.acquireSprite(
           BASE_SPRITE_KEYS.furnace,
@@ -958,14 +1099,15 @@ export class PrototypeBScene extends Phaser.Scene {
           ov.lineStyle(2.2, 0xf97316, 0.65 + pulse * 0.35);
           ov.strokeRoundedRect(px + 3, py + 3, size - 6, size - 6, 12);
         }
-        this.acquireLabel(cx, py + 9, '核心爐火 Lv1', '#fde68a', '10px', 'rgba(9,16,26,0.86)');
+        const fTitle = atmo.furnaceUpgraded ? '核心爐火 Lv2★' : '核心爐火 Lv1';
+        this.acquireLabel(cx, py + 9, fTitle, '#fde68a', titleSize, darkPill);
         this.acquireLabel(
           cx,
           py + size - 10,
           `信標 ${this.sim.beaconKw.toFixed(1)}kW`,
           this.sim.isThrottled ? '#fed7aa' : '#fef08a',
-          '10px',
-          this.sim.isThrottled ? '#9a3412' : 'rgba(9,16,26,0.9)',
+          titleSize,
+          this.sim.isThrottled ? '#9a3412' : darkPill,
         );
         return;
       }
@@ -1001,7 +1143,7 @@ export class PrototypeBScene extends Phaser.Scene {
       const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
       const saturated = !stalled && this.isBeltSaturated(b);
 
-      const bg = stalled ? 0x451a22 : saturated ? 0x352718 : art ? 0x1d2b3a : 0x1b293b;
+      const bg = stalled ? 0x451a22 : saturated ? 0x352718 : art ? 0x1a2836 : 0x1b293b;
       const borderCol = isSelected
         ? 0x38bdf8
         : stalled
@@ -1009,11 +1151,11 @@ export class PrototypeBScene extends Phaser.Scene {
           : saturated
             ? 0xf59e0b
             : art
-              ? 0x465e78
+              ? 0x4c6884
               : 0x3c526e;
       const borderW = isSelected || stalled ? 2.4 : saturated ? 1.8 : 1;
 
-      g.fillStyle(bg, 0.96);
+      g.fillStyle(bg, art ? 0.9 : 0.96);
       g.fillRoundedRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
       g.lineStyle(borderW, borderCol, stalled ? 0.65 + pulse * 0.35 : 0.95);
       g.strokeRoundedRect(px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8, 6);
@@ -1022,7 +1164,7 @@ export class PrototypeBScene extends Phaser.Scene {
       const delta = DIR_DELTA[b.dir];
       const animSpeed = stalled ? 0 : Math.max(0.3, Math.min(2.2, this.speedMultiplier));
       const offset = stalled ? 0 : ((this.animTime * 22 * animSpeed) % 14) - 7;
-      const chevCol = stalled ? 0xfb7185 : saturated ? 0xfbbf24 : art ? 0x7c97b3 : 0x64748b;
+      const chevCol = stalled ? 0xfb7185 : saturated ? 0xfbbf24 : art ? 0x89a6c4 : 0x64748b;
       this.drawChevron(g, cx + delta.dx * offset, cy + delta.dy * offset, b.dir, 7, chevCol);
       this.drawChevron(
         g,
@@ -1034,11 +1176,11 @@ export class PrototypeBScene extends Phaser.Scene {
       );
 
       if (b.warningText) {
-        this.acquireLabel(cx, py + 9, '僅成品', '#fecdd3', '9px', '#9f1239');
+        this.acquireLabel(cx, py + 8, '僅成品', '#fecdd3', art ? '10px' : '9px', '#9f1239');
       } else if (stalled) {
-        this.acquireLabel(cx, py + 9, '堵塞', '#fecdd3', '9px', '#9f1239');
+        this.acquireLabel(cx, py + 8, '堵塞', '#fecdd3', art ? '10px' : '9px', '#9f1239');
       } else if (saturated) {
-        this.acquireLabel(cx, py + 9, '限6/m', '#fde68a', '9px', '#78350f');
+        this.acquireLabel(cx, py + 8, '限6/m', '#fde68a', art ? '10px' : '9px', '#78350f');
       }
       return;
     }
@@ -1050,9 +1192,9 @@ export class PrototypeBScene extends Phaser.Scene {
 
       if (useSpr) {
         const sp = BASE_SPRITE_DISPLAY.splitter;
-        g.fillStyle(stalled ? 0x451a22 : 0x162433, 0.85);
+        g.fillStyle(stalled ? 0x451a22 : 0x13202e, 0.72);
         g.fillRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 7);
-        g.fillStyle(0x040912, 0.5);
+        g.fillStyle(0x040912, 0.52);
         g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
         const img = this.acquireSprite(
           BASE_SPRITE_KEYS.splitter,
@@ -1100,49 +1242,122 @@ export class PrototypeBScene extends Phaser.Scene {
       }
 
       if (stalled) {
-        this.acquireLabel(cx, py + 9, '堵塞', '#fecdd3', '9px', '#9f1239');
+        this.acquireLabel(cx, py + 8, '堵塞', '#fecdd3', art ? '10px' : '9px', '#9f1239');
       }
       this.acquireLabel(
         cx,
         py + TILE_SIZE - 8,
         isPrio ? '優先' : '平均',
         isPrio ? '#fde047' : '#bae6fd',
-        '9px',
-        useSpr ? 'rgba(9,16,26,0.88)' : undefined,
+        lblSize,
+        useSpr ? darkPill : undefined,
       );
       return;
     }
 
     if (b.type === 'unload') {
       const congested = b.outputBuffer.length >= 24 && b.status === 'blocked_output';
-      g.fillStyle(art ? 0x162d42 : 0x0c344d, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(
-        isSelected || congested ? 2.5 : 2,
-        isSelected ? 0xffffff : congested ? 0xf59e0b : art ? 0x60a5c8 : 0x38bdf8,
-        1,
-      );
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.unload);
+      const hudG = useSpr ? ov : g;
+
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.unload;
+        g.fillStyle(0x13202e, 0.72);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.54);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        this.acquireSprite(
+          BASE_SPRITE_KEYS.unload,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isSelected || congested) {
+          ov.lineStyle(2.5, isSelected ? 0xffffff : 0xf59e0b, congested ? 0.65 + pulse * 0.35 : 0.95);
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(art ? 0x162d42 : 0x0c344d, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(
+          isSelected || congested ? 2.5 : 2,
+          isSelected ? 0xffffff : congested ? 0xf59e0b : art ? 0x60a5c8 : 0x38bdf8,
+          1,
+        );
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
 
       const fillRatio = b.outputBuffer.length / this.sim.config.unloadStagingCapacity;
-      g.fillStyle(0x0b1a29, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 10, TILE_SIZE - 12, 5);
-      g.fillStyle(congested ? 0xf59e0b : 0x38bdf8, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 10, (TILE_SIZE - 12) * fillRatio, 5);
+      hudG.fillStyle(0x0b1a29, 0.95);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, TILE_SIZE - 12, 5);
+      hudG.fillStyle(congested ? 0xf59e0b : 0x38bdf8, 1);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, (TILE_SIZE - 12) * fillRatio, 5);
 
-      this.acquireLabel(cx, cy - 9, '卸貨口', '#bae6fd', '10px');
-      this.acquireLabel(cx, cy + 5, `${b.outputBuffer.length}/48`, '#ffffff', '11px');
+      this.acquireLabel(
+        cx,
+        useSpr ? py + 9 : cy - 9,
+        '卸貨口',
+        '#bae6fd',
+        titleSize,
+        useSpr ? darkPill : undefined,
+      );
+      this.acquireLabel(
+        cx,
+        useSpr ? py + TILE_SIZE - 18 : cy + 5,
+        `${b.outputBuffer.length}/48`,
+        '#ffffff',
+        '11px',
+        useSpr ? (congested ? '#92400e' : darkPill) : undefined,
+      );
       return;
     }
 
     if (b.type === 'warehouse') {
-      g.fillStyle(art ? 0x262a31 : 0x3b2c0d, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 2, isSelected ? 0xffffff : art ? 0xd9a84e : 0xfbbf24, 1);
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.warehouse);
 
-      this.acquireLabel(cx, cy - 9, '倉庫口', '#fde68a', '10px');
-      this.acquireLabel(cx, cy + 7, `${this.sim.finishedStoredCount}`, '#fef08a', '13px');
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.warehouse;
+        g.fillStyle(0x13202e, 0.72);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.54);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        this.acquireSprite(
+          BASE_SPRITE_KEYS.warehouse,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isSelected) {
+          ov.lineStyle(2.5, 0xffffff, 0.95);
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(art ? 0x262a31 : 0x3b2c0d, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(isSelected ? 2.5 : 2, isSelected ? 0xffffff : art ? 0xd9a84e : 0xfbbf24, 1);
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
+
+      this.acquireLabel(
+        cx,
+        useSpr ? py + 9 : cy - 9,
+        '倉庫口',
+        '#fde68a',
+        titleSize,
+        useSpr ? darkPill : undefined,
+      );
+      this.acquireLabel(
+        cx,
+        useSpr ? py + TILE_SIZE - 10 : cy + 7,
+        `${this.sim.finishedStoredCount}`,
+        '#fef08a',
+        '13px',
+        useSpr ? darkPill : undefined,
+      );
       return;
     }
 
@@ -1156,9 +1371,9 @@ export class PrototypeBScene extends Phaser.Scene {
 
       if (useSpr) {
         const sp = BASE_SPRITE_DISPLAY.thawer;
-        g.fillStyle(isFast ? 0x2d1d24 : 0x162433, 0.85);
+        g.fillStyle(isFast ? 0x2d1d24 : 0x13202e, 0.72);
         g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-        g.fillStyle(0x040912, 0.52);
+        g.fillStyle(0x040912, 0.54);
         g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
         const img = this.acquireSprite(
           BASE_SPRITE_KEYS.thawer,
@@ -1212,11 +1427,11 @@ export class PrototypeBScene extends Phaser.Scene {
       const revealTag = b.activeItem?.revealed ? '★' : '';
       this.acquireLabel(
         cx,
-        useSpr ? py + TILE_SIZE - 16 : cy + 1,
+        useSpr ? py + TILE_SIZE - 17 : cy + 1,
         `解凍${isFast ? '快' : '慢'}${revealTag}`,
         isFast ? '#fecdd3' : '#cffafe',
-        '9px',
-        useSpr ? (isFast ? 'rgba(136,19,55,0.88)' : 'rgba(9,16,26,0.88)') : undefined,
+        lblSize,
+        useSpr ? (isFast ? 'rgba(136,19,55,0.92)' : darkPill) : undefined,
       );
       this.drawStatusPill(cx, py + 17, b.status, inFull);
       return;
@@ -1226,16 +1441,15 @@ export class PrototypeBScene extends Phaser.Scene {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
       const outFull = b.outputBuffer.length >= this.sim.config.machineOutputBuffer;
       const slagFull = b.slagBuffer.length >= this.sim.config.machineOutputBuffer;
-      const alertBorder =
-        slagFull || outFull ? 0xf43f5e : inFull ? 0xf59e0b : 0xa78bfa;
+      const alertBorder = slagFull || outFull ? 0xf43f5e : inFull ? 0xf59e0b : 0xa78bfa;
       const useSpr = this.hasSprite(BASE_SPRITE_KEYS.processor);
       const hudG = useSpr ? ov : g;
 
       if (useSpr) {
         const sp = BASE_SPRITE_DISPLAY.processor;
-        g.fillStyle(0x162433, 0.85);
+        g.fillStyle(0x13202e, 0.72);
         g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-        g.fillStyle(0x040912, 0.52);
+        g.fillStyle(0x040912, 0.54);
         g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
         this.acquireSprite(
           BASE_SPRITE_KEYS.processor,
@@ -1281,11 +1495,11 @@ export class PrototypeBScene extends Phaser.Scene {
 
       this.acquireLabel(
         cx,
-        useSpr ? py + TILE_SIZE - 16 : cy + 2,
+        useSpr ? py + TILE_SIZE - 17 : cy + 2,
         '加工機',
         '#fef3c7',
-        '9px',
-        useSpr ? 'rgba(9,16,26,0.88)' : undefined,
+        lblSize,
+        useSpr ? darkPill : undefined,
       );
       this.drawStatusPill(cx, py + 18, b.status, inFull);
       return;
@@ -1293,33 +1507,65 @@ export class PrototypeBScene extends Phaser.Scene {
 
     if (b.type === 'recycler') {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
-      g.fillStyle(art ? 0x162b30 : 0x0f3229, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(
-        isSelected || inFull ? 2.5 : 1.8,
-        isSelected ? 0xffffff : inFull ? 0xf59e0b : art ? 0x4b9e8e : 0x34d399,
-        1,
-      );
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.recycler);
+      const hudG = useSpr ? ov : g;
+
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.recycler;
+        g.fillStyle(0x13202e, 0.72);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.54);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        this.acquireSprite(
+          BASE_SPRITE_KEYS.recycler,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isSelected || inFull) {
+          ov.lineStyle(2.5, isSelected ? 0xffffff : 0xf59e0b, inFull ? 0.65 + pulse * 0.35 : 0.95);
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(art ? 0x162b30 : 0x0f3229, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(
+          isSelected || inFull ? 2.5 : 1.8,
+          isSelected ? 0xffffff : inFull ? 0xf59e0b : art ? 0x4b9e8e : 0x34d399,
+          1,
+        );
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
 
       const barW = TILE_SIZE - 12;
-      g.fillStyle(0x0b121c, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW, 6);
-      g.fillStyle(0x34d399, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
+      hudG.fillStyle(0x0b121c, 0.95);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW, 5);
+      hudG.fillStyle(0x34d399, 1);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW * b.progress, 5);
 
-      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0xea580c);
+      this.drawBufferTray(hudG, px + 5, py + 4, b.inputBuffer, inFull, 0xea580c);
 
-      this.acquireLabel(cx, cy - 3, '回收機', '#a7f3d0', '10px');
       this.acquireLabel(
         cx,
-        cy + 9,
-        b.activeItem ? '-6kW' : '待命',
-        b.activeItem ? '#6ee7b7' : '#94a3b8',
-        '9px',
+        useSpr ? py + TILE_SIZE - 17 : cy - 3,
+        useSpr ? (b.activeItem ? '回收-6kW' : '回收機') : '回收機',
+        '#a7f3d0',
+        lblSize,
+        useSpr ? darkPill : undefined,
       );
+      if (!useSpr) {
+        this.acquireLabel(
+          cx,
+          cy + 9,
+          b.activeItem ? '-6kW' : '待命',
+          b.activeItem ? '#6ee7b7' : '#94a3b8',
+          '9px',
+        );
+      }
       if (inFull) {
-        this.acquireLabel(cx, py + 15, '入滿3/3', '#fde68a', '8px', '#78350f');
+        this.acquireLabel(cx, py + 17, '入滿3/3', '#fde68a', art ? '10px' : '8px', '#78350f');
       }
       return;
     }
@@ -1327,26 +1573,66 @@ export class PrototypeBScene extends Phaser.Scene {
     if (b.type === 'vent') {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
       const heavyDraw = b.activePowerKw >= 7.5;
-      g.fillStyle(heavyDraw ? 0x4c1d13 : art ? 0x292425 : 0x3a2013, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(
-        isSelected || inFull || heavyDraw ? 2.5 : 1.8,
-        isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : art ? 0xb8744b : 0xf97316,
-        1,
-      );
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.vent);
+      const hudG = useSpr ? ov : g;
 
-      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0xea580c);
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.vent;
+        g.fillStyle(heavyDraw ? 0x451a14 : 0x13202e, 0.72);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.54);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        const img = this.acquireSprite(
+          BASE_SPRITE_KEYS.vent,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (heavyDraw) img.setTint(0xffc0b0);
+        if (isSelected || inFull || heavyDraw) {
+          ov.lineStyle(
+            2.5,
+            isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : 0xf59e0b,
+            heavyDraw || inFull ? 0.65 + pulse * 0.35 : 0.95,
+          );
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(heavyDraw ? 0x4c1d13 : art ? 0x292425 : 0x3a2013, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(
+          isSelected || inFull || heavyDraw ? 2.5 : 1.8,
+          isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : art ? 0xb8744b : 0xf97316,
+          1,
+        );
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
+
+      this.drawBufferTray(hudG, px + 5, py + 4, b.inputBuffer, inFull, 0xea580c);
 
       const kwText = b.activeItem ? `${b.activePowerKw.toFixed(1)}kW` : '保底';
-      this.acquireLabel(cx, cy - 3, '排放口', '#fed7aa', '10px');
       this.acquireLabel(
         cx,
-        cy + 9,
-        kwText,
-        heavyDraw ? '#fecdd3' : b.activeItem ? '#fdba74' : '#94a3b8',
-        '9px',
+        useSpr ? py + TILE_SIZE - 10 : cy - 3,
+        useSpr ? (b.activeItem ? `排${b.activePowerKw.toFixed(0)}kW` : '排放口') : '排放口',
+        heavyDraw ? '#fecdd3' : '#fed7aa',
+        lblSize,
+        useSpr ? (heavyDraw ? '#9f1239' : darkPill) : undefined,
       );
+      if (!useSpr) {
+        this.acquireLabel(
+          cx,
+          cy + 9,
+          kwText,
+          heavyDraw ? '#fecdd3' : b.activeItem ? '#fdba74' : '#94a3b8',
+          '9px',
+        );
+      }
+      if (useSpr && inFull) {
+        this.acquireLabel(cx, py + 17, '入滿3/3', '#fde68a', '10px', '#78350f');
+      }
     }
   }
 
@@ -1402,21 +1688,22 @@ export class PrototypeBScene extends Phaser.Scene {
     status: Building['status'],
     inFull = false,
   ): void {
+    const fsz = this.useArtSprites ? '10px' : '9px';
     if (status === 'blocked_slag') {
-      this.acquireLabel(cx, y, '廢渣滿', '#fed7aa', '9px', '#9a3412');
+      this.acquireLabel(cx, y, '廢渣滿', '#fed7aa', fsz, '#9a3412');
     } else if (status === 'blocked_output') {
-      this.acquireLabel(cx, y, '出滿回壓', '#fecdd3', '9px', '#9f1239');
+      this.acquireLabel(cx, y, '出滿回壓', '#fecdd3', fsz, '#9f1239');
     } else if (status === 'throttled') {
       this.acquireLabel(
         cx,
         y,
         `降速${Math.round(this.sim.powerScale * 100)}%`,
         '#fef08a',
-        '9px',
+        fsz,
         '#854d0e',
       );
     } else if (inFull) {
-      this.acquireLabel(cx, y, '入滿3/3', '#fde68a', '9px', '#92400e');
+      this.acquireLabel(cx, y, '入滿3/3', '#fde68a', fsz, '#92400e');
     }
   }
 
@@ -1459,12 +1746,9 @@ export class PrototypeBScene extends Phaser.Scene {
   }
 
   /**
-   * High-contrast 5-type item rendering on belts & splitters:
-   * - frozen: icy blue square + white frost cross
-   * - thawed_intact: bright cyan diamond + white inner core
-   * - thawed_damaged: coral-red diamond + yellow warning slash
-   * - finished: radiant gold hexagon + white sparkle
-   * - slag: volcanic orange blob + glowing ember core
+   * High-contrast 5-type item rendering on belts & splitters.
+   * In v1.0 Art Mode (useArtSprites=true), renders sliced transparent item icons with dark contrast
+   * disc + state ring + pulsing jam halo (automatic fallback to legacy vector shapes if missing).
    */
   private drawTransitItem(
     b: Building,
@@ -1473,6 +1757,7 @@ export class PrototypeBScene extends Phaser.Scene {
     fromDir: Direction | null,
     stalled: boolean,
     alpha = 1,
+    outputId?: string,
   ): void {
     const g = this.itemGfx;
     const { cx, cy } = this.tileCenter(b.x, b.y);
@@ -1491,15 +1776,64 @@ export class PrototypeBScene extends Phaser.Scene {
     // Pulsing jam halo if stalled
     if (stalled) {
       const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 8);
-      g.fillStyle(0xf43f5e, 0.25 + pulse * 0.25);
-      g.fillCircle(ix, iy, 14 + pulse * 2);
-      g.lineStyle(2, 0xfb7185, 0.95);
-      g.strokeCircle(ix, iy, 13);
+      g.fillStyle(0xf43f5e, 0.28 + pulse * 0.25);
+      g.fillCircle(ix, iy, 15 + pulse * 2);
+      g.lineStyle(2.2, 0xfb7185, 0.98);
+      g.strokeCircle(ix, iy, 14);
     }
 
     // Dark high-contrast shadow disc so every item pops even when zoomed out on mobile
-    g.fillStyle(0x050a12, 0.72 * alpha);
-    g.fillCircle(ix, iy + 1.5, 10.5);
+    g.fillStyle(0x050a12, 0.78 * alpha);
+    g.fillCircle(ix, iy + 1.5, 11);
+
+    // v1.0 Sliced Item Icon Sprites on Belts (with automatic fallback to legacy shapes)
+    if (this.useArtSprites) {
+      let iconKey: string | null = null;
+      let ringCol: number | null = null;
+      let tintCol: number | null = null;
+      let sizePx = 22;
+
+      if (state === 'frozen') {
+        iconKey = BASE_SPRITE_KEYS.iconFrozen;
+        ringCol = 0x7dd3fc;
+      } else if (state === 'thawed_intact') {
+        iconKey = BASE_SPRITE_KEYS.iconFrozen;
+        ringCol = 0x22d3ee;
+        tintCol = 0xbef8ff;
+        sizePx = 21;
+      } else if (state === 'thawed_damaged') {
+        iconKey = BASE_SPRITE_KEYS.iconFrozen;
+        ringCol = 0xf43f5e;
+        tintCol = 0xff8da1;
+        sizePx = 21;
+      } else if (state === 'finished') {
+        iconKey =
+          outputId === 'heat_exchanger' || outputId === 'energy_core'
+            ? BASE_SPRITE_KEYS.iconHeatExchanger
+            : BASE_SPRITE_KEYS.iconAlloy;
+        ringCol = 0xfbbf24;
+        sizePx = 23;
+      } else if (state === 'slag') {
+        iconKey = BASE_SPRITE_KEYS.iconSlag;
+        ringCol = 0xf97316;
+        sizePx = 22;
+      }
+
+      if (iconKey && this.hasSprite(iconKey)) {
+        if (ringCol !== null) {
+          g.lineStyle(1.8, ringCol, 0.9 * alpha);
+          g.strokeCircle(ix, iy, 11.2);
+        }
+        const spr = this.acquireSprite(iconKey, ix, iy, sizePx, sizePx, 9);
+        spr.setAlpha(alpha);
+        if (tintCol !== null) spr.setTint(tintCol);
+        if (state === 'thawed_damaged') {
+          g.lineStyle(2, 0xfef08a, alpha);
+          g.lineBetween(ix - 5, iy - 5, ix + 5, iy + 5);
+        }
+        return;
+      }
+    }
 
     if (state === 'frozen') {
       // Icy blue crystal square + white frost cross

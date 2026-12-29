@@ -146,6 +146,10 @@ const SPRITE_KEYS = {
   crawler: 'slice_crawler',
   shooter: 'slice_shooter',
   lootCrate: 'slice_loot_crate',
+  outdoorGround: 'slice_outdoor_ground',
+  ruinWall: 'slice_ruin_wall',
+  deadTree: 'slice_dead_tree',
+  beacon: 'slice_beacon',
 } as const;
 
 /** Exact aspect-ratio display sizes (exported PNGs in public/assets/ are <= 2.0x these values) */
@@ -154,7 +158,27 @@ const SPRITE_DISPLAY = {
   crawler: { width: 45, height: 48, originX: 0.5, originY: 0.62, shadowW: 44, shadowH: 17, shadowOffsetY: 13 },
   shooter: { width: 46, height: 66, originX: 0.5, originY: 0.72, shadowW: 44, shadowH: 17, shadowOffsetY: 14 },
   lootCrate: { width: 56, height: 50, originX: 0.5, originY: 0.58, shadowW: 54, shadowH: 20, shadowOffsetY: 14 },
+  deadTree: { width: 64, height: 88, originX: 0.5, originY: 0.86, shadowW: 56, shadowH: 18, shadowOffsetY: 4 },
+  beacon: { width: 48, height: 75, originX: 0.5, originY: 0.84, shadowW: 52, shadowH: 18, shadowOffsetY: 6 },
 } as const;
+
+/** Deterministic perimeter/snow-pocket dead trees — decorative only, never block lanes or alter collision */
+const DEAD_TREE_SPOTS: ReadonlyArray<{ x: number; y: number; scale: number; flipX: boolean }> = [
+  { x: 92, y: 95, scale: 0.96, flipX: false },
+  { x: 470, y: 88, scale: 0.86, flipX: true },
+  { x: 1090, y: 92, scale: 0.94, flipX: false },
+  { x: 1515, y: 105, scale: 1.0, flipX: true },
+  { x: 88, y: 315, scale: 0.9, flipX: true },
+  { x: 1510, y: 325, scale: 0.92, flipX: false },
+  { x: 96, y: 635, scale: 0.98, flipX: false },
+  { x: 1508, y: 645, scale: 0.88, flipX: true },
+  { x: 95, y: 868, scale: 0.94, flipX: true },
+  { x: 435, y: 865, scale: 0.88, flipX: false },
+  { x: 645, y: 878, scale: 0.84, flipX: true },
+  { x: 965, y: 878, scale: 0.86, flipX: false },
+  { x: 1155, y: 868, scale: 0.9, flipX: true },
+  { x: 1510, y: 870, scale: 0.96, flipX: false },
+];
 
 interface SnowFlake {
   x: number;
@@ -221,11 +245,15 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private nearCrate: ScrapCrate | null = null;
   private nearExtract = false;
 
-  // Graphics & Pooled Sprites (v0.5)
+  // Graphics & Pooled Sprites (v0.5–v1.0)
+  private groundTileSprite: Phaser.GameObjects.TileSprite | null = null;
   private floorGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
+  private atmoGfx!: Phaser.GameObjects.Graphics;
   private failedTextures = new Set<string>();
+  private staticPropSprites: Phaser.GameObjects.Image[] = [];
+  private beaconSprite: Phaser.GameObjects.Image | null = null;
   private playerSprite: Phaser.GameObjects.Image | null = null;
   private crateSpritePool: Phaser.GameObjects.Image[] = [];
   private enemySpritePool: Phaser.GameObjects.Image[] = [];
@@ -259,6 +287,10 @@ export class SliceExpeditionScene extends Phaser.Scene {
       [SPRITE_KEYS.crawler, '/assets/crawler.png'],
       [SPRITE_KEYS.shooter, '/assets/shooter.png'],
       [SPRITE_KEYS.lootCrate, '/assets/loot-crate.png'],
+      [SPRITE_KEYS.outdoorGround, '/assets/outdoor-ground.webp'],
+      [SPRITE_KEYS.ruinWall, '/assets/ruin-wall.png'],
+      [SPRITE_KEYS.deadTree, '/assets/dead-tree.png'],
+      [SPRITE_KEYS.beacon, '/assets/beacon.png'],
     ];
     for (const [key, url] of manifest) {
       if (!this.textures.exists(key)) {
@@ -304,6 +336,10 @@ export class SliceExpeditionScene extends Phaser.Scene {
         crawler: this.hasSprite(SPRITE_KEYS.crawler),
         shooter: this.hasSprite(SPRITE_KEYS.shooter),
         lootCrate: this.hasSprite(SPRITE_KEYS.lootCrate),
+        outdoorGround: this.hasSprite(SPRITE_KEYS.outdoorGround),
+        ruinWall: this.hasSprite(SPRITE_KEYS.ruinWall),
+        deadTree: this.hasSprite(SPRITE_KEYS.deadTree),
+        beacon: this.hasSprite(SPRITE_KEYS.beacon),
       },
     };
   }
@@ -355,9 +391,19 @@ export class SliceExpeditionScene extends Phaser.Scene {
     const cfg = this.worldState.sliceCfg;
     this.cameras.main.setBounds(0, 0, cfg.mapWidth, cfg.mapHeight);
 
+    if (this.hasSprite(SPRITE_KEYS.outdoorGround)) {
+      this.groundTileSprite = this.add
+        .tileSprite(0, 0, cfg.mapWidth, cfg.mapHeight, SPRITE_KEYS.outdoorGround)
+        .setOrigin(0, 0)
+        .setTileScale(0.5, 0.5)
+        .setTint(0x9ab3c9)
+        .setDepth(-1);
+    }
+
     this.floorGfx = this.add.graphics().setDepth(0);
     this.worldGfx = this.add.graphics().setDepth(5);
     this.fxGfx = this.add.graphics().setDepth(10);
+    this.atmoGfx = this.add.graphics().setScrollFactor(0).setDepth(18);
 
     this.promptLabel = this.add
       .text(0, 0, '', {
@@ -373,12 +419,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
       .setVisible(false);
 
     this.safeZoneLabel = this.add
-      .text(this.extractX, this.extractY + 34, '撤離安全區（敵人禁入）', {
+      .text(this.extractX, this.extractY + 46, '撤離安全區（敵人禁入）', {
         fontFamily: 'Noto Sans TC, sans-serif',
         fontSize: '12px',
         fontStyle: 'bold',
         color: '#6ee7b7',
-        backgroundColor: 'rgba(6,78,59,0.75)',
+        backgroundColor: 'rgba(6,78,59,0.82)',
         padding: { x: 6, y: 2 },
       })
       .setOrigin(0.5)
@@ -411,6 +457,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private destroySpritePools(): void {
+    this.groundTileSprite?.destroy();
+    this.groundTileSprite = null;
+    this.beaconSprite?.destroy();
+    this.beaconSprite = null;
+    for (const img of this.staticPropSprites) img.destroy();
+    this.staticPropSprites = [];
     this.playerSprite?.destroy();
     this.playerSprite = null;
     for (const img of this.crateSpritePool) img.destroy();
@@ -420,9 +472,80 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private initSpritePools(): void {
-    this.destroySpritePools();
+    this.beaconSprite?.destroy();
+    this.beaconSprite = null;
+    for (const img of this.staticPropSprites) img.destroy();
+    this.staticPropSprites = [];
+    this.playerSprite?.destroy();
+    this.playerSprite = null;
+    for (const img of this.crateSpritePool) img.destroy();
+    this.crateSpritePool = [];
+    for (const img of this.enemySpritePool) img.destroy();
+    this.enemySpritePool = [];
+
     const cfg = this.worldState.sliceCfg;
 
+    // 1. Ruin Wall Cover Sprites (exact SLICE_COVERS collision rects unchanged!)
+    if (this.hasSprite(SPRITE_KEYS.ruinWall)) {
+      SLICE_COVERS.forEach((c, idx) => {
+        if (c.h > c.w) {
+          // Tall vertical cover: stack 2 ruin segments cleanly inside the exact collision box
+          const segW = c.w + 24;
+          const segH = Math.round(c.h * 0.64);
+          const yTop = c.y + c.h * 0.42;
+          const yBot = c.y + c.h * 0.94;
+          for (const [segIdx, sy] of [
+            [0, yTop],
+            [1, yBot],
+          ] as Array<[number, number]>) {
+            const spr = this.add
+              .image(c.x + c.w * 0.5, sy, SPRITE_KEYS.ruinWall)
+              .setOrigin(0.5, 0.78)
+              .setDisplaySize(segW, segH)
+              .setFlipX((idx + segIdx) % 2 === 1)
+              .setDepth(6 + sy * 0.001);
+            this.staticPropSprites.push(spr);
+          }
+        } else {
+          const dispW = c.w + 18;
+          const dispH = Math.max(c.h + 26, Math.round(dispW * 0.66));
+          const anchorY = c.y + c.h * 0.96;
+          const spr = this.add
+            .image(c.x + c.w * 0.5, anchorY, SPRITE_KEYS.ruinWall)
+            .setOrigin(0.5, 0.8)
+            .setDisplaySize(dispW, dispH)
+            .setFlipX(idx % 2 === 1)
+            .setDepth(6 + anchorY * 0.001);
+          this.staticPropSprites.push(spr);
+        }
+      });
+    }
+
+    // 2. Decorative Dead Trees in Outer Snow Pockets (non-blocking visual props)
+    if (this.hasSprite(SPRITE_KEYS.deadTree)) {
+      const tSpec = SPRITE_DISPLAY.deadTree;
+      for (const spot of DEAD_TREE_SPOTS) {
+        const spr = this.add
+          .image(spot.x, spot.y, SPRITE_KEYS.deadTree)
+          .setOrigin(tSpec.originX, tSpec.originY)
+          .setDisplaySize(tSpec.width * spot.scale, tSpec.height * spot.scale)
+          .setFlipX(spot.flipX)
+          .setDepth(6 + spot.y * 0.001);
+        this.staticPropSprites.push(spr);
+      }
+    }
+
+    // 3. Extraction Circle Center Beacon Sprite
+    if (this.hasSprite(SPRITE_KEYS.beacon)) {
+      const bSpec = SPRITE_DISPLAY.beacon;
+      this.beaconSprite = this.add
+        .image(this.extractX, this.extractY, SPRITE_KEYS.beacon)
+        .setOrigin(bSpec.originX, bSpec.originY)
+        .setDisplaySize(bSpec.width, bSpec.height)
+        .setDepth(6 + this.extractY * 0.001);
+    }
+
+    // 4. Player, Crate & Enemy Pools
     if (this.hasSprite(SPRITE_KEYS.player)) {
       this.playerSprite = this.add
         .image(this.px, this.py, SPRITE_KEYS.player)
@@ -1368,11 +1491,17 @@ export class SliceExpeditionScene extends Phaser.Scene {
     const H = cfg.mapHeight;
     g.clear();
 
-    // Parameterized darker cold gray-blue snowy backdrop (v0.5)
-    g.fillStyle(cfg.outdoorFloorColor, 1);
-    g.fillRect(0, 0, W, H);
+    const hasGroundTex = this.hasSprite(SPRITE_KEYS.outdoorGround);
+    const hasRuinTex = this.hasSprite(SPRITE_KEYS.ruinWall);
+    const hasTreeTex = this.hasSprite(SPRITE_KEYS.deadTree);
 
-    g.lineStyle(1, cfg.outdoorGridColor, 0.55);
+    if (!hasGroundTex) {
+      // Automatic fallback to parameterized cold gray-blue snowy backdrop
+      g.fillStyle(cfg.outdoorFloorColor, 1);
+      g.fillRect(0, 0, W, H);
+    }
+
+    g.lineStyle(1, cfg.outdoorGridColor, hasGroundTex ? 0.14 : 0.55);
     for (let x = 28; x < W - 28; x += 64) g.lineBetween(x, 28, x, H - 28);
     for (let y = 28; y < H - 28; y += 64) g.lineBetween(28, y, W - 28, y);
 
@@ -1385,37 +1514,88 @@ export class SliceExpeditionScene extends Phaser.Scene {
     g.lineStyle(2, cfg.outdoorCoverRimColor, 0.42);
     g.strokeRect(28, 28, W - 56, H - 56);
 
-    // 3/4 Top-down Cover Blocks
+    // Decorative Dead Tree Ground Shadows
+    if (hasTreeTex) {
+      const tSpec = SPRITE_DISPLAY.deadTree;
+      for (const spot of DEAD_TREE_SPOTS) {
+        g.fillStyle(0x020617, 0.48);
+        g.fillEllipse(
+          spot.x,
+          spot.y + tSpec.shadowOffsetY,
+          tSpec.shadowW * spot.scale,
+          tSpec.shadowH * spot.scale,
+        );
+      }
+    }
+
+    // 3/4 Top-down Cover Blocks (ground shadow when using ruin-wall sprites, or full procedural fallback)
     for (const c of SLICE_COVERS) {
-      g.fillStyle(cfg.outdoorCoverShadowColor, 0.62);
-      g.fillRoundedRect(c.x + 6, c.y + 8, c.w, c.h, 10);
-      g.fillStyle(cfg.outdoorCoverBaseColor, 1);
-      g.fillRoundedRect(c.x, c.y, c.w, c.h, 10);
-      g.fillStyle(cfg.outdoorCoverTopColor, 1);
-      g.fillRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
-      g.lineStyle(2, cfg.outdoorCoverRimColor, 0.48);
-      g.strokeRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
+      if (hasRuinTex) {
+        g.fillStyle(0x020617, 0.52);
+        g.fillRoundedRect(c.x + 4, c.y + 8, c.w + 4, c.h + 4, 10);
+      } else {
+        g.fillStyle(cfg.outdoorCoverShadowColor, 0.62);
+        g.fillRoundedRect(c.x + 6, c.y + 8, c.w, c.h, 10);
+        g.fillStyle(cfg.outdoorCoverBaseColor, 1);
+        g.fillRoundedRect(c.x, c.y, c.w, c.h, 10);
+        g.fillStyle(cfg.outdoorCoverTopColor, 1);
+        g.fillRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
+        g.lineStyle(2, cfg.outdoorCoverRimColor, 0.48);
+        g.strokeRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
+      }
     }
   }
 
   private renderFrame(): void {
     const g = this.worldGfx;
     const fx = this.fxGfx;
+    const atmo = this.atmoGfx;
     g.clear();
     fx.clear();
+    atmo.clear();
 
     const sCfg = this.worldState.sliceCfg;
     const synergy = this.worldState.getLiveSynergy();
     const inColdFront = this.tripElapsedSec >= sCfg.coldFrontStartMin * 60;
+    const beaconPulse = 0.5 + 0.5 * Math.sin(this.tripElapsedSec * 3.0);
 
-    // 1. Extraction Pad + Safe Sanctuary Perimeter (Enemies CANNOT enter or attack inside!)
+    // 1. Extraction Pad + Safe Sanctuary Perimeter + Center Beacon Warm Aura (Enemies CANNOT enter or attack inside!)
     const safeR = this.getSafeZoneRadius();
-    g.lineStyle(1.5, 0x34d399, 0.38);
+    if (sCfg.enableBeaconAura) {
+      // Warm orange-amber beacon glow radiating over extraction safe zone
+      g.fillStyle(0xf97316, 0.08 + beaconPulse * 0.05);
+      g.fillCircle(this.extractX, this.extractY, sCfg.extractRadiusPx * (1.28 + beaconPulse * 0.08));
+      g.fillStyle(0xfbbf24, 0.12 + beaconPulse * 0.06);
+      g.fillCircle(this.extractX, this.extractY - 18, 42 + beaconPulse * 6);
+      g.lineStyle(2, 0xfbbf24, 0.32 + beaconPulse * 0.2);
+      g.strokeCircle(this.extractX, this.extractY, safeR + 4 + beaconPulse * 5);
+    }
+
+    g.lineStyle(1.5, 0x34d399, 0.42);
     g.strokeCircle(this.extractX, this.extractY, safeR);
     g.fillStyle(0x10b981, this.nearExtract ? 0.25 : 0.12);
     g.fillCircle(this.extractX, this.extractY, sCfg.extractRadiusPx);
-    g.lineStyle(2.5, 0x34d399, 0.9);
+    g.lineStyle(2.5, 0x34d399, 0.92);
     g.strokeCircle(this.extractX, this.extractY, sCfg.extractRadiusPx);
+
+    // Beacon shadow + warm lantern core glow (or procedural pillar fallback)
+    const bSpec = SPRITE_DISPLAY.beacon;
+    g.fillStyle(0x020617, 0.54);
+    g.fillEllipse(this.extractX, this.extractY + bSpec.shadowOffsetY, bSpec.shadowW, bSpec.shadowH);
+    if (this.hasSprite(SPRITE_KEYS.beacon)) {
+      if (sCfg.enableBeaconAura) {
+        fx.fillStyle(0xf97316, 0.2 + beaconPulse * 0.12);
+        fx.fillCircle(this.extractX, this.extractY - 46, 22 + beaconPulse * 5);
+        fx.fillStyle(0xfef08a, 0.34 + beaconPulse * 0.16);
+        fx.fillCircle(this.extractX, this.extractY - 46, 10 + beaconPulse * 2);
+      }
+    } else {
+      g.fillStyle(0x334155, 1);
+      g.fillRoundedRect(this.extractX - 7, this.extractY - 24, 14, 24, 4);
+      g.fillStyle(0xf97316, 0.95);
+      g.fillCircle(this.extractX, this.extractY - 26, 9 + beaconPulse * 1.5);
+    }
+
     this.safeZoneLabel.setText(
       this.spawnSafeSec > 0
         ? `安全區 · 出生保護 ${this.spawnSafeSec.toFixed(1)}s`
@@ -1703,21 +1883,95 @@ export class SliceExpeditionScene extends Phaser.Scene {
       fx.fillCircle(pt.x, pt.y, pt.size);
     }
 
-    // Cold Front icy screen-edge frost vignette & Hurt flash (viewport-aligned)
+    // 8. Parameterized Atmosphere Layer: Vignette + Progressive Cold Front Fog & Cold Tint (v1.0)
     const cam = this.cameras.main;
-    if (inColdFront) {
-      fx.lineStyle(18, 0x38bdf8, 0.25);
-      fx.strokeRect(cam.scrollX + 9, cam.scrollY + 9, 1280 - 18, 720 - 18);
+    const vw = 1280;
+    const vh = 720;
+
+    if (sCfg.enableVignette) {
+      // Soft dark-navy screen edge vignette (purely atmospheric, never obscures combat center)
+      const vBands: Array<[number, number]> = [
+        [92, 0.06],
+        [58, 0.08],
+        [34, 0.12],
+        [16, 0.17],
+      ];
+      for (const [bw, a] of vBands) {
+        atmo.lineStyle(bw, 0x030914, a);
+        atmo.strokeRect(bw * 0.5, bw * 0.5, vw - bw, vh - bw);
+      }
     }
+
+    if (sCfg.enableColdFrontFog) {
+      const warnSec = sCfg.expeditionTargetMin * 60;
+      const coldSec = sCfg.coldFrontStartMin * 60;
+      let fogLevel = 0;
+      if (this.tripElapsedSec >= coldSec) {
+        const ramp = Math.min(1, (this.tripElapsedSec - coldSec) / 45);
+        fogLevel = 0.55 + ramp * 0.35;
+      } else if (this.tripElapsedSec >= warnSec) {
+        const frac = (this.tripElapsedSec - warnSec) / Math.max(1, coldSec - warnSec);
+        fogLevel = 0.16 + frac * 0.36;
+      } else if (this.tripElapsedSec >= warnSec * 0.7) {
+        const frac = (this.tripElapsedSec - warnSec * 0.7) / Math.max(1, warnSec * 0.3);
+        fogLevel = frac * 0.14;
+      }
+
+      if (fogLevel > 0.01) {
+        // Cool deep-blue atmospheric shift across screen
+        atmo.fillStyle(inColdFront ? 0x0c3a5e : 0x12324f, fogLevel * (inColdFront ? 0.24 : 0.13));
+        atmo.fillRect(0, 0, vw, vh);
+
+        // Layered icy frost-fog banks hugging edges & drifting slowly across screen
+        const drift1 = Math.sin(this.tripElapsedSec * 0.55) * 48;
+        const drift2 = Math.cos(this.tripElapsedSec * 0.42) * 56;
+        const fogBands: Array<[number, number]> = [
+          [165, 0.11 * fogLevel],
+          [110, 0.16 * fogLevel],
+          [62, 0.22 * fogLevel],
+          [24, 0.32 * fogLevel],
+        ];
+        for (const [bw, a] of fogBands) {
+          atmo.lineStyle(bw, 0x7dd3fc, a);
+          atmo.strokeRect(bw * 0.5, bw * 0.5, vw - bw, vh - bw);
+        }
+
+        // Drifting volumetric mist wisps during Warning / Cold Front
+        if (fogLevel > 0.2) {
+          const wispAlpha = (fogLevel - 0.15) * 0.16;
+          atmo.fillStyle(0xbae6fd, wispAlpha);
+          atmo.fillEllipse(210 + drift1, 130, 440, 150);
+          atmo.fillEllipse(1060 - drift2, 160, 480, 165);
+          atmo.fillEllipse(280 - drift2, 620, 500, 175);
+          atmo.fillEllipse(980 + drift1, 610, 460, 160);
+        }
+
+        // Extra blizzard streaks when Cold Front is actively biting
+        if (inColdFront) {
+          atmo.lineStyle(1.8, 0xe0f2fe, 0.32 * fogLevel);
+          const tShift = (this.tripElapsedSec * 360) % vw;
+          for (let k = 0; k < 18; k++) {
+            const sx = ((k * 97 - tShift) % vw + vw) % vw;
+            const sy = ((k * 53 + this.tripElapsedSec * 140) % vh + vh) % vh;
+            atmo.lineBetween(sx, sy, sx - 28, sy + 14);
+          }
+        }
+      }
+    } else if (inColdFront) {
+      // Minimal indicator border if fog is toggled off in Parameter Table
+      fx.lineStyle(12, 0x38bdf8, 0.22);
+      fx.strokeRect(cam.scrollX + 6, cam.scrollY + 6, vw - 12, vh - 12);
+    }
+
     if (this.hurtFlashSec > 0) {
-      fx.lineStyle(24, 0xf43f5e, (this.hurtFlashSec / 0.28) * 0.36);
-      fx.strokeRect(cam.scrollX + 12, cam.scrollY + 12, 1280 - 24, 720 - 24);
+      atmo.lineStyle(24, 0xf43f5e, (this.hurtFlashSec / 0.28) * 0.38);
+      atmo.strokeRect(12, 12, vw - 24, vh - 24);
     }
 
     // Prompts & Banner
     if (this.nearExtract && this.tripElapsedSec > 2.5) {
       this.promptLabel
-        .setPosition(this.extractX, this.extractY - 52)
+        .setPosition(this.extractX, this.extractY - 76)
         .setText('[E] 撤離回基地並自動倒貨')
         .setVisible(true);
     } else if (this.nearCrate) {
