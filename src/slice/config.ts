@@ -61,6 +61,16 @@ export interface SliceConfig {
 
   // Debug UI Toggle (default OFF in v0.3.1+)
   showDebugFastForward: boolean;
+
+  // Outdoor Art & Palette Parameters (v0.5 visual-only, zero gameplay effect)
+  outdoorFloorColor: number; // 冷灰藍雪地底色
+  outdoorGridColor: number;
+  outdoorWallColor: number;
+  outdoorCoverShadowColor: number;
+  outdoorCoverBaseColor: number;
+  outdoorCoverTopColor: number;
+  outdoorCoverRimColor: number;
+  outdoorSnowParticleCount: number;
 }
 
 export const DEFAULT_SLICE_CONFIG: SliceConfig = {
@@ -108,6 +118,16 @@ export const DEFAULT_SLICE_CONFIG: SliceConfig = {
   beaconMaxColdMitigationPct: 0.45,
 
   showDebugFastForward: false,
+
+  // Parameterized cold gray-blue snowy apocalyptic tone (v0.5)
+  outdoorFloorColor: 0x0a131e,
+  outdoorGridColor: 0x162638,
+  outdoorWallColor: 0x14202e,
+  outdoorCoverShadowColor: 0x040911,
+  outdoorCoverBaseColor: 0x132030,
+  outdoorCoverTopColor: 0x223447,
+  outdoorCoverRimColor: 0x6ba3c4,
+  outdoorSnowParticleCount: 44,
 };
 
 /** 6 Finished Product Definitions (from 8 Frozen Scrap types in SCRAP_CATALOG) */

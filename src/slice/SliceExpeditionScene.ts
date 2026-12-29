@@ -141,6 +141,30 @@ const CRATE_SPOTS = [
   { x: 1410, y: 800 },
 ];
 
+const SPRITE_KEYS = {
+  player: 'slice_player',
+  crawler: 'slice_crawler',
+  shooter: 'slice_shooter',
+  lootCrate: 'slice_loot_crate',
+} as const;
+
+/** Exact aspect-ratio display sizes (exported PNGs in public/assets/ are <= 2.0x these values) */
+const SPRITE_DISPLAY = {
+  player: { width: 32, height: 64, originX: 0.5, originY: 0.72, shadowW: 38, shadowH: 15, shadowOffsetY: 13 },
+  crawler: { width: 45, height: 48, originX: 0.5, originY: 0.62, shadowW: 44, shadowH: 17, shadowOffsetY: 13 },
+  shooter: { width: 46, height: 66, originX: 0.5, originY: 0.72, shadowW: 44, shadowH: 17, shadowOffsetY: 14 },
+  lootCrate: { width: 56, height: 50, originX: 0.5, originY: 0.58, shadowW: 54, shadowH: 20, shadowOffsetY: 14 },
+} as const;
+
+interface SnowFlake {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+}
+
 export class SliceExpeditionScene extends Phaser.Scene {
   public worldState!: SliceWorldState;
   public intentCtrl!: IntentController;
@@ -159,6 +183,8 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private muzzleFlashSec = 0;
   private recoilOffset = 0;
   private isSprinting = false;
+  private playerBobPhase = 0;
+  private playerMoving = false;
 
   // Weapon runtime
   private weaponId: WeaponId = 'rifle';
@@ -187,6 +213,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private enemies: SliceEnemy[] = [];
   private projectiles: Projectile[] = [];
   private particles: Particle[] = [];
+  private snowFlakes: SnowFlake[] = [];
   private floats: FloatingText[] = [];
   private nextId = 1;
   private screenShakeSec = 0;
@@ -194,10 +221,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
   private nearCrate: ScrapCrate | null = null;
   private nearExtract = false;
 
-  // Graphics
+  // Graphics & Pooled Sprites (v0.5)
   private floorGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
+  private failedTextures = new Set<string>();
+  private playerSprite: Phaser.GameObjects.Image | null = null;
+  private crateSpritePool: Phaser.GameObjects.Image[] = [];
+  private enemySpritePool: Phaser.GameObjects.Image[] = [];
   private floatPool: Phaser.GameObjects.Text[] = [];
   private promptLabel!: Phaser.GameObjects.Text;
   private safeZoneLabel!: Phaser.GameObjects.Text;
@@ -218,6 +249,31 @@ export class SliceExpeditionScene extends Phaser.Scene {
     };
   }
 
+  public preload(): void {
+    this.load.on(Phaser.Loader.Events.FILE_LOAD_ERROR, (file: Phaser.Loader.File) => {
+      this.failedTextures.add(file.key);
+    });
+
+    const manifest: Array<[string, string]> = [
+      [SPRITE_KEYS.player, '/assets/player.png'],
+      [SPRITE_KEYS.crawler, '/assets/crawler.png'],
+      [SPRITE_KEYS.shooter, '/assets/shooter.png'],
+      [SPRITE_KEYS.lootCrate, '/assets/loot-crate.png'],
+    ];
+    for (const [key, url] of manifest) {
+      if (!this.textures.exists(key)) {
+        this.load.image(key, url);
+      }
+    }
+  }
+
+  private hasSprite(key: string): boolean {
+    if (this.failedTextures.has(key)) return false;
+    if (!this.textures.exists(key)) return false;
+    const tex = this.textures.get(key);
+    return Boolean(tex && tex.key !== '__MISSING');
+  }
+
   public getSafeZoneRadius(): number {
     return this.worldState.sliceCfg.extractRadiusPx + 24;
   }
@@ -231,6 +287,25 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
   public getPlayerPosition(): { x: number; y: number } {
     return { x: this.px, y: this.py };
+  }
+
+  public getVisualDebugState(): {
+    fps: number;
+    enemiesAlive: number;
+    cratesRemaining: number;
+    spritesReady: Record<string, boolean>;
+  } {
+    return {
+      fps: Math.round((this.game?.loop?.actualFps ?? 0) * 10) / 10,
+      enemiesAlive: this.enemies.length,
+      cratesRemaining: this.crates.filter((c) => !c.looted).length,
+      spritesReady: {
+        player: this.hasSprite(SPRITE_KEYS.player),
+        crawler: this.hasSprite(SPRITE_KEYS.crawler),
+        shooter: this.hasSprite(SPRITE_KEYS.shooter),
+        lootCrate: this.hasSprite(SPRITE_KEYS.lootCrate),
+      },
+    };
   }
 
   public initData(
@@ -326,10 +401,78 @@ export class SliceExpeditionScene extends Phaser.Scene {
     window.addEventListener('keydown', this.handleKeyH);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       window.removeEventListener('keydown', this.handleKeyH);
+      this.destroySpritePools();
     });
 
     this.drawMapFloor();
+    this.initSnowFlakes();
+    this.initSpritePools();
     this.initTripEntities();
+  }
+
+  private destroySpritePools(): void {
+    this.playerSprite?.destroy();
+    this.playerSprite = null;
+    for (const img of this.crateSpritePool) img.destroy();
+    this.crateSpritePool = [];
+    for (const img of this.enemySpritePool) img.destroy();
+    this.enemySpritePool = [];
+  }
+
+  private initSpritePools(): void {
+    this.destroySpritePools();
+    const cfg = this.worldState.sliceCfg;
+
+    if (this.hasSprite(SPRITE_KEYS.player)) {
+      this.playerSprite = this.add
+        .image(this.px, this.py, SPRITE_KEYS.player)
+        .setOrigin(SPRITE_DISPLAY.player.originX, SPRITE_DISPLAY.player.originY)
+        .setDisplaySize(SPRITE_DISPLAY.player.width, SPRITE_DISPLAY.player.height)
+        .setDepth(6.5);
+    }
+
+    if (this.hasSprite(SPRITE_KEYS.lootCrate)) {
+      for (let i = 0; i < cfg.crateCount; i++) {
+        const img = this.add
+          .image(-999, -999, SPRITE_KEYS.lootCrate)
+          .setOrigin(SPRITE_DISPLAY.lootCrate.originX, SPRITE_DISPLAY.lootCrate.originY)
+          .setDisplaySize(SPRITE_DISPLAY.lootCrate.width, SPRITE_DISPLAY.lootCrate.height)
+          .setDepth(6)
+          .setVisible(false);
+        this.crateSpritePool.push(img);
+      }
+    }
+
+    // Pre-allocate enemy sprite pool up to maxConcurrentEnemies (zero churn during combat)
+    const fallbackEnemyKey = this.hasSprite(SPRITE_KEYS.crawler)
+      ? SPRITE_KEYS.crawler
+      : this.hasSprite(SPRITE_KEYS.shooter)
+        ? SPRITE_KEYS.shooter
+        : null;
+    if (fallbackEnemyKey) {
+      for (let i = 0; i < cfg.maxConcurrentEnemies; i++) {
+        const img = this.add
+          .image(-999, -999, fallbackEnemyKey)
+          .setDepth(6)
+          .setVisible(false);
+        this.enemySpritePool.push(img);
+      }
+    }
+  }
+
+  private initSnowFlakes(): void {
+    const cfg = this.worldState.sliceCfg;
+    this.snowFlakes = [];
+    for (let i = 0; i < cfg.outdoorSnowParticleCount; i++) {
+      this.snowFlakes.push({
+        x: Math.random() * cfg.mapWidth,
+        y: Math.random() * cfg.mapHeight,
+        vx: -26 - Math.random() * 28,
+        vy: 18 + Math.random() * 24,
+        size: 1.2 + Math.random() * 1.6,
+        alpha: 0.22 + Math.random() * 0.35,
+      });
+    }
   }
 
   private initTripEntities(): void {
@@ -548,14 +691,18 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
     // Move & Sprint
     const moveMag = Math.hypot(intent.moveVector.x, intent.moveVector.y);
-    this.isSprinting = intent.sprint && moveMag > 0.08;
-    if (moveMag > 0.08) {
+    this.playerMoving = moveMag > 0.08;
+    this.isSprinting = intent.sprint && this.playerMoving;
+    if (this.playerMoving) {
+      this.playerBobPhase += dt * (this.isSprinting ? 17 : 12);
       const speed = cCfg.playerMoveSpeedPx * (this.isSprinting ? cCfg.sprintSpeedMultiplier : 1);
       this.px += intent.moveVector.x * speed * dt;
       this.py += intent.moveVector.y * speed * dt;
       const res = this.resolveCircle(this.px, this.py, cCfg.playerRadiusPx);
       this.px = res.x;
       this.py = res.y;
+    } else {
+      this.playerBobPhase = 0;
     }
 
     if (intent.hasAim) {
@@ -1075,6 +1222,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
   }
 
   private stepFx(dt: number): void {
+    const cfg = this.worldState.sliceCfg;
+    for (let i = 0; i < this.snowFlakes.length; i++) {
+      const sf = this.snowFlakes[i];
+      sf.x += sf.vx * dt;
+      sf.y += sf.vy * dt;
+      if (sf.x < 0) sf.x += cfg.mapWidth;
+      if (sf.y > cfg.mapHeight) sf.y -= cfg.mapHeight;
+    }
     this.particles = this.particles.filter((pt) => {
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
@@ -1213,31 +1368,32 @@ export class SliceExpeditionScene extends Phaser.Scene {
     const H = cfg.mapHeight;
     g.clear();
 
-    g.fillStyle(0x0d1a2b, 1);
+    // Parameterized darker cold gray-blue snowy backdrop (v0.5)
+    g.fillStyle(cfg.outdoorFloorColor, 1);
     g.fillRect(0, 0, W, H);
 
-    g.lineStyle(1, 0x1b314a, 0.55);
+    g.lineStyle(1, cfg.outdoorGridColor, 0.55);
     for (let x = 28; x < W - 28; x += 64) g.lineBetween(x, 28, x, H - 28);
     for (let y = 28; y < H - 28; y += 64) g.lineBetween(28, y, W - 28, y);
 
     // Outer perimeter wall
-    g.fillStyle(0x1e293b, 1);
+    g.fillStyle(cfg.outdoorWallColor, 1);
     g.fillRect(0, 0, W, 28);
     g.fillRect(0, H - 28, W, 28);
     g.fillRect(0, 0, 28, H);
     g.fillRect(W - 28, 0, 28, H);
-    g.lineStyle(2, 0x38bdf8, 0.45);
+    g.lineStyle(2, cfg.outdoorCoverRimColor, 0.42);
     g.strokeRect(28, 28, W - 56, H - 56);
 
     // 3/4 Top-down Cover Blocks
     for (const c of SLICE_COVERS) {
-      g.fillStyle(0x060b14, 0.55);
+      g.fillStyle(cfg.outdoorCoverShadowColor, 0.62);
       g.fillRoundedRect(c.x + 6, c.y + 8, c.w, c.h, 10);
-      g.fillStyle(0x162436, 1);
+      g.fillStyle(cfg.outdoorCoverBaseColor, 1);
       g.fillRoundedRect(c.x, c.y, c.w, c.h, 10);
-      g.fillStyle(0x283e58, 1);
+      g.fillStyle(cfg.outdoorCoverTopColor, 1);
       g.fillRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
-      g.lineStyle(2, 0x7dd3fc, 0.45);
+      g.lineStyle(2, cfg.outdoorCoverRimColor, 0.48);
       g.strokeRoundedRect(c.x + 2, c.y - 6, c.w - 4, c.h - 5, 9);
     }
   }
@@ -1279,22 +1435,51 @@ export class SliceExpeditionScene extends Phaser.Scene {
       g.strokePath();
     }
 
-    // 2. Frozen Scrap Crates
-    for (const c of this.crates) {
-      if (c.looted) {
-        g.fillStyle(0x1e293b, 0.55);
-        g.fillRoundedRect(c.x - 16, c.y - 14, 32, 28, 6);
-        continue;
+    // 2. Frozen Scrap Crates (v0.5 sprite + shadow + automatic procedural fallback)
+    const hasCrateSprite = this.hasSprite(SPRITE_KEYS.lootCrate) && this.crateSpritePool.length >= this.crates.length;
+    for (let i = 0; i < this.crates.length; i++) {
+      const c = this.crates[i];
+      const spec = SPRITE_DISPLAY.lootCrate;
+
+      // Ground elliptical shadow
+      g.fillStyle(0x020617, c.looted ? 0.28 : 0.52);
+      g.fillEllipse(c.x, c.y + spec.shadowOffsetY, spec.shadowW, spec.shadowH);
+
+      if (hasCrateSprite) {
+        const img = this.crateSpritePool[i];
+        if (!c.looted) {
+          g.fillStyle(0x22d3ee, this.nearCrate === c ? 0.24 : 0.13);
+          g.fillEllipse(c.x, c.y + 4, spec.width * 1.15, spec.height * 0.75);
+        }
+        const hoverScale = !c.looted && this.nearCrate === c ? 1.06 + Math.sin(this.tripElapsedSec * 6) * 0.025 : 1.0;
+        img
+          .setVisible(true)
+          .setPosition(c.x, c.y + 2)
+          .setDisplaySize(spec.width * hoverScale, spec.height * hoverScale)
+          .setDepth(6 + c.y * 0.001)
+          .setAlpha(c.looted ? 0.34 : 1.0);
+        if (c.looted) img.setTint(0x475569);
+        else img.clearTint();
+      } else {
+        // Legacy procedural fallback
+        if (c.looted) {
+          g.fillStyle(0x1e293b, 0.55);
+          g.fillRoundedRect(c.x - 16, c.y - 14, 32, 28, 6);
+          continue;
+        }
+        g.fillStyle(0x38bdf8, 0.16);
+        g.fillCircle(c.x, c.y, 28);
+        g.fillStyle(0x0c4a6e, 1);
+        g.fillRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
+        g.lineStyle(2, 0x7dd3fc, 1);
+        g.strokeRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
+        g.lineStyle(2, 0xe0f2fe, 0.9);
+        g.lineBetween(c.x - 6, c.y, c.x + 6, c.y);
+        g.lineBetween(c.x, c.y - 6, c.x, c.y + 6);
       }
-      g.fillStyle(0x38bdf8, 0.16);
-      g.fillCircle(c.x, c.y, 28);
-      g.fillStyle(0x0c4a6e, 1);
-      g.fillRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
-      g.lineStyle(2, 0x7dd3fc, 1);
-      g.strokeRoundedRect(c.x - 17, c.y - 15, 34, 30, 7);
-      g.lineStyle(2, 0xe0f2fe, 0.9);
-      g.lineBetween(c.x - 6, c.y, c.x + 6, c.y);
-      g.lineBetween(c.x, c.y - 6, c.x, c.y + 6);
+    }
+    for (let i = this.crates.length; i < this.crateSpritePool.length; i++) {
+      this.crateSpritePool[i].setVisible(false);
     }
 
     // 3. Enemy Ground Scrap Drops
@@ -1337,82 +1522,172 @@ export class SliceExpeditionScene extends Phaser.Scene {
       }
     }
 
-    // 5. Enemies (Cold + Glowing Eyes)
+    // 5. Enemies (v0.5 sprites + shadows + flip + bob + white hit flash + fallback)
+    const hasCrawlerSprite = this.hasSprite(SPRITE_KEYS.crawler);
+    const hasShooterSprite = this.hasSprite(SPRITE_KEYS.shooter);
+    let poolIdx = 0;
+
     for (const e of this.enemies) {
       const flash = e.hitFlashSec > 0;
       const cos = Math.cos(e.facing);
       const sin = Math.sin(e.facing);
       const perpX = -sin;
       const perpY = cos;
-      g.fillStyle(0x030712, 0.5);
-      g.fillEllipse(e.x, e.y + e.radius * 0.65, e.radius * 2, e.radius * 1.1);
+      const spec = e.kind === 'crawler' ? SPRITE_DISPLAY.crawler : SPRITE_DISPLAY.shooter;
+      const key = e.kind === 'crawler' ? SPRITE_KEYS.crawler : SPRITE_KEYS.shooter;
+      const useSprite =
+        (e.kind === 'crawler' ? hasCrawlerSprite : hasShooterSprite) && poolIdx < this.enemySpritePool.length;
 
-      if (e.kind === 'crawler') {
-        g.fillStyle(flash ? 0xffffff : 0x164e63, 1);
-        g.fillCircle(e.x, e.y, e.radius);
-        g.lineStyle(2, flash ? 0xffffff : e.windingUp ? 0xf43f5e : 0x22d3ee, 1);
-        g.strokeCircle(e.x, e.y, e.radius);
-        g.fillStyle(e.windingUp ? 0xfb7185 : 0x67e8f9, 1);
-        g.fillCircle(e.x + cos * 8 + perpX * 5, e.y + sin * 8 + perpY * 5, 3);
-        g.fillCircle(e.x + cos * 8 - perpX * 5, e.y + sin * 8 - perpY * 5, 3);
-      } else {
-        if (e.windingUp) {
-          g.lineStyle(1.5, 0x38bdf8, 0.45);
-          g.lineBetween(e.x, e.y, this.px, this.py);
+      // Translucent elliptical ground shadow sized to sprite
+      const bobY = Math.sin(this.tripElapsedSec * (e.kind === 'crawler' ? 11 : 7.5) + e.id * 1.9) * 2.0;
+      const shadowScale = 1.0 - bobY * 0.025;
+      g.fillStyle(0x020617, 0.54);
+      g.fillEllipse(e.x, e.y + spec.shadowOffsetY, spec.shadowW * shadowScale, spec.shadowH * shadowScale);
+
+      if (e.kind === 'shooter' && e.windingUp) {
+        g.lineStyle(1.6, 0x38bdf8, 0.52);
+        g.lineBetween(e.x, e.y - 10, this.px, this.py - 8);
+      }
+
+      if (useSprite) {
+        const img = this.enemySpritePool[poolIdx++];
+        if (img.texture.key !== key) img.setTexture(key);
+        const windScaleX = e.kind === 'crawler' && e.windingUp ? 1.1 : 1.0;
+        const windScaleY = e.kind === 'crawler' && e.windingUp ? 0.92 : 1.0;
+        img
+          .setVisible(true)
+          .setOrigin(spec.originX, spec.originY)
+          .setPosition(e.x, e.y + bobY)
+          .setDisplaySize(spec.width * windScaleX, spec.height * windScaleY)
+          .setFlipX(cos > 0) // Source crawler & shooter naturally face left
+          .setDepth(6 + e.y * 0.001);
+
+        if (flash) {
+          img.setTintFill(0xffffff);
+        } else if (e.windingUp) {
+          img.setTint(e.kind === 'crawler' ? 0xffb4c0 : 0xb8f3ff);
+        } else {
+          img.clearTint();
         }
-        g.fillStyle(flash ? 0xffffff : 0x1e1b4b, 1);
-        g.fillRoundedRect(e.x - e.radius, e.y - e.radius, e.radius * 2, e.radius * 2, 10);
-        g.lineStyle(2, flash ? 0xffffff : 0x818cf8, 1);
-        g.strokeRoundedRect(e.x - e.radius, e.y - e.radius, e.radius * 2, e.radius * 2, 10);
-        g.fillStyle(e.windingUp ? 0xfef08a : 0x38bdf8, 1);
-        g.fillCircle(e.x + cos * 9 + perpX * 6, e.y + sin * 9 + perpY * 6, 3);
-        g.fillCircle(e.x + cos * 9 - perpX * 6, e.y + sin * 9 - perpY * 6, 3);
+      } else {
+        // Legacy procedural fallback
+        if (e.kind === 'crawler') {
+          g.fillStyle(flash ? 0xffffff : 0x164e63, 1);
+          g.fillCircle(e.x, e.y, e.radius);
+          g.lineStyle(2, flash ? 0xffffff : e.windingUp ? 0xf43f5e : 0x22d3ee, 1);
+          g.strokeCircle(e.x, e.y, e.radius);
+          g.fillStyle(e.windingUp ? 0xfb7185 : 0x67e8f9, 1);
+          g.fillCircle(e.x + cos * 8 + perpX * 5, e.y + sin * 8 + perpY * 5, 3);
+          g.fillCircle(e.x + cos * 8 - perpX * 5, e.y + sin * 8 - perpY * 5, 3);
+        } else {
+          g.fillStyle(flash ? 0xffffff : 0x1e1b4b, 1);
+          g.fillRoundedRect(e.x - e.radius, e.y - e.radius, e.radius * 2, e.radius * 2, 10);
+          g.lineStyle(2, flash ? 0xffffff : 0x818cf8, 1);
+          g.strokeRoundedRect(e.x - e.radius, e.y - e.radius, e.radius * 2, e.radius * 2, 10);
+          g.fillStyle(e.windingUp ? 0xfef08a : 0x38bdf8, 1);
+          g.fillCircle(e.x + cos * 9 + perpX * 6, e.y + sin * 9 + perpY * 6, 3);
+          g.fillCircle(e.x + cos * 9 - perpX * 6, e.y + sin * 9 - perpY * 6, 3);
+        }
       }
 
       if (e.hp < e.maxHp) {
-        g.fillStyle(0x0b121c, 0.85);
-        g.fillRect(e.x - 16, e.y - e.radius - 10, 32, 5);
-        g.fillStyle(e.kind === 'crawler' ? 0x22d3ee : 0x818cf8, 1);
-        g.fillRect(e.x - 16, e.y - e.radius - 10, 32 * Math.max(0, e.hp / e.maxHp), 5);
+        const barY = useSprite ? e.y - spec.height * spec.originY - 8 : e.y - e.radius - 10;
+        fx.fillStyle(0x0b121c, 0.88);
+        fx.fillRect(e.x - 18, barY, 36, 5);
+        fx.fillStyle(e.kind === 'crawler' ? 0x22d3ee : 0x818cf8, 1);
+        fx.fillRect(e.x - 18, barY, 36 * Math.max(0, e.hp / e.maxHp), 5);
       }
     }
+    for (let i = poolIdx; i < this.enemySpritePool.length; i++) {
+      this.enemySpritePool[i].setVisible(false);
+    }
 
-    // 6. Player (Warm amber suit)
+    // 6. Player (v0.5 sprite + shadow + horizontal flip + movement bob + white hit flash + aim barrel + fallback)
     const r = this.worldState.combatCfg.playerRadiusPx;
     const cos = Math.cos(this.aimAngle);
     const sin = Math.sin(this.aimAngle);
-    g.lineStyle(1.5, 0xfbbf24, 0.22);
-    g.lineBetween(this.px + cos * 24, this.py + sin * 24, this.px + cos * 240, this.py + sin * 240);
+    const pSpec = SPRITE_DISPLAY.player;
+    const playerBobY = this.playerMoving
+      ? Math.sin(this.playerBobPhase) * (this.isSprinting ? 2.6 : 1.8)
+      : 0;
+    const gunOriginY = this.py - 10 + playerBobY;
 
+    // Warm ground glow + aim sight line
+    g.lineStyle(1.5, 0xfbbf24, 0.24);
+    g.lineBetween(this.px + cos * 22, gunOriginY + sin * 22, this.px + cos * 240, gunOriginY + sin * 240);
     g.fillStyle(this.isSprinting ? 0xfbbf24 : 0xf97316, this.isSprinting ? 0.2 : 0.1);
-    g.fillCircle(this.px, this.py, r * 1.6);
-    g.fillStyle(0xd97706, 1);
-    g.fillCircle(this.px, this.py, r);
-    g.lineStyle(2.5, 0xfde68a, 1);
-    g.strokeCircle(this.px, this.py, r);
+    g.fillEllipse(this.px, this.py + pSpec.shadowOffsetY, pSpec.shadowW * 1.45, pSpec.shadowH * 1.45);
 
+    // Translucent elliptical ground shadow
+    const pShadowScale = 1.0 - playerBobY * 0.025;
+    g.fillStyle(0x020617, 0.56);
+    g.fillEllipse(
+      this.px,
+      this.py + pSpec.shadowOffsetY,
+      pSpec.shadowW * pShadowScale,
+      pSpec.shadowH * pShadowScale,
+    );
+
+    if (this.playerSprite && this.hasSprite(SPRITE_KEYS.player)) {
+      this.playerSprite
+        .setVisible(true)
+        .setPosition(this.px, this.py + playerBobY)
+        .setDisplaySize(pSpec.width, pSpec.height)
+        .setFlipX(cos < 0) // Source player naturally faces right
+        .setDepth(6 + this.py * 0.001);
+
+      if (this.hurtFlashSec > 0.14) {
+        this.playerSprite.setTintFill(0xffffff);
+      } else {
+        this.playerSprite.clearTint();
+      }
+    } else {
+      // Legacy procedural fallback
+      g.fillStyle(0xd97706, 1);
+      g.fillCircle(this.px, this.py, r);
+      g.lineStyle(2.5, 0xfde68a, 1);
+      g.strokeCircle(this.px, this.py, r);
+    }
+
+    // Directional aim barrel & muzzle flash (drawn above sprite in fxGfx so 360° aim stays razor-clear)
     const bLen = this.weaponId === 'rifle' ? 25 : 20;
-    g.lineStyle(this.weaponId === 'rifle' ? 5 : 7.5, 0xf8fafc, 1);
-    g.lineBetween(
-      this.px + cos * 8,
-      this.py + sin * 8,
+    fx.lineStyle(this.weaponId === 'rifle' ? 4 : 6.5, 0x0f172a, 0.9);
+    fx.lineBetween(
+      this.px + cos * 9,
+      gunOriginY + sin * 9,
+      this.px + cos * (bLen + 1 - this.recoilOffset),
+      gunOriginY + sin * (bLen + 1 - this.recoilOffset),
+    );
+    fx.lineStyle(this.weaponId === 'rifle' ? 2.4 : 4.2, 0xf8fafc, 0.95);
+    fx.lineBetween(
+      this.px + cos * 10,
+      gunOriginY + sin * 10,
       this.px + cos * (bLen - this.recoilOffset),
-      this.py + sin * (bLen - this.recoilOffset),
+      gunOriginY + sin * (bLen - this.recoilOffset),
     );
     if (this.muzzleFlashSec > 0) {
-      g.fillStyle(0xfef08a, 0.95);
-      g.fillCircle(this.px + cos * (bLen + 6), this.py + sin * (bLen + 6), this.weaponId === 'shotgun' ? 11 : 7);
+      fx.fillStyle(0xfef08a, 0.95);
+      fx.fillCircle(
+        this.px + cos * (bLen + 6),
+        gunOriginY + sin * (bLen + 6),
+        this.weaponId === 'shotgun' ? 11 : 7,
+      );
     }
     if (this.reloading) {
       const w = this.worldState.combatCfg.weapons[this.weaponId];
       const frac = Math.min(1, this.reloadElapsedSec / w.reloadSec);
-      g.lineStyle(3.5, 0xfbbf24, 0.9);
-      g.beginPath();
-      g.arc(this.px, this.py, r + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-      g.strokePath();
+      fx.lineStyle(3.5, 0xfbbf24, 0.92);
+      fx.beginPath();
+      fx.arc(this.px, this.py - 8, r + 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      fx.strokePath();
     }
 
-    // 7. Projectiles & Particles
+    // 7. Ambient Snow Particles, Projectiles & Impact Sparks
+    for (let i = 0; i < this.snowFlakes.length; i++) {
+      const sf = this.snowFlakes[i];
+      fx.fillStyle(0xdbeafe, sf.alpha);
+      fx.fillCircle(sf.x, sf.y, sf.size);
+    }
     for (const p of this.projectiles) {
       if (p.fromPlayer) {
         fx.lineStyle(p.radius * 0.9, p.color, 0.9);
@@ -1445,12 +1720,12 @@ export class SliceExpeditionScene extends Phaser.Scene {
     // Prompts & Banner
     if (this.nearExtract && this.tripElapsedSec > 2.5) {
       this.promptLabel
-        .setPosition(this.extractX, this.extractY - 46)
+        .setPosition(this.extractX, this.extractY - 52)
         .setText('[E] 撤離回基地並自動倒貨')
         .setVisible(true);
     } else if (this.nearCrate) {
       this.promptLabel
-        .setPosition(this.nearCrate.x, this.nearCrate.y - 36)
+        .setPosition(this.nearCrate.x, this.nearCrate.y - 42)
         .setText(`[E] 採集凍結料箱 (${this.nearCrate.items.length} 件)`)
         .setVisible(true);
     } else {

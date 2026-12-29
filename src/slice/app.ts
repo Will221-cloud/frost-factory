@@ -995,6 +995,16 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
             ? `${s.rifleMag}+${s.rifleReserve}`
             : `${s.shotgunMag}+${s.shotgunReserve}`;
       }
+
+      if (expScene) {
+        const dbg = expScene.getVisualDebugState();
+        stageEl.dataset.fps = String(dbg.fps);
+        stageEl.dataset.enemies = String(dbg.enemiesAlive);
+        stageEl.dataset.sprites = Object.entries(dbg.spritesReady)
+          .filter(([, ok]) => ok)
+          .map(([k]) => k)
+          .join(',');
+      }
     };
 
     const scene = new SliceExpeditionScene();
