@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "start": "node server.js",
+    "test": "bun run scripts/verify-prototype-a.ts && bun run scripts/verify-prototype-b.ts && bun run scripts/verify-slice.ts",
     "verify:b": "bun run scripts/verify-prototype-b.ts"
   },
   "dependencies": {

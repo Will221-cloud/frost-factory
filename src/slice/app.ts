@@ -257,12 +257,14 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     const ammoBtn = document.getElementById('sb-ex-ammo');
     const hubTab = document.getElementById('sb-tab-hub');
     const hubMini = document.getElementById('slice-mobile-hub-btn');
+    const desktopDrawerBtn = document.getElementById('sb-desktop-drawer-toggle');
     const showStep1Pulse = state.mode === 'base' && t.status === 'active' && t.step === 1 && !t.collapsed;
     const showStep5Pulse = state.mode === 'base' && t.status === 'active' && t.step === 5 && !t.collapsed;
     deployBtn?.classList.toggle('tut-target-pulse', showStep1Pulse);
     ammoBtn?.classList.toggle('tut-target-pulse', showStep5Pulse);
     hubTab?.classList.toggle('tut-target-pulse', showStep5Pulse);
     hubMini?.classList.toggle('tut-target-pulse', showStep5Pulse);
+    desktopDrawerBtn?.classList.toggle('tut-target-pulse', showStep5Pulse);
 
     if (!force && renderKey === lastTutorialRenderKey) return;
     lastTutorialRenderKey = renderKey;
@@ -725,7 +727,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="app" class="pb-app slice-app">
         <header class="topbar pb-topbar">
           <div class="brand pb-brand">
-            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.2 · 基地</span>
+            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.3 · 基地</span>
             <a class="scene-pill pb-entry-link" href="/" title="返回獨立入口">入口</a>
           </div>
 
@@ -774,7 +776,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
                 : ''
             }
 
-            <div class="canvas-legend pb-legend">
+            <div class="canvas-legend pb-legend" title="按住 Alt 或選擇建造工具顯示藍圖格線與爐火範圍">
               <span class="legend-item">${iconImg('frozen', 'slice-ico-sm')}凍結</span>
               <span class="legend-item"><i class="dot dot-thawed"></i>解凍</span>
               <span class="legend-item"><i class="dot dot-damaged"></i>破損</span>
@@ -784,10 +786,15 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
             <div class="pb-cam-controls">
               <button class="pb-cam-btn slice-testfire-cam-btn" id="sb-test-fire-quick" type="button" title="於倉庫口旁假人靶試射目前裝備武器">🎯 試射</button>
-              <button class="pb-cam-btn" id="sb-zoom-in" type="button">＋</button>
-              <button class="pb-cam-btn" id="sb-zoom-out" type="button">－</button>
-              <button class="pb-cam-btn" id="sb-zoom-reset" type="button">置中</button>
+              <button class="pb-cam-btn" id="sb-zoom-in" type="button" title="放大">＋</button>
+              <button class="pb-cam-btn" id="sb-zoom-out" type="button" title="縮小">－</button>
+              <button class="pb-cam-btn" id="sb-zoom-reset" type="button" title="重新聚焦爐火與主產線 (1.35×)">置中</button>
+              <button class="pb-cam-btn slice-drawer-toggle-btn desktop-only" id="sb-desktop-drawer-toggle" type="button" aria-expanded="false" title="展開／收合工藝詞綴武裝庫與成品兌換抽屜">
+                🧰 武裝/兌換 <span id="sb-drawer-prod-badge" class="slice-drawer-count">0</span> <span id="sb-drawer-arrow">◂</span>
+              </button>
             </div>
+
+            <div id="sb-quick-insp" class="pb-quick-insp slice-quick-insp hidden"></div>
 
             <div id="sb-confirm-bar" class="pb-confirm-bar hidden" role="alert">
               <span id="sb-confirm-label">確認操作？</span>
@@ -820,10 +827,10 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
             </div>
           </section>
 
-          <!-- Base Hub Sidebar (Desktop right / Mobile collapsible bottom sheet) -->
-          <aside class="sidebar pb-sidebar" id="sb-hub-drawer">
-            <div class="pb-sheet-header mobile-only">
-              <strong>基地整備・詞綴武器・成品兌換</strong>
+          <!-- Base Hub Sidebar (Desktop collapsible right drawer [collapsed by default] / Mobile bottom sheet) -->
+          <aside class="sidebar pb-sidebar slice-hub-drawer" id="sb-hub-drawer">
+            <div class="pb-sheet-header slice-drawer-header">
+              <strong>基地整備・詞綴武裝・成品兌換</strong>
               <button class="btn btn-sm pb-touch-target" id="sb-close-hub" type="button">收合 ✕</button>
             </div>
 
@@ -1036,6 +1043,8 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       if (mProd) mProd.textContent = `成品 ${snap.totalWarehouseProducts}`;
       const mBeac = document.getElementById('slice-mini-beacon');
       if (mBeac) mBeac.textContent = `${tel.beaconKw.toFixed(0)}kW`;
+      const dBadge = document.getElementById('sb-drawer-prod-badge');
+      if (dBadge) dBadge.textContent = String(snap.totalWarehouseProducts);
 
       const totProd = document.getElementById('sb-total-prod');
       if (totProd) totProd.textContent = `倉儲 ${snap.totalWarehouseProducts} 件`;
@@ -1095,14 +1104,28 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       refreshTutorialUi();
     };
 
+    const setDesktopDrawerOpen = (open: boolean) => {
+      const drawer = document.getElementById('sb-hub-drawer');
+      const toggleBtn = document.getElementById('sb-desktop-drawer-toggle');
+      const arrow = document.getElementById('sb-drawer-arrow');
+      drawer?.classList.toggle('desktop-open', open);
+      toggleBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (arrow) arrow.textContent = open ? '▸' : '◂';
+    };
+
     const updateBaseInspector = (buildingId: number | null) => {
       const typeEl = document.getElementById('sb-insp-type');
       const body = document.getElementById('sb-insp-body');
+      const quickEl = document.getElementById('sb-quick-insp');
       if (!typeEl || !body) return;
       if (buildingId === null) {
         typeEl.textContent = '未選取';
         typeEl.className = 'badge badge-muted';
         body.innerHTML = '<p class="muted-hint">點選場上機台檢視狀態、工藝路線鎖定，或點擊倉庫旁假人靶試射詞綴武器。</p>';
+        if (quickEl) {
+          quickEl.innerHTML = '';
+          quickEl.classList.add('hidden');
+        }
         return;
       }
       const b = state.sim.getBuildingById(buildingId);
@@ -1111,45 +1134,96 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       typeEl.className = 'badge badge-ok';
       let extraInfo = '';
       let btns = '';
+      let qBtns = '';
+      let qTitle = `${b.type.toUpperCase()} (${b.x},${b.y})`;
       if (b.type === 'thawer') {
+        qTitle = `解凍機 · ${b.thawMode === 'slow' ? '慢檔2槽' : '快檔變異'}`;
         extraInfo = `<div class="inspector-kv"><span>武裝核解凍效果</span><strong>${b.thawMode === 'slow' ? '慢檔：保留 2 詞綴槽' : '快檔：拆材＋高機率變異'}</strong></div>`;
         btns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbi-thaw">切${b.thawMode === 'slow' ? '快檔' : '慢檔'} [T]</button>`;
+        qBtns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbq-thaw" type="button">切${b.thawMode === 'slow' ? '快檔' : '慢檔'} T</button>`;
       } else if (b.type === 'splitter') {
+        qTitle = `分揀器 · ${b.splitterMode === 'even' ? '平均' : '優先'}`;
         btns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbi-split">切${b.splitterMode === 'even' ? '優先' : '平均'} [T]</button>`;
+        qBtns += `<button class="btn btn-primary btn-sm pb-touch-target" id="sbq-split" type="button">切${b.splitterMode === 'even' ? '優先' : '平均'} T</button>`;
         if (b.splitterMode === 'priority') {
           btns += `<button class="btn btn-sm pb-touch-target" id="sbi-prio">換優先側 [F]</button>`;
+          qBtns += `<button class="btn btn-sm pb-touch-target" id="sbq-prio" type="button">換側 F</button>`;
         }
       } else if (b.type === 'processor') {
         const route = state.sim.detectProcessorCraftRoute(b.id);
         const cat = state.sliceCfg.affixFoundry.routeCategoryMap[route];
+        qTitle = `加工機 · ${route === 'recycler_line' ? '回收線' : '冷媒線'}`;
         extraInfo = `<div class="inspector-kv"><span>工藝詞綴路線</span><strong>${route === 'recycler_line' ? '♻ 回收線' : '❄ 冷媒線'} → ${AFFIX_CATEGORY_LABEL[cat]}</strong></div>`;
         btns += `<button class="btn btn-sm pb-touch-target" id="sbi-slag">翻轉廢渣口 [F]</button>`;
+        qBtns += `<button class="btn btn-sm pb-touch-target" id="sbq-slag" type="button">翻渣口 F</button>`;
+      } else if (b.type === 'furnace') {
+        qTitle = `核心爐火 · 信標 ${state.sim.beaconKw.toFixed(1)}kW`;
+      } else if (b.type === 'unload') {
+        qTitle = `卸貨口 ${b.outputBuffer.length}/48`;
+      } else if (b.type === 'warehouse') {
+        qTitle = `倉庫口 · 成品 ${state.sim.finishedStoredCount}`;
+      } else if (b.type === 'recycler') {
+        qTitle = `回收機 · 緩衝 ${b.inputBuffer.length}/3`;
+      } else if (b.type === 'vent') {
+        qTitle = `排放口 · ${b.activeItem ? `${b.activePowerKw.toFixed(1)}kW` : '待命'}`;
       }
       if (b.type !== 'furnace') {
         btns += `<button class="btn btn-sm pb-touch-target" id="sbi-rot">旋轉 [R]</button>`;
+        qBtns += `<button class="btn btn-sm pb-touch-target" id="sbq-rot" type="button">旋轉 R</button>`;
       }
       body.innerHTML = `
         <div class="inspector-kv"><span>進/出緩衝</span><strong>${b.inputBuffer.length}/3 · ${b.outputBuffer.length}/3</strong></div>
         ${extraInfo}
         <div class="inspector-actions">${btns}</div>
       `;
-      document.getElementById('sbi-thaw')?.addEventListener('click', () => {
+      if (quickEl) {
+        quickEl.classList.remove('hidden');
+        quickEl.innerHTML = `
+          <span class="pb-quick-title">${qTitle}</span>
+          <div class="pb-quick-btns">
+            ${qBtns}
+            <button class="btn btn-outline btn-sm pb-touch-target desktop-only" id="sbq-open-drawer" type="button">面板</button>
+          </div>
+        `;
+      }
+      const bindToggle = (id: string, fn: () => void) => {
+        document.getElementById(id)?.addEventListener('click', fn);
+      };
+      bindToggle('sbi-thaw', () => {
         state.sim.toggleThawMode(b.id);
         updateBaseInspector(b.id);
       });
-      document.getElementById('sbi-split')?.addEventListener('click', () => {
+      bindToggle('sbq-thaw', () => {
+        state.sim.toggleThawMode(b.id);
+        updateBaseInspector(b.id);
+      });
+      bindToggle('sbi-split', () => {
         state.sim.toggleSplitterMode(b.id);
         updateBaseInspector(b.id);
       });
-      document.getElementById('sbi-prio')?.addEventListener('click', () => {
+      bindToggle('sbq-split', () => {
+        state.sim.toggleSplitterMode(b.id);
+        updateBaseInspector(b.id);
+      });
+      bindToggle('sbi-prio', () => {
         state.sim.cycleSplitterPrioritySide(b.id);
         updateBaseInspector(b.id);
       });
-      document.getElementById('sbi-slag')?.addEventListener('click', () => {
+      bindToggle('sbq-prio', () => {
+        state.sim.cycleSplitterPrioritySide(b.id);
+        updateBaseInspector(b.id);
+      });
+      bindToggle('sbi-slag', () => {
         state.sim.flipProcessorSlagSide(b.id);
         updateBaseInspector(b.id);
       });
-      document.getElementById('sbi-rot')?.addEventListener('click', () => scene.rotateBuildOrSelection());
+      bindToggle('sbq-slag', () => {
+        state.sim.flipProcessorSlagSide(b.id);
+        updateBaseInspector(b.id);
+      });
+      bindToggle('sbi-rot', () => scene.rotateBuildOrSelection());
+      bindToggle('sbq-rot', () => scene.rotateBuildOrSelection());
+      bindToggle('sbq-open-drawer', () => setDesktopDrawerOpen(true));
     };
 
     scene.initData(
@@ -1206,7 +1280,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       parent: canvasHost,
       width: Math.max(320, canvasHost.clientWidth),
       height: Math.max(200, canvasHost.clientHeight),
-      backgroundColor: '#13202e',
+      backgroundColor: '#091320',
       antialias: true,
       scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH },
       scene: [scene],
@@ -1295,6 +1369,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
       if (k === 'escape' || code === 'Escape') {
         scene.setTool('select');
+        setDesktopDrawerOpen(false);
         document.querySelectorAll('.modal').forEach((m) => m.classList.add('hidden'));
         modalOpen = false;
         syncPause();
@@ -1351,18 +1426,31 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     };
     window.addEventListener('keydown', activeBaseKeyHandler);
 
-    // Mobile Hub drawer toggle
+    // Desktop & Mobile Hub drawer toggle (collapsed by default on both!)
     const toggleHubDrawer = (open: boolean) => {
       document.getElementById('sb-hub-drawer')?.classList.toggle('mobile-open', open);
       document.getElementById('sb-tab-hub')?.classList.toggle('active', open);
       document.getElementById('sb-tab-build')?.classList.toggle('active', !open);
     };
+    document.getElementById('sb-desktop-drawer-toggle')?.addEventListener(
+      'click',
+      blurAfter(() => {
+        const isOpen = document.getElementById('sb-hub-drawer')?.classList.contains('desktop-open');
+        setDesktopDrawerOpen(!isOpen);
+      }),
+    );
     document.getElementById('sb-tab-hub')?.addEventListener('click', () => {
       const isOpen = document.getElementById('sb-hub-drawer')?.classList.contains('mobile-open');
       toggleHubDrawer(!isOpen);
     });
     document.getElementById('sb-tab-build')?.addEventListener('click', () => toggleHubDrawer(false));
-    document.getElementById('sb-close-hub')?.addEventListener('click', () => toggleHubDrawer(false));
+    document.getElementById('sb-close-hub')?.addEventListener(
+      'click',
+      blurAfter(() => {
+        toggleHubDrawer(false);
+        setDesktopDrawerOpen(false);
+      }),
+    );
     document.getElementById('slice-mobile-hub-btn')?.addEventListener('click', () => {
       const isOpen = document.getElementById('sb-hub-drawer')?.classList.contains('mobile-open');
       toggleHubDrawer(!isOpen);
