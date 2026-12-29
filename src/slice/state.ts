@@ -61,6 +61,14 @@ export interface LiveSynergyBonus {
 export const SLICE_SAVE_VERSION = 1;
 export const SLICE_SAVE_STORAGE_KEY = 'frost_factory_slice_save_v1';
 
+export type TutorialStep = 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface TutorialState {
+  status: 'active' | 'skipped' | 'completed';
+  step: TutorialStep;
+  collapsed: boolean;
+}
+
 /**
  * Serializable Command union for SliceWorldState.
  * All gameplay mutations pass through dispatch() to keep a clean boundary for future 2P sync.
@@ -91,7 +99,11 @@ export type SliceCommand =
     }
   | { type: 'EXCHANGE_AMMO' }
   | { type: 'EXCHANGE_MEDKIT' }
-  | { type: 'CONTRIBUTE_FURNACE_UPGRADE' };
+  | { type: 'CONTRIBUTE_FURNACE_UPGRADE' }
+  | { type: 'SKIP_TUTORIAL' }
+  | { type: 'COMPLETE_TUTORIAL' }
+  | { type: 'RESTART_TUTORIAL' }
+  | { type: 'TOGGLE_TUTORIAL_COLLAPSED'; collapsed?: boolean };
 
 export interface SliceCommandResult {
   ok: boolean;
@@ -107,7 +119,7 @@ export interface SliceCommandResult {
 }
 
 export interface SliceWorldSnapshot {
-  version: 'v0.3';
+  version: 'v0.7';
   mode: 'base' | 'expedition';
   tripCount: number;
   playerHp: number;
@@ -134,6 +146,7 @@ export interface SliceWorldSnapshot {
   };
   synergy: LiveSynergyBonus;
   exchanges: ExchangeTelemetry;
+  tutorial: TutorialState;
   recentTrips: ExpeditionRunRecord[];
 }
 
@@ -190,6 +203,13 @@ export class SliceWorldState {
   public tripHistory: ExpeditionRunRecord[] = [];
   public commandLogCount = 0;
 
+  // Progressive Furnace Tutorial state (v0.7, state-driven, persisted with save)
+  public tutorial: TutorialState = {
+    status: 'active',
+    step: 1,
+    collapsed: false,
+  };
+
   // Optional listeners for live UI notifications (e.g., product finished while outside!)
   public onProductArrivedWhileOutside?: (productName: string, totalStored: number) => void;
   public onStateChanged?: () => void;
@@ -217,6 +237,11 @@ export class SliceWorldState {
   private handleSimProductStored(item: SimItem): void {
     const id = item.outputId || 'alloy_ingot';
     this.warehouseProducts[id] = (this.warehouseProducts[id] ?? 0) + 1;
+    // Tutorial Step 4 -> 5: first finished product enters warehouse
+    if (this.tutorial.status === 'active' && this.tutorial.step <= 4 && this.getTotalWarehouseProducts() > 0) {
+      this.tutorial.step = 5;
+      this.tutorial.collapsed = false;
+    }
     if (this.mode === 'expedition') {
       this.productsFinishedThisTrip++;
       this.onProductArrivedWhileOutside?.(item.outputName, this.getTotalWarehouseProducts());
@@ -322,12 +347,24 @@ export class SliceWorldState {
         this.tripItemsLooted = 0;
         this.productsFinishedThisTrip = 0;
         if (this.playerHp <= 0) this.playerHp = this.combatCfg.playerMaxHp;
+        if (this.tutorial.status === 'active') {
+          if (this.tutorial.step === 1) {
+            this.tutorial.step = 2;
+            this.tutorial.collapsed = false;
+          } else if (this.tutorial.step === 6) {
+            this.tutorial.status = 'completed';
+          }
+        }
         result = { ok: true, message: `第 ${this.tripCount} 趟出門搜打撤開始（基地產線於背景持續運作）` };
         break;
       }
 
       case 'LOOT_ITEM': {
         result = this.handleLootItem(cmd.item);
+        if (result.ok && this.tutorial.status === 'active' && this.tutorial.step === 2) {
+          this.tutorial.step = 3;
+          this.tutorial.collapsed = false;
+        }
         break;
       }
 
@@ -380,6 +417,14 @@ export class SliceWorldState {
           damageTaken: cmd.damageTaken,
         });
         this.mode = 'base';
+        if (
+          this.tutorial.status === 'active' &&
+          this.tutorial.step <= 3 &&
+          (dump.accepted > 0 || tel.unloadStagingCount > 0)
+        ) {
+          this.tutorial.step = this.getTotalWarehouseProducts() > 0 ? 5 : 4;
+          this.tutorial.collapsed = false;
+        }
         result = {
           ok: true,
           delivered: dump.accepted,
@@ -443,6 +488,10 @@ export class SliceWorldState {
           this.rifleReserve += this.sliceCfg.exchangeAmmoRifleGain;
           this.shotgunReserve += this.sliceCfg.exchangeAmmoShotgunGain;
           this.exchanges.ammoExchanges++;
+          if (this.tutorial.status === 'active' && this.tutorial.step <= 5) {
+            this.tutorial.step = 6;
+            this.tutorial.collapsed = false;
+          }
           result = {
             ok: true,
             message: `已用 1 成品換取彈藥包：步槍 +${this.sliceCfg.exchangeAmmoRifleGain} / 霰彈 +${this.sliceCfg.exchangeAmmoShotgunGain}`,
@@ -458,6 +507,10 @@ export class SliceWorldState {
         } else {
           this.medkits += this.sliceCfg.exchangeMedkitGain;
           this.exchanges.medkitExchanges++;
+          if (this.tutorial.status === 'active' && this.tutorial.step <= 5) {
+            this.tutorial.step = 6;
+            this.tutorial.collapsed = false;
+          }
           result = {
             ok: true,
             message: `已用 1 成品換取回血包 +${this.sliceCfg.exchangeMedkitGain}（目前持有 ${this.medkits} 個）`,
@@ -502,6 +555,11 @@ export class SliceWorldState {
             this.furnaceAlloyContributed >= this.sliceCfg.furnaceUpgradeNeedAlloyIngot;
           if (doneNow) this.furnaceUpgradeCompleted = true;
 
+          if (this.tutorial.status === 'active' && this.tutorial.step <= 5) {
+            this.tutorial.step = 6;
+            this.tutorial.collapsed = false;
+          }
+
           result = {
             ok: true,
             contributed: totalGive,
@@ -525,6 +583,10 @@ export class SliceWorldState {
           } else {
             remainingItems.push(it);
           }
+        }
+        if (taken > 0 && this.tutorial.status === 'active' && this.tutorial.step === 2) {
+          this.tutorial.step = 3;
+          this.tutorial.collapsed = false;
         }
         result = {
           ok: taken > 0,
@@ -591,6 +653,34 @@ export class SliceWorldState {
                 : `已手動補倒貨 ${dump.accepted} 件，揹包全數清空進卸貨口`
               : '卸貨口暫存仍滿（48/48），請稍待產線消化後再試',
         };
+        break;
+      }
+
+      case 'SKIP_TUTORIAL': {
+        this.tutorial.status = 'skipped';
+        this.tutorial.collapsed = false;
+        result = { ok: true, message: '已跳過爐火教學（可於參數表隨時重開教學）' };
+        break;
+      }
+
+      case 'COMPLETE_TUTORIAL': {
+        this.tutorial.status = 'completed';
+        this.tutorial.step = 6;
+        this.tutorial.collapsed = false;
+        result = { ok: true, message: '爐火教學完成！祝你搜打撤順利' };
+        break;
+      }
+
+      case 'RESTART_TUTORIAL': {
+        this.tutorial = { status: 'active', step: 1, collapsed: false };
+        result = { ok: true, message: '已重新開啟爐火教學（步驟 1/6）' };
+        break;
+      }
+
+      case 'TOGGLE_TUTORIAL_COLLAPSED': {
+        this.tutorial.collapsed =
+          typeof cmd.collapsed === 'boolean' ? cmd.collapsed : !this.tutorial.collapsed;
+        result = { ok: true, message: this.tutorial.collapsed ? '已收合教學卡' : '已展開教學卡' };
         break;
       }
     }
@@ -728,7 +818,7 @@ export class SliceWorldState {
 
   public getSnapshot(): SliceWorldSnapshot {
     return {
-      version: 'v0.3',
+      version: 'v0.7',
       mode: this.mode,
       tripCount: this.tripCount,
       playerHp: Math.ceil(this.playerHp),
@@ -755,6 +845,7 @@ export class SliceWorldState {
       },
       synergy: this.getLiveSynergy(),
       exchanges: { ...this.exchanges },
+      tutorial: { ...this.tutorial },
       recentTrips: this.tripHistory.slice(0, 12),
     };
   }
@@ -778,6 +869,7 @@ export class SliceWorldState {
     furnaceHeatExchangerContributed: number;
     furnaceUpgradeCompleted: boolean;
     exchanges: ExchangeTelemetry;
+    tutorial: TutorialState;
     tripHistory: ExpeditionRunRecord[];
     factory: ReturnType<PrototypeBSim['exportSerializedState']>;
   } {
@@ -799,6 +891,7 @@ export class SliceWorldState {
       furnaceHeatExchangerContributed: this.furnaceHeatExchangerContributed,
       furnaceUpgradeCompleted: this.furnaceUpgradeCompleted,
       exchanges: { ...this.exchanges },
+      tutorial: { ...this.tutorial },
       tripHistory: this.tripHistory.slice(0, 30).map((t) => ({ ...t })),
       factory: this.sim.exportSerializedState(),
     };
@@ -807,18 +900,28 @@ export class SliceWorldState {
   /** Import and validate versioned save data; returns true if restored cleanly */
   public importSaveData(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
-    const data = raw as ReturnType<SliceWorldState['exportSaveData']>;
+    const data = raw as Partial<ReturnType<SliceWorldState['exportSaveData']>>;
     if (data.saveVersion !== SLICE_SAVE_VERSION) return false;
     if (!data.factory || !Array.isArray(data.factory.buildings)) return false;
 
-    this.sliceCfg = { ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...(data.sliceCfg ?? {}) };
-    this.tripCount = Number.isFinite(data.tripCount) ? data.tripCount : 0;
-    this.playerHp = Number.isFinite(data.playerHp) ? data.playerHp : this.combatCfg.playerMaxHp;
-    this.rifleMag = Number.isFinite(data.rifleMag) ? data.rifleMag : this.combatCfg.weapons.rifle.magSize;
-    this.rifleReserve = Number.isFinite(data.rifleReserve) ? data.rifleReserve : this.sliceCfg.startingRifleReserve;
-    this.shotgunMag = Number.isFinite(data.shotgunMag) ? data.shotgunMag : this.combatCfg.weapons.shotgun.magSize;
-    this.shotgunReserve = Number.isFinite(data.shotgunReserve) ? data.shotgunReserve : this.sliceCfg.startingShotgunReserve;
-    this.medkits = Number.isFinite(data.medkits) ? data.medkits : this.sliceCfg.startingMedkits;
+    const mergedCfg = { ...cloneSliceConfig(DEFAULT_SLICE_CONFIG), ...(data.sliceCfg ?? {}) };
+    // Always keep latest visual outdoor snow palette defaults so old saves receive v0.6 palette fix
+    mergedCfg.outdoorFloorColor = DEFAULT_SLICE_CONFIG.outdoorFloorColor;
+    mergedCfg.outdoorGridColor = DEFAULT_SLICE_CONFIG.outdoorGridColor;
+    mergedCfg.outdoorWallColor = DEFAULT_SLICE_CONFIG.outdoorWallColor;
+    mergedCfg.outdoorCoverShadowColor = DEFAULT_SLICE_CONFIG.outdoorCoverShadowColor;
+    mergedCfg.outdoorCoverBaseColor = DEFAULT_SLICE_CONFIG.outdoorCoverBaseColor;
+    mergedCfg.outdoorCoverTopColor = DEFAULT_SLICE_CONFIG.outdoorCoverTopColor;
+    mergedCfg.outdoorCoverRimColor = DEFAULT_SLICE_CONFIG.outdoorCoverRimColor;
+    this.sliceCfg = mergedCfg;
+
+    this.tripCount = Number.isFinite(data.tripCount) ? Number(data.tripCount) : 0;
+    this.playerHp = Number.isFinite(data.playerHp) ? Number(data.playerHp) : this.combatCfg.playerMaxHp;
+    this.rifleMag = Number.isFinite(data.rifleMag) ? Number(data.rifleMag) : this.combatCfg.weapons.rifle.magSize;
+    this.rifleReserve = Number.isFinite(data.rifleReserve) ? Number(data.rifleReserve) : this.sliceCfg.startingRifleReserve;
+    this.shotgunMag = Number.isFinite(data.shotgunMag) ? Number(data.shotgunMag) : this.combatCfg.weapons.shotgun.magSize;
+    this.shotgunReserve = Number.isFinite(data.shotgunReserve) ? Number(data.shotgunReserve) : this.sliceCfg.startingShotgunReserve;
+    this.medkits = Number.isFinite(data.medkits) ? Number(data.medkits) : this.sliceCfg.startingMedkits;
 
     this.backpack = Array.isArray(data.backpack) ? data.backpack.map((it) => ({ ...it })) : [];
     this.safePouch = Array.isArray(data.safePouch) ? data.safePouch.map((it) => ({ ...it })) : [];
@@ -846,6 +949,35 @@ export class SliceWorldState {
     this.tripHistory = Array.isArray(data.tripHistory) ? data.tripHistory.map((t) => ({ ...t })) : [];
 
     this.sim.importSerializedState(data.factory);
+
+    // Tutorial restore: old saves with existing progress (tripCount > 0 or warehouse products > 0) are NEVER interrupted
+    const hasProgress =
+      this.tripCount > 0 ||
+      this.getTotalWarehouseProducts() > 0 ||
+      this.sim.finishedStoredCount > 0 ||
+      this.furnaceAlloyContributed > 0 ||
+      this.furnaceHeatExchangerContributed > 0;
+
+    if (
+      data.tutorial &&
+      (data.tutorial.status === 'active' ||
+        data.tutorial.status === 'skipped' ||
+        data.tutorial.status === 'completed') &&
+      typeof data.tutorial.step === 'number' &&
+      data.tutorial.step >= 1 &&
+      data.tutorial.step <= 6
+    ) {
+      this.tutorial = {
+        status: data.tutorial.status,
+        step: data.tutorial.step as TutorialStep,
+        collapsed: Boolean(data.tutorial.collapsed),
+      };
+    } else if (hasProgress) {
+      this.tutorial = { status: 'completed', step: 6, collapsed: false };
+    } else {
+      this.tutorial = { status: 'active', step: 1, collapsed: false };
+    }
+
     this.mode = 'base';
     return true;
   }

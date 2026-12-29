@@ -309,6 +309,73 @@ console.log('=== Vertical Slice v0.3 Full-Loop Verification ===\n');
   );
 }
 
-console.log(`\nOverall Vertical Slice v0.3 Verification: ${allOk ? `ALL ${passCount}/${totalCount} CHECKS PASSED` : `FAILED (${passCount}/${totalCount})`}`);
-if (!allOk) throw new Error('Slice v0.3 verification failed');
+// 9. Progressive Furnace Tutorial (v0.7): 6-Step State Machine + Skip + Restart + Old-Save Suppression
+{
+  const s = new SliceWorldState();
+  const rng = new SeededRng(20261228);
+  const st1 = s.tutorial.status === 'active' && s.tutorial.step === 1;
+
+  // Step 1 -> 2: Deploy
+  s.dispatch({ type: 'START_EXPEDITION' });
+  const st2 = s.tutorial.step === 2;
+
+  // Step 2 -> 3: Loot first crate
+  s.dispatch({
+    type: 'LOOT_CRATE',
+    items: [
+      s.rollRandomLootItem(() => rng.next()),
+      s.rollRandomLootItem(() => rng.next()),
+      s.rollRandomLootItem(() => rng.next()),
+    ],
+  });
+  const st3 = s.tutorial.step === 3;
+
+  // Step 3 -> 4: Extract to Base with cargo in Unload staging
+  s.dispatch({
+    type: 'EXTRACT_TO_BASE',
+    durationSec: 60,
+    coldFrontSurvivedSec: 0,
+    killsTotal: 1,
+    damageTaken: 0,
+    deviceMode: 'desktop',
+  });
+  const st4 = s.tutorial.step === 4;
+
+  // Step 4 -> 5: First finished product arrives in warehouse
+  s.sim.step(120);
+  const st5 = s.tutorial.step === 5 && s.getTotalWarehouseProducts() >= 1;
+
+  // Step 5 -> 6: Complete any exchange (ammo)
+  const ex = s.dispatch({ type: 'EXCHANGE_AMMO' });
+  const st6 = ex.ok && s.tutorial.step === 6;
+
+  // Step 6 -> completed
+  s.dispatch({ type: 'COMPLETE_TUTORIAL' });
+  const stDone = s.tutorial.status === 'completed';
+
+  // Restart -> active step 1 -> Skip -> skipped (persists across save/load)
+  s.dispatch({ type: 'RESTART_TUTORIAL' });
+  const restarted = s.tutorial.status === 'active' && s.tutorial.step === 1;
+  s.dispatch({ type: 'SKIP_TUTORIAL' });
+  const skippedSave = JSON.parse(JSON.stringify(s.exportSaveData()));
+  const sLoadedSkip = new SliceWorldState();
+  sLoadedSkip.importSaveData(skippedSave);
+  const skipPersisted = sLoadedSkip.tutorial.status === 'skipped';
+
+  // Legacy/Old save without `tutorial` field but with tripCount > 0 must NOT trigger tutorial!
+  const legacyRaw = JSON.parse(JSON.stringify(s.exportSaveData()));
+  delete legacyRaw.tutorial;
+  const sLegacy = new SliceWorldState();
+  sLegacy.importSaveData(legacyRaw);
+  const legacySuppressed = sLegacy.tutorial.status === 'completed';
+
+  check(
+    'Furnace Tutorial v0.7 (6 Steps + Skip/Restart + Legacy-Save Quiet Load)',
+    st1 && st2 && st3 && st4 && st5 && st6 && stDone && restarted && skipPersisted && legacySuppressed,
+    `steps(1..6)=${st1}/${st2}/${st3}/${st4}/${st5}/${st6}, done=${stDone}, restart=${restarted}, skipPersisted=${skipPersisted}, legacySuppressed=${legacySuppressed}`,
+  );
+}
+
+console.log(`\nOverall Vertical Slice v0.7 Verification: ${allOk ? `ALL ${passCount}/${totalCount} CHECKS PASSED` : `FAILED (${passCount}/${totalCount})`}`);
+if (!allOk) throw new Error('Slice v0.7 verification failed');
 

@@ -49,6 +49,21 @@ interface VisualGlide {
 const TILE_SIZE = 54;
 const GRID_PAD = 20;
 
+const BASE_SPRITE_KEYS = {
+  furnace: 'base_furnace',
+  thawer: 'base_thawer',
+  splitter: 'base_sorter',
+  processor: 'base_processor',
+} as const;
+
+/** Exact aspect-ratio display sizes inside 54px tiles (exported PNGs are <= 2.0x these values) */
+const BASE_SPRITE_DISPLAY = {
+  furnace: { width: 82, height: 106, offsetY: -3, shadowW: 86, shadowH: 26, shadowOffsetY: 36 },
+  thawer: { width: 52, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
+  splitter: { width: 51, height: 52, offsetY: -1, shadowW: 46, shadowH: 16, shadowOffsetY: 16 },
+  processor: { width: 44, height: 52, offsetY: -2, shadowW: 44, shadowH: 16, shadowOffsetY: 16 },
+} as const;
+
 const BUILDING_SHORT_NAME: Record<BuildingType, string> = {
   furnace: '核心爐火',
   unload: '卸貨口',
@@ -64,6 +79,7 @@ const BUILDING_SHORT_NAME: Record<BuildingType, string> = {
 export class PrototypeBScene extends Phaser.Scene {
   public sim!: PrototypeBSim;
   private callbacks!: SceneCallbacks;
+  public useArtSprites = false;
 
   public speedMultiplier = 1;
   public activeTool: ToolMode = 'select';
@@ -83,8 +99,13 @@ export class PrototypeBScene extends Phaser.Scene {
 
   private floorGfx!: Phaser.GameObjects.Graphics;
   private buildingGfx!: Phaser.GameObjects.Graphics;
+  private overlayGfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
   private ghostGfx!: Phaser.GameObjects.Graphics;
+
+  private failedTextures = new Set<string>();
+  private buildingSpritePool: Phaser.GameObjects.Image[] = [];
+  private activeSpriteCount = 0;
 
   private labelPool: Phaser.GameObjects.Text[] = [];
   private activeLabelCount = 0;
@@ -117,11 +138,51 @@ export class PrototypeBScene extends Phaser.Scene {
     super({ key: 'PrototypeBScene' });
   }
 
-  public initData(sim: PrototypeBSim, callbacks: SceneCallbacks): void {
+  public initData(
+    sim: PrototypeBSim,
+    callbacks: SceneCallbacks,
+    opts?: { useArtSprites?: boolean },
+  ): void {
     this.sim = sim;
     this.callbacks = callbacks;
+    this.useArtSprites = Boolean(opts?.useArtSprites);
     this.worldWidth = this.sim.config.gridCols * TILE_SIZE + GRID_PAD * 2;
     this.worldHeight = this.sim.config.gridRows * TILE_SIZE + GRID_PAD * 2;
+  }
+
+  public preload(): void {
+    if (!this.useArtSprites) return;
+    this.load.on(Phaser.Loader.Events.FILE_LOAD_ERROR, (file: Phaser.Loader.File) => {
+      this.failedTextures.add(file.key);
+    });
+    const manifest: Array<[string, string]> = [
+      [BASE_SPRITE_KEYS.furnace, '/assets/furnace.png'],
+      [BASE_SPRITE_KEYS.thawer, '/assets/thawer.png'],
+      [BASE_SPRITE_KEYS.splitter, '/assets/sorter.png'],
+      [BASE_SPRITE_KEYS.processor, '/assets/processor.png'],
+    ];
+    for (const [key, url] of manifest) {
+      if (!this.textures.exists(key)) {
+        this.load.image(key, url);
+      }
+    }
+  }
+
+  private hasSprite(key: string): boolean {
+    if (!this.useArtSprites) return false;
+    if (this.failedTextures.has(key)) return false;
+    if (!this.textures.exists(key)) return false;
+    const tex = this.textures.get(key);
+    return Boolean(tex && tex.key !== '__MISSING');
+  }
+
+  public getBaseArtDebugState(): { useArtSprites: boolean; loaded: string[] } {
+    const loaded: string[] = [];
+    if (this.hasSprite(BASE_SPRITE_KEYS.furnace)) loaded.push('furnace');
+    if (this.hasSprite(BASE_SPRITE_KEYS.thawer)) loaded.push('thawer');
+    if (this.hasSprite(BASE_SPRITE_KEYS.splitter)) loaded.push('sorter');
+    if (this.hasSprite(BASE_SPRITE_KEYS.processor)) loaded.push('processor');
+    return { useArtSprites: this.useArtSprites, loaded };
   }
 
   public setExternalPaused(paused: boolean): void {
@@ -133,8 +194,14 @@ export class PrototypeBScene extends Phaser.Scene {
 
     this.floorGfx = this.add.graphics().setDepth(0);
     this.buildingGfx = this.add.graphics().setDepth(2);
+    this.overlayGfx = this.add.graphics().setDepth(7);
     this.itemGfx = this.add.graphics().setDepth(8);
     this.ghostGfx = this.add.graphics().setDepth(14);
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      for (const img of this.buildingSpritePool) img.destroy();
+      this.buildingSpritePool = [];
+    });
 
     this.input.mouse?.disableContextMenu();
     this.setupPointerEvents();
@@ -691,6 +758,34 @@ export class PrototypeBScene extends Phaser.Scene {
     }
   }
 
+  private acquireSprite(
+    key: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    depth: number,
+  ): Phaser.GameObjects.Image {
+    let img: Phaser.GameObjects.Image;
+    if (this.activeSpriteCount < this.buildingSpritePool.length) {
+      img = this.buildingSpritePool[this.activeSpriteCount];
+      if (img.texture.key !== key) img.setTexture(key);
+      img.setVisible(true);
+    } else {
+      img = this.add.image(x, y, key).setOrigin(0.5, 0.5);
+      this.buildingSpritePool.push(img);
+    }
+    this.activeSpriteCount++;
+    img.setPosition(x, y).setDisplaySize(width, height).setDepth(depth).clearTint().setAlpha(1);
+    return img;
+  }
+
+  private hideUnusedSprites(): void {
+    for (let i = this.activeSpriteCount; i < this.buildingSpritePool.length; i++) {
+      this.buildingSpritePool[i].setVisible(false);
+    }
+  }
+
   /** Draw grid + heat zone floor rings (Ring 1 Overheat, Ring 2–5 Golden, Ring 6+ Cold) */
   public drawFloor(): void {
     const g = this.floorGfx;
@@ -698,6 +793,7 @@ export class PrototypeBScene extends Phaser.Scene {
 
     const cols = this.sim.config.gridCols;
     const rows = this.sim.config.gridRows;
+    const art = this.useArtSprites;
 
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
@@ -705,27 +801,27 @@ export class PrototypeBScene extends Phaser.Scene {
         const py = this.gridOriginY + y * TILE_SIZE;
         const ring = this.sim.getHeatRing(x, y);
 
-        let fill = 0x0e1928;
-        let fillAlpha = 0.94;
-        let border = 0x1e2e45;
+        let fill = art ? 0x162433 : 0x0e1928;
+        let fillAlpha = 0.96;
+        let border = art ? 0x263b52 : 0x1e2e45;
         let borderAlpha = 0.6;
 
         if (ring === 0) {
-          fill = 0x2b160d;
+          fill = art ? 0x2c1d16 : 0x2b160d;
           border = 0xf97316;
-          borderAlpha = 0.7;
+          borderAlpha = 0.65;
         } else if (ring === 1) {
-          fill = 0x241711;
+          fill = art ? 0x26201c : 0x241711;
           border = 0xf97316;
-          borderAlpha = 0.35;
+          borderAlpha = 0.34;
         } else if (ring <= this.sim.config.heatZoneGoldenMaxRing) {
-          fill = 0x16222c;
-          border = 0xcab151;
-          borderAlpha = 0.22;
+          fill = art ? 0x1b2a38 : 0x16222c;
+          border = art ? 0xb49f5c : 0xcab151;
+          borderAlpha = 0.24;
         } else {
-          fill = 0x0b1524;
-          border = 0x38bdf8;
-          borderAlpha = 0.16;
+          fill = art ? 0x13202e : 0x0b1524;
+          border = art ? 0x4b779b : 0x38bdf8;
+          borderAlpha = 0.2;
         }
 
         g.fillStyle(fill, fillAlpha);
@@ -778,7 +874,9 @@ export class PrototypeBScene extends Phaser.Scene {
 
   private renderFrame(): void {
     this.activeLabelCount = 0;
+    this.activeSpriteCount = 0;
     this.buildingGfx.clear();
+    this.overlayGfx.clear();
     this.itemGfx.clear();
     this.ghostGfx.clear();
 
@@ -816,11 +914,14 @@ export class PrototypeBScene extends Phaser.Scene {
     // Pass 4: Blueprint / Move / Confirm Highlight Ghost
     this.drawGhost();
 
+    this.hideUnusedSprites();
     this.hideUnusedLabels();
   }
 
   private drawBuilding(b: Building): void {
     const g = this.buildingGfx;
+    const ov = this.overlayGfx;
+    const art = this.useArtSprites;
     const isSelected = b.id === this.selectedBuildingId;
     const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 6.0);
 
@@ -835,8 +936,39 @@ export class PrototypeBScene extends Phaser.Scene {
       const beaconFrac = (this.sim.beaconKw - 15) / 10;
       const auraColor = this.sim.isThrottled ? 0xf97316 : 0xfbbf24;
 
-      g.fillStyle(auraColor, 0.09 + beaconFrac * 0.08 + slowPulse * 0.04);
-      g.fillCircle(cx, cy, size * 0.74);
+      g.fillStyle(auraColor, 0.1 + beaconFrac * 0.09 + slowPulse * 0.04);
+      g.fillCircle(cx, cy, size * 0.76);
+
+      if (this.hasSprite(BASE_SPRITE_KEYS.furnace)) {
+        const sp = BASE_SPRITE_DISPLAY.furnace;
+        g.fillStyle(0x040912, 0.55);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        this.acquireSprite(
+          BASE_SPRITE_KEYS.furnace,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isSelected) {
+          ov.lineStyle(3, 0x38bdf8, 1);
+          ov.strokeRoundedRect(px + 3, py + 3, size - 6, size - 6, 12);
+        } else if (this.sim.isThrottled) {
+          ov.lineStyle(2.2, 0xf97316, 0.65 + pulse * 0.35);
+          ov.strokeRoundedRect(px + 3, py + 3, size - 6, size - 6, 12);
+        }
+        this.acquireLabel(cx, py + 9, '核心爐火 Lv1', '#fde68a', '10px', 'rgba(9,16,26,0.86)');
+        this.acquireLabel(
+          cx,
+          py + size - 10,
+          `信標 ${this.sim.beaconKw.toFixed(1)}kW`,
+          this.sim.isThrottled ? '#fed7aa' : '#fef08a',
+          '10px',
+          this.sim.isThrottled ? '#9a3412' : 'rgba(9,16,26,0.9)',
+        );
+        return;
+      }
 
       g.fillStyle(0x2a1810, 1);
       g.fillRoundedRect(px + 4, py + 4, size - 8, size - 8, 12);
@@ -869,14 +1001,16 @@ export class PrototypeBScene extends Phaser.Scene {
       const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
       const saturated = !stalled && this.isBeltSaturated(b);
 
-      const bg = stalled ? 0x451a22 : saturated ? 0x332414 : 0x1b293b;
+      const bg = stalled ? 0x451a22 : saturated ? 0x352718 : art ? 0x1d2b3a : 0x1b293b;
       const borderCol = isSelected
         ? 0x38bdf8
         : stalled
           ? 0xf43f5e
           : saturated
             ? 0xf59e0b
-            : 0x3c526e;
+            : art
+              ? 0x465e78
+              : 0x3c526e;
       const borderW = isSelected || stalled ? 2.4 : saturated ? 1.8 : 1;
 
       g.fillStyle(bg, 0.96);
@@ -888,7 +1022,7 @@ export class PrototypeBScene extends Phaser.Scene {
       const delta = DIR_DELTA[b.dir];
       const animSpeed = stalled ? 0 : Math.max(0.3, Math.min(2.2, this.speedMultiplier));
       const offset = stalled ? 0 : ((this.animTime * 22 * animSpeed) % 14) - 7;
-      const chevCol = stalled ? 0xfb7185 : saturated ? 0xfbbf24 : 0x64748b;
+      const chevCol = stalled ? 0xfb7185 : saturated ? 0xfbbf24 : art ? 0x7c97b3 : 0x64748b;
       this.drawChevron(g, cx + delta.dx * offset, cy + delta.dy * offset, b.dir, 7, chevCol);
       this.drawChevron(
         g,
@@ -912,50 +1046,86 @@ export class PrototypeBScene extends Phaser.Scene {
     if (b.type === 'splitter') {
       const isPrio = b.splitterMode === 'priority';
       const stalled = (this.stallTimers.get(b.id) ?? 0) > 0.15;
-      g.fillStyle(stalled ? 0x451a22 : isPrio ? 0x2a243b : 0x1e3247, 1);
-      g.fillRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
-      g.lineStyle(
-        isSelected || stalled ? 2.5 : 1.6,
-        isSelected ? 0x38bdf8 : stalled ? 0xf43f5e : isPrio ? 0xfbbf24 : 0x60a5fa,
-        1,
-      );
-      g.strokeRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.splitter);
 
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.splitter;
+        g.fillStyle(stalled ? 0x451a22 : 0x162433, 0.85);
+        g.fillRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 7);
+        g.fillStyle(0x040912, 0.5);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        const img = this.acquireSprite(
+          BASE_SPRITE_KEYS.splitter,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (stalled) img.setTint(0xffb4c0);
+
+        if (isSelected || stalled || isPrio) {
+          ov.lineStyle(
+            isSelected || stalled ? 2.5 : 1.5,
+            isSelected ? 0x38bdf8 : stalled ? 0xf43f5e : 0xfbbf24,
+            stalled ? 0.65 + pulse * 0.35 : 0.95,
+          );
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(stalled ? 0x451a22 : isPrio ? 0x2a243b : 0x1e3247, 1);
+        g.fillRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+        g.lineStyle(
+          isSelected || stalled ? 2.5 : 1.6,
+          isSelected ? 0x38bdf8 : stalled ? 0xf43f5e : isPrio ? 0xfbbf24 : 0x60a5fa,
+          1,
+        );
+        g.strokeRoundedRect(px + 3, py + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+      }
+
+      const arrowTarget = useSpr ? ov : g;
       const sides: Array<'front' | 'left' | 'right'> = ['front', 'left', 'right'];
       for (const side of sides) {
         const outDir = this.sim.getSplitterOutputDir(b, side);
         const d = DIR_DELTA[outDir];
         const isP = isPrio && b.prioritySide === side;
         this.drawChevron(
-          g,
-          cx + d.dx * 16,
-          cy + d.dy * 16,
+          arrowTarget,
+          cx + d.dx * 17,
+          cy + d.dy * 17,
           outDir,
           isP ? 7 : 5,
-          isP ? 0xfbbf24 : 0x94a3b8,
+          isP ? 0xfbbf24 : useSpr ? 0xcbd5e1 : 0x94a3b8,
         );
       }
 
       if (stalled) {
         this.acquireLabel(cx, py + 9, '堵塞', '#fecdd3', '9px', '#9f1239');
       }
-      this.acquireLabel(cx, cy + 12, isPrio ? '優先' : '平均', isPrio ? '#fde047' : '#bae6fd', '9px');
+      this.acquireLabel(
+        cx,
+        py + TILE_SIZE - 8,
+        isPrio ? '優先' : '平均',
+        isPrio ? '#fde047' : '#bae6fd',
+        '9px',
+        useSpr ? 'rgba(9,16,26,0.88)' : undefined,
+      );
       return;
     }
 
     if (b.type === 'unload') {
       const congested = b.outputBuffer.length >= 24 && b.status === 'blocked_output';
-      g.fillStyle(0x0c344d, 1);
+      g.fillStyle(art ? 0x162d42 : 0x0c344d, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
       g.lineStyle(
         isSelected || congested ? 2.5 : 2,
-        isSelected ? 0xffffff : congested ? 0xf59e0b : 0x38bdf8,
+        isSelected ? 0xffffff : congested ? 0xf59e0b : art ? 0x60a5c8 : 0x38bdf8,
         1,
       );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
       const fillRatio = b.outputBuffer.length / this.sim.config.unloadStagingCapacity;
-      g.fillStyle(0x082f49, 1);
+      g.fillStyle(0x0b1a29, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 10, TILE_SIZE - 12, 5);
       g.fillStyle(congested ? 0xf59e0b : 0x38bdf8, 1);
       g.fillRect(px + 6, py + TILE_SIZE - 10, (TILE_SIZE - 12) * fillRatio, 5);
@@ -966,9 +1136,9 @@ export class PrototypeBScene extends Phaser.Scene {
     }
 
     if (b.type === 'warehouse') {
-      g.fillStyle(0x3b2c0d, 1);
+      g.fillStyle(art ? 0x262a31 : 0x3b2c0d, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(isSelected ? 2.5 : 2, isSelected ? 0xffffff : 0xfbbf24, 1);
+      g.lineStyle(isSelected ? 2.5 : 2, isSelected ? 0xffffff : art ? 0xd9a84e : 0xfbbf24, 1);
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
 
       this.acquireLabel(cx, cy - 9, '倉庫口', '#fde68a', '10px');
@@ -981,43 +1151,72 @@ export class PrototypeBScene extends Phaser.Scene {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
       const outFull = b.outputBuffer.length >= this.sim.config.machineOutputBuffer;
       const alertBorder = outFull ? 0xf43f5e : inFull ? 0xf59e0b : isFast ? 0xfb7185 : 0x22d3ee;
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.thawer);
+      const hudG = useSpr ? ov : g;
 
-      g.fillStyle(isFast ? 0x3a1c28 : 0x123244, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(
-        isSelected || inFull || outFull ? 2.5 : 1.8,
-        isSelected ? 0xffffff : alertBorder,
-        inFull || outFull ? 0.65 + pulse * 0.35 : 1,
-      );
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.thawer;
+        g.fillStyle(isFast ? 0x2d1d24 : 0x162433, 0.85);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.52);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        const img = this.acquireSprite(
+          BASE_SPRITE_KEYS.thawer,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isFast) img.setTint(0xffd0d6);
 
-      this.drawPortTriangle(g, cx, cy, b.dir, 0x22d3ee);
+        if (isSelected || inFull || outFull || isFast) {
+          ov.lineStyle(
+            isSelected || inFull || outFull ? 2.5 : 1.5,
+            isSelected ? 0xffffff : alertBorder,
+            inFull || outFull ? 0.65 + pulse * 0.35 : 0.9,
+          );
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(isFast ? 0x3a1c28 : 0x123244, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(
+          isSelected || inFull || outFull ? 2.5 : 1.8,
+          isSelected ? 0xffffff : alertBorder,
+          inFull || outFull ? 0.65 + pulse * 0.35 : 1,
+        );
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
+
+      this.drawPortTriangle(hudG, cx, cy, b.dir, 0x22d3ee);
 
       // Progress bar with 50% reveal tick
       const barW = TILE_SIZE - 12;
-      g.fillStyle(0x0b121c, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW, 6);
-      g.fillStyle(isFast ? 0xfb7185 : 0x38bdf8, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
-      g.lineStyle(1.5, 0xfef08a, 0.9);
-      g.lineBetween(
+      hudG.fillStyle(0x0b121c, 0.95);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW, 5);
+      hudG.fillStyle(isFast ? 0xfb7185 : 0x38bdf8, 1);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW * b.progress, 5);
+      hudG.lineStyle(1.5, 0xfef08a, 0.95);
+      hudG.lineBetween(
         px + 6 + barW * 0.5,
-        py + TILE_SIZE - 12,
+        py + TILE_SIZE - 10,
         px + 6 + barW * 0.5,
-        py + TILE_SIZE - 4,
+        py + TILE_SIZE - 3,
       );
 
       // Visual mini buffer trays (input left, output right) with full highlight!
-      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0x7dd3fc);
-      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 5, b.outputBuffer, outFull, 0x22d3ee);
+      this.drawBufferTray(hudG, px + 5, py + 4, b.inputBuffer, inFull, 0x7dd3fc);
+      this.drawBufferTray(hudG, px + TILE_SIZE - 26, py + 4, b.outputBuffer, outFull, 0x22d3ee);
 
       const revealTag = b.activeItem?.revealed ? '★' : '';
       this.acquireLabel(
         cx,
-        cy + 1,
+        useSpr ? py + TILE_SIZE - 16 : cy + 1,
         `解凍${isFast ? '快' : '慢'}${revealTag}`,
         isFast ? '#fecdd3' : '#cffafe',
-        '10px',
+        '9px',
+        useSpr ? (isFast ? 'rgba(136,19,55,0.88)' : 'rgba(9,16,26,0.88)') : undefined,
       );
       this.drawStatusPill(cx, py + 17, b.status, inFull);
       return;
@@ -1029,43 +1228,76 @@ export class PrototypeBScene extends Phaser.Scene {
       const slagFull = b.slagBuffer.length >= this.sim.config.machineOutputBuffer;
       const alertBorder =
         slagFull || outFull ? 0xf43f5e : inFull ? 0xf59e0b : 0xa78bfa;
+      const useSpr = this.hasSprite(BASE_SPRITE_KEYS.processor);
+      const hudG = useSpr ? ov : g;
 
-      g.fillStyle(0x28213d, 1);
-      g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
-      g.lineStyle(
-        isSelected || inFull || outFull || slagFull ? 2.5 : 1.8,
-        isSelected ? 0xffffff : alertBorder,
-        inFull || outFull || slagFull ? 0.65 + pulse * 0.35 : 1,
-      );
-      g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      if (useSpr) {
+        const sp = BASE_SPRITE_DISPLAY.processor;
+        g.fillStyle(0x162433, 0.85);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.fillStyle(0x040912, 0.52);
+        g.fillEllipse(cx, cy + sp.shadowOffsetY, sp.shadowW, sp.shadowH);
+        this.acquireSprite(
+          BASE_SPRITE_KEYS.processor,
+          cx,
+          cy + sp.offsetY,
+          sp.width,
+          sp.height,
+          4 + b.y * 0.05,
+        );
+        if (isSelected || inFull || outFull || slagFull) {
+          ov.lineStyle(
+            2.5,
+            isSelected ? 0xffffff : alertBorder,
+            inFull || outFull || slagFull ? 0.65 + pulse * 0.35 : 0.95,
+          );
+          ov.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        }
+      } else {
+        g.fillStyle(0x28213d, 1);
+        g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+        g.lineStyle(
+          isSelected || inFull || outFull || slagFull ? 2.5 : 1.8,
+          isSelected ? 0xffffff : alertBorder,
+          inFull || outFull || slagFull ? 0.65 + pulse * 0.35 : 1,
+        );
+        g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+      }
 
       // Product output port (Gold) + Dedicated Slag output port (Orange)
-      this.drawPortTriangle(g, cx, cy, b.dir, 0xfbbf24);
-      this.drawPortTriangle(g, cx, cy, this.sim.getProcessorSlagDir(b), 0xea580c);
+      this.drawPortTriangle(hudG, cx, cy, b.dir, 0xfbbf24);
+      this.drawPortTriangle(hudG, cx, cy, this.sim.getProcessorSlagDir(b), 0xea580c);
 
       const barW = TILE_SIZE - 12;
-      g.fillStyle(0x0b121c, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW, 6);
-      g.fillStyle(0xc084fc, 1);
-      g.fillRect(px + 6, py + TILE_SIZE - 11, barW * b.progress, 6);
+      hudG.fillStyle(0x0b121c, 0.95);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW, 5);
+      hudG.fillStyle(0xf59e0b, 1);
+      hudG.fillRect(px + 6, py + TILE_SIZE - 9, barW * b.progress, 5);
 
       // Input tray (left), Product out tray (top-right), Slag out tray (mid-right)
-      this.drawBufferTray(g, px + 5, py + 5, b.inputBuffer, inFull, 0x22d3ee);
-      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 5, b.outputBuffer, outFull, 0xfbbf24);
-      this.drawBufferTray(g, px + TILE_SIZE - 26, py + 13, b.slagBuffer, slagFull, 0xea580c);
+      this.drawBufferTray(hudG, px + 5, py + 4, b.inputBuffer, inFull, 0x22d3ee);
+      this.drawBufferTray(hudG, px + TILE_SIZE - 26, py + 4, b.outputBuffer, outFull, 0xfbbf24);
+      this.drawBufferTray(hudG, px + TILE_SIZE - 26, py + 12, b.slagBuffer, slagFull, 0xea580c);
 
-      this.acquireLabel(cx, cy + 2, '加工機', '#ede9fe', '10px');
+      this.acquireLabel(
+        cx,
+        useSpr ? py + TILE_SIZE - 16 : cy + 2,
+        '加工機',
+        '#fef3c7',
+        '9px',
+        useSpr ? 'rgba(9,16,26,0.88)' : undefined,
+      );
       this.drawStatusPill(cx, py + 18, b.status, inFull);
       return;
     }
 
     if (b.type === 'recycler') {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
-      g.fillStyle(0x0f3229, 1);
+      g.fillStyle(art ? 0x162b30 : 0x0f3229, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
       g.lineStyle(
         isSelected || inFull ? 2.5 : 1.8,
-        isSelected ? 0xffffff : inFull ? 0xf59e0b : 0x34d399,
+        isSelected ? 0xffffff : inFull ? 0xf59e0b : art ? 0x4b9e8e : 0x34d399,
         1,
       );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
@@ -1095,11 +1327,11 @@ export class PrototypeBScene extends Phaser.Scene {
     if (b.type === 'vent') {
       const inFull = b.inputBuffer.length >= this.sim.config.machineInputBuffer;
       const heavyDraw = b.activePowerKw >= 7.5;
-      g.fillStyle(heavyDraw ? 0x4c1d13 : 0x3a2013, 1);
+      g.fillStyle(heavyDraw ? 0x4c1d13 : art ? 0x292425 : 0x3a2013, 1);
       g.fillRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
       g.lineStyle(
         isSelected || inFull || heavyDraw ? 2.5 : 1.8,
-        isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : 0xf97316,
+        isSelected ? 0xffffff : heavyDraw ? 0xf43f5e : art ? 0xb8744b : 0xf97316,
         1,
       );
       g.strokeRoundedRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);

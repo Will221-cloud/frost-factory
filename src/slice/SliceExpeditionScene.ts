@@ -1628,7 +1628,8 @@ export class SliceExpeditionScene extends Phaser.Scene {
       pSpec.shadowH * pShadowScale,
     );
 
-    if (this.playerSprite && this.hasSprite(SPRITE_KEYS.player)) {
+    const hasPlayerSprite = Boolean(this.playerSprite && this.hasSprite(SPRITE_KEYS.player));
+    if (hasPlayerSprite && this.playerSprite) {
       this.playerSprite
         .setVisible(true)
         .setPosition(this.px, this.py + playerBobY)
@@ -1649,29 +1650,24 @@ export class SliceExpeditionScene extends Phaser.Scene {
       g.strokeCircle(this.px, this.py, r);
     }
 
-    // Directional aim barrel & muzzle flash (drawn above sprite in fxGfx so 360° aim stays razor-clear)
+    // Muzzle flash (always) + procedural barrel ONLY when falling back to legacy circle
     const bLen = this.weaponId === 'rifle' ? 25 : 20;
-    fx.lineStyle(this.weaponId === 'rifle' ? 4 : 6.5, 0x0f172a, 0.9);
-    fx.lineBetween(
-      this.px + cos * 9,
-      gunOriginY + sin * 9,
-      this.px + cos * (bLen + 1 - this.recoilOffset),
-      gunOriginY + sin * (bLen + 1 - this.recoilOffset),
-    );
-    fx.lineStyle(this.weaponId === 'rifle' ? 2.4 : 4.2, 0xf8fafc, 0.95);
-    fx.lineBetween(
-      this.px + cos * 10,
-      gunOriginY + sin * 10,
-      this.px + cos * (bLen - this.recoilOffset),
-      gunOriginY + sin * (bLen - this.recoilOffset),
-    );
-    if (this.muzzleFlashSec > 0) {
-      fx.fillStyle(0xfef08a, 0.95);
-      fx.fillCircle(
-        this.px + cos * (bLen + 6),
-        gunOriginY + sin * (bLen + 6),
-        this.weaponId === 'shotgun' ? 11 : 7,
+    if (!hasPlayerSprite) {
+      fx.lineStyle(this.weaponId === 'rifle' ? 5 : 7.5, 0xf8fafc, 0.95);
+      fx.lineBetween(
+        this.px + cos * 8,
+        this.py + sin * 8,
+        this.px + cos * (bLen - this.recoilOffset),
+        this.py + sin * (bLen - this.recoilOffset),
       );
+    }
+    if (this.muzzleFlashSec > 0) {
+      const fxX = this.px + cos * (bLen + 4);
+      const fxY = gunOriginY + sin * (bLen + 4);
+      fx.fillStyle(0xf97316, 0.45);
+      fx.fillCircle(fxX, fxY, this.weaponId === 'shotgun' ? 15 : 10);
+      fx.fillStyle(0xfef08a, 0.96);
+      fx.fillCircle(fxX, fxY, this.weaponId === 'shotgun' ? 9 : 6);
     }
     if (this.reloading) {
       const w = this.worldState.combatCfg.weapons[this.weaponId];
@@ -1685,8 +1681,9 @@ export class SliceExpeditionScene extends Phaser.Scene {
     // 7. Ambient Snow Particles, Projectiles & Impact Sparks
     for (let i = 0; i < this.snowFlakes.length; i++) {
       const sf = this.snowFlakes[i];
-      fx.fillStyle(0xdbeafe, sf.alpha);
-      fx.fillCircle(sf.x, sf.y, sf.size);
+      fx.fillStyle(0xe2efff, sf.alpha);
+      const s = sf.size * 1.5;
+      fx.fillRect(sf.x - s * 0.5, sf.y - s * 0.5, s, s);
     }
     for (const p of this.projectiles) {
       if (p.fromPlayer) {

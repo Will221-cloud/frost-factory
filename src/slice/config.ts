@@ -119,14 +119,14 @@ export const DEFAULT_SLICE_CONFIG: SliceConfig = {
 
   showDebugFastForward: false,
 
-  // Parameterized cold gray-blue snowy apocalyptic tone (v0.5)
-  outdoorFloorColor: 0x0a131e,
-  outdoorGridColor: 0x162638,
-  outdoorWallColor: 0x14202e,
-  outdoorCoverShadowColor: 0x040911,
-  outdoorCoverBaseColor: 0x132030,
-  outdoorCoverTopColor: 0x223447,
-  outdoorCoverRimColor: 0x6ba3c4,
+  // Parameterized cold gray-blue snowy apocalyptic tone (v0.6 brightened one step so units pop)
+  outdoorFloorColor: 0x1b2c3e,
+  outdoorGridColor: 0x283e54,
+  outdoorWallColor: 0x142231,
+  outdoorCoverShadowColor: 0x09131f,
+  outdoorCoverBaseColor: 0x24384e,
+  outdoorCoverTopColor: 0x36506b,
+  outdoorCoverRimColor: 0x93c5fd,
   outdoorSnowParticleCount: 44,
 };
 

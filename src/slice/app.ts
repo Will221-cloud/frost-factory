@@ -91,12 +91,13 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-params-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v0.3 集中可調參數表（于平回饋可直接單項微調）</h3>
+            <h3>垂直切片 v0.7 集中可調參數表（于平回饋可直接單項微調）</h3>
             <button class="pa-btn" id="slice-params-close">✕</button>
           </div>
           <div class="modal-body" id="slice-params-body"></div>
           <div class="modal-footer">
-            <button class="pa-btn" id="slice-params-reset">還原 v0.3 初值</button>
+            <button class="pa-btn" id="slice-tut-restart" type="button">🔥 重開教學</button>
+            <button class="pa-btn" id="slice-params-reset">還原初值</button>
             <button class="pa-btn pa-btn-primary" id="slice-params-apply">套用參數</button>
           </div>
         </div>
@@ -106,7 +107,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="slice-tel-modal" class="modal hidden ui-interactive" role="dialog" aria-modal="true">
         <div class="modal-card modal-wide">
           <div class="modal-header">
-            <h3>垂直切片 v0.3 迴圈遙測紀錄</h3>
+            <h3>垂直切片 v0.7 迴圈遙測紀錄</h3>
             <button class="pa-btn" id="slice-tel-close">✕</button>
           </div>
           <div class="modal-body" id="slice-tel-body"></div>
@@ -117,6 +118,130 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         </div>
       </div>
     `;
+  }
+
+  const TUTORIAL_COPY: Record<
+    1 | 2 | 3 | 4 | 5 | 6,
+    { title: string; body: string; arrow: string }
+  > = {
+    1: {
+      title: '歡迎',
+      body: '這是你的爐火，基地的心臟。先出門搜刮凍結料回來。',
+      arrow: '↗ 點擊上方「🚀 出門搜打撤」',
+    },
+    2: {
+      title: '戶外',
+      body: '找發光的凍結料箱，按 E 採集；站在綠圈撤離。',
+      arrow: '靠近發光料箱按 [E] 採集',
+    },
+    3: {
+      title: '撤離',
+      body: '揹包有貨了，回綠色撤離圈。',
+      arrow: '沿綠點方向返回南方綠色撤離圈',
+    },
+    4: {
+      title: '產線',
+      body: '凍結料已倒進卸貨口。看它沿輸送帶進解凍機——產線不用顧，你出門它照跑。',
+      arrow: '等候第 1 件成品入倉（可用 4×/10× 或直接再出門）',
+    },
+    5: {
+      title: '兌換',
+      body: '成品可以換彈藥、回血，或投入爐火升級。先換一包彈藥。',
+      arrow: '→ 前往「成品三選一」兌換彈藥／回血／爐火',
+    },
+    6: {
+      title: '自由',
+      body: '教學完成。記住三件事：基地無人永遠安全、寒潮第 10 分鐘來、死亡掉揹包但安全格保留。',
+      arrow: '',
+    },
+  };
+
+  let lastTutorialRenderKey = '';
+
+  function refreshTutorialUi(force = false): void {
+    const host = document.getElementById('slice-tut-host');
+    if (!host) return;
+    const t = state.tutorial;
+    const renderKey = `${state.mode}|${t.status}|${t.step}|${t.collapsed}`;
+    host.dataset.tutStatus = t.status;
+    host.dataset.tutStep = String(t.step);
+
+    // Sync target UI highlight pulses
+    const deployBtn = document.getElementById('slice-btn-deploy');
+    const ammoBtn = document.getElementById('sb-ex-ammo');
+    const hubTab = document.getElementById('sb-tab-hub');
+    const hubMini = document.getElementById('slice-mobile-hub-btn');
+    const showStep1Pulse = state.mode === 'base' && t.status === 'active' && t.step === 1 && !t.collapsed;
+    const showStep5Pulse = state.mode === 'base' && t.status === 'active' && t.step === 5 && !t.collapsed;
+    deployBtn?.classList.toggle('tut-target-pulse', showStep1Pulse);
+    ammoBtn?.classList.toggle('tut-target-pulse', showStep5Pulse);
+    hubTab?.classList.toggle('tut-target-pulse', showStep5Pulse);
+    hubMini?.classList.toggle('tut-target-pulse', showStep5Pulse);
+
+    if (!force && renderKey === lastTutorialRenderKey) return;
+    lastTutorialRenderKey = renderKey;
+
+    if (t.status !== 'active') {
+      host.innerHTML = '';
+      host.classList.add('hidden');
+      return;
+    }
+
+    host.classList.remove('hidden');
+    const copy = TUTORIAL_COPY[t.step];
+
+    if (t.collapsed) {
+      host.innerHTML = `
+        <button id="slice-tut-expand" class="slice-tut-pill ui-interactive" type="button" title="展開爐火教學">
+          🔥 教學 ${t.step}/6 · ${copy.title}
+        </button>
+      `;
+      document.getElementById('slice-tut-expand')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.dispatch({ type: 'TOGGLE_TUTORIAL_COLLAPSED', collapsed: false });
+        refreshTutorialUi(true);
+      });
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="slice-tut-card ui-interactive" role="region" aria-label="爐火引導教學">
+        <div class="slice-tut-head">
+          <span class="slice-tut-badge">🔥 爐火引導 ${t.step}/6 · ${copy.title}</span>
+          <div class="slice-tut-head-btns">
+            <button id="slice-tut-collapse" class="slice-tut-mini-btn" type="button" title="收合為爐火小圖示">收合</button>
+            <button id="slice-tut-skip" class="slice-tut-mini-btn slice-tut-skip-btn" type="button">跳過教學</button>
+          </div>
+        </div>
+        <p class="slice-tut-body">${copy.body}</p>
+        ${copy.arrow ? `<div class="slice-tut-arrow">${copy.arrow}</div>` : ''}
+        ${
+          t.step === 6
+            ? `<div class="slice-tut-finish-row">
+                <button id="slice-tut-finish" class="btn btn-primary btn-sm" type="button">開始自由遊玩</button>
+              </div>`
+            : ''
+        }
+      </div>
+    `;
+
+    document.getElementById('slice-tut-collapse')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.dispatch({ type: 'TOGGLE_TUTORIAL_COLLAPSED', collapsed: true });
+      refreshTutorialUi(true);
+    });
+    document.getElementById('slice-tut-skip')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const res = state.dispatch({ type: 'SKIP_TUTORIAL' });
+      showToast(res.message);
+      refreshTutorialUi(true);
+    });
+    document.getElementById('slice-tut-finish')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const res = state.dispatch({ type: 'COMPLETE_TUTORIAL' });
+      showToast(res.message);
+      refreshTutorialUi(true);
+    });
   }
 
   function bindSharedModalEvents(): void {
@@ -135,10 +260,17 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     document.getElementById('slice-tel-close')?.addEventListener('click', closeTel);
     document.getElementById('slice-tel-close-2')?.addEventListener('click', closeTel);
 
+    document.getElementById('slice-tut-restart')?.addEventListener('click', () => {
+      const res = state.dispatch({ type: 'RESTART_TUTORIAL' });
+      closeParams();
+      refreshTutorialUi(true);
+      showToast(res.message);
+    });
+
     document.getElementById('slice-params-reset')?.addEventListener('click', () => {
       Object.assign(state.sliceCfg, cloneSliceConfig(DEFAULT_SLICE_CONFIG));
       renderParamsModalBody();
-      showToast('已還原 v0.3 初值');
+      showToast('已還原切片初值');
     });
 
     document.getElementById('slice-params-apply')?.addEventListener('click', () => {
@@ -169,7 +301,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     document.getElementById('slice-tel-copy')?.addEventListener('click', async () => {
       const snap = state.getSnapshot();
       const lines = [
-        `[Frost Factory 垂直切片 v0.3] 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
+        `[Frost Factory 垂直切片 v0.7] 總趟次:${snap.tripCount} | 倉庫成品:${snap.totalWarehouseProducts} | 爐火升級:${snap.furnaceUpgrade.heatExchanger}/${snap.furnaceUpgrade.heatExchangerNeed}芯 + ${snap.furnaceUpgrade.alloyIngot}/${snap.furnaceUpgrade.alloyIngotNeed}錠`,
         `兌換紀錄: 彈藥包×${snap.exchanges.ammoExchanges} / 回血包×${snap.exchanges.medkitExchanges}`,
         ...snap.recentTrips.map(
           (t) =>
@@ -296,7 +428,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       <div id="app" class="pb-app slice-app">
         <header class="topbar pb-topbar">
           <div class="brand pb-brand">
-            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v0.3 · 基地</span>
+            <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v0.7 · 基地</span>
             <a class="scene-pill pb-entry-link" href="/" title="返回獨立入口">入口</a>
           </div>
 
@@ -330,6 +462,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         <main class="workspace pb-workspace">
           <section class="canvas-stage pb-stage">
             <div id="slice-base-canvas" class="slice-base-canvas"></div>
+            <div id="slice-tut-host" class="slice-tut-host slice-tut-base hidden"></div>
             <div id="slice-toast-host" class="toast-container" aria-live="polite"></div>
 
             ${
@@ -529,6 +662,11 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         dumpBtn.classList.toggle('hidden', overflowCnt <= 0);
         dumpBtn.textContent = `📦 手動補倒貨 (${overflowCnt} 件)`;
       }
+
+      if (baseScene) {
+        canvasHost.dataset.baseSprites = baseScene.getBaseArtDebugState().loaded.join(',');
+      }
+      refreshTutorialUi();
     };
 
     const updateBaseInspector = (buildingId: number | null) => {
@@ -582,40 +720,44 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       document.getElementById('sbi-rot')?.addEventListener('click', () => scene.rotateBuildOrSelection());
     };
 
-    scene.initData(state.sim, {
-      onSelectBuilding: updateBaseInspector,
-      onToolChange: (tool) => {
-        document.querySelectorAll<HTMLButtonElement>('#sb-toolbar [data-tool]').forEach((b) => {
-          b.classList.toggle('active', b.dataset.tool === tool);
-        });
+    scene.initData(
+      state.sim,
+      {
+        onSelectBuilding: updateBaseInspector,
+        onToolChange: (tool) => {
+          document.querySelectorAll<HTMLButtonElement>('#sb-toolbar [data-tool]').forEach((b) => {
+            b.classList.toggle('active', b.dataset.tool === tool);
+          });
+        },
+        onDirChange: (dir: Direction) => {
+          const el = document.getElementById('sb-rot-lbl');
+          if (el) el.textContent = `朝${DIR_LABEL[dir]}`;
+        },
+        onToast: showToast,
+        onTelemetryTick: refreshBaseUi,
+        onPendingConfirmChange: (pending) => {
+          const bar = document.getElementById('sb-confirm-bar');
+          const lbl = document.getElementById('sb-confirm-label');
+          const rot = document.getElementById('sb-confirm-rotate');
+          if (!bar || !lbl) return;
+          if (!pending) {
+            bar.classList.add('hidden');
+            return;
+          }
+          lbl.textContent = pending.label;
+          rot?.classList.toggle('hidden', pending.kind !== 'move_place');
+          bar.classList.remove('hidden');
+        },
       },
-      onDirChange: (dir: Direction) => {
-        const el = document.getElementById('sb-rot-lbl');
-        if (el) el.textContent = `朝${DIR_LABEL[dir]}`;
-      },
-      onToast: showToast,
-      onTelemetryTick: refreshBaseUi,
-      onPendingConfirmChange: (pending) => {
-        const bar = document.getElementById('sb-confirm-bar');
-        const lbl = document.getElementById('sb-confirm-label');
-        const rot = document.getElementById('sb-confirm-rotate');
-        if (!bar || !lbl) return;
-        if (!pending) {
-          bar.classList.add('hidden');
-          return;
-        }
-        lbl.textContent = pending.label;
-        rot?.classList.toggle('hidden', pending.kind !== 'move_place');
-        bar.classList.remove('hidden');
-      },
-    });
+      { useArtSprites: true },
+    );
 
     activeGame = new Phaser.Game({
       type: Phaser.AUTO,
       parent: canvasHost,
       width: Math.max(320, canvasHost.clientWidth),
       height: Math.max(200, canvasHost.clientHeight),
-      backgroundColor: '#0b121c',
+      backgroundColor: '#13202e',
       antialias: true,
       scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH },
       scene: [scene],
@@ -804,6 +946,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     document.getElementById('slice-btn-tel')?.addEventListener('click', openTelemetryModal);
 
     refreshBaseUi();
+    refreshTutorialUi(true);
     syncPause();
   }
 
@@ -838,6 +981,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
 
         <main id="se-stage" class="pa-stage">
           <div id="se-phaser-host" class="pa-phaser-host"></div>
+          <div id="slice-tut-host" class="slice-tut-host slice-tut-exp hidden"></div>
           <div id="slice-toast-host" class="toast-container" aria-live="polite"></div>
 
           <!-- Floating Dual-Stick Visuals -->
@@ -884,6 +1028,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
     `;
 
     bindSharedModalEvents();
+    refreshTutorialUi(true);
 
     const stageEl = document.getElementById('se-stage')!;
     const hostEl = document.getElementById('se-phaser-host')!;
@@ -1005,6 +1150,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
           .map(([k]) => k)
           .join(',');
       }
+      refreshTutorialUi();
     };
 
     const scene = new SliceExpeditionScene();
@@ -1024,7 +1170,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
       parent: hostEl,
       width: 1280,
       height: 720,
-      backgroundColor: '#0b121c',
+      backgroundColor: '#182738',
       antialias: true,
       scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
       scene: [scene],
