@@ -1,8 +1,8 @@
 /**
- * Centralized parameter table for Snow Train Prototype Pack #1 (`?mode=3d`).
+ * Centralized parameter table for Snow Train Prototype Pack #2 (`?mode=3d`).
  * Strictly isolated from `?mode=slice` / `?mode=a` / `?mode=b` (`src/slice/config.ts` is NEVER imported).
  * Coordinate convention: Three.js standard Y-Up (XZ ground plane, +Y up, bases seated at Y = 0).
- * Live console tuning: `window.snowTrain.set('fogDensity', 0.04)` or `window.snowTrain.config`.
+ * Live console tuning: `window.snowTrain.set('fogDensity', 0.03)` or `window.snowTrain.config`.
  */
 
 export type ShadowMapSizeOption = 512 | 1024 | 2048;
@@ -35,24 +35,58 @@ export interface SnowTrainConfig {
 
   // Temperature & Back-to-Front Backpack Freezing
   backpackSlots: number;
-  freezeRateBase: number;       // temp loss / sec right outside light pool
-  freezeRatePerMeter: number;   // extra temp loss / sec per meter away from pool edge
-  thawRatePerSec: number;       // temp recovery / sec inside train warm light pool
+  freezeRateBase: number;
+  freezeRatePerMeter: number;
+  thawRatePerSec: number;
 
   // Storm Countdown & Launch
-  stormDurationSec: number;     // 180s stop timer
-  fuelExtendSec: number;        // +30s per burned fuel (key B)
-  meltMaterialsRequired: number;// 3 track-melt materials needed to launch
-  launchFadeSec: number;        // 1.5s fade to settlement screen
+  stormDurationSec: number;
+  fuelExtendSec: number;
+  meltMaterialsRequired: number;
+  launchFadeSec: number;
 
-  // Frozen Ice Beasts (2 dormant ice statues, wake on heat source)
+  // 2A: Frozen Ice Beasts — Enrage Charge, Wall-Stun & Melee Telegraph
   beastMaxHp: number;
   beastSpeed: number;
   beastDamage: number;
+  beastMeleeWindupSec: number;
   beastAttackCooldownSec: number;
-  beastWakeLightDist: number;     // wake distance when flashlight illuminates beast
-  beastWakeGunshotDist: number;   // wake distance when player fires weapon
-  beastWakeProximityDist: number; // close-proximity stealth wake distance
+  beastWakeLightDist: number;
+  beastWakeGunshotDist: number;
+  beastWakeProximityDist: number;
+  beastEyeEnrageSec: number;       // seconds of flashlight-on-eyes to trigger charge
+  beastChargeWindupSec: number;    // roaring telegraph before straight charge
+  beastChargeSpeed: number;        // fast straight bull-rush speed
+  beastChargeTurnRate: number;     // very slow turning rad/s during charge
+  beastChargeMaxSec: number;       // max straight rush duration
+  beastChargeDamage: number;       // impact damage if charge hits player
+  beastStunDurationSec: number;    // 1.5–2.0s wall/crate/train collision stun with overheated core
+  beastChargeCooldownSec: number;  // cooldown between charges
+  beastOverheatDamageMul: number;  // extra weakspot damage multiplier while stunned/overheated
+
+  // 2B: Factory Carriages, Flamethrower & Thermal Pool
+  thawOrganSec: number;
+  processAmmoSec: number;
+  processFuelSec: number;
+  turretFireRatePerSec: number;
+  turretRange: number;
+  turretDamage: number;
+  turretStartAmmo: number;
+  turretReloadBatch: number;
+  flameDamage: number;
+  flameRange: number;
+  flameConeDeg: number;
+  heatBaseEngine: number;
+  heatPerMachine: number;
+  heatRiseRate: number;
+  heatPassiveCoolRate: number;
+  engineOffCoolRate: number;
+  heatWarnThreshold: number;
+  heatDangerThreshold: number;
+  siegeSwarmerCount: number;
+  swarmerMaxHp: number;
+  swarmerSpeed: number;
+  swarmerDamage: number;
 
   // Player & Gunplay
   playerSpeed: number;
@@ -102,13 +136,48 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   meltMaterialsRequired: 3,
   launchFadeSec: 1.5,
 
+  // 2A Beast Attack & Charge-Stun Tuning
   beastMaxHp: 140,
-  beastSpeed: 4.3,
+  beastSpeed: 4.0,
   beastDamage: 22,
-  beastAttackCooldownSec: 1.0,
+  beastMeleeWindupSec: 0.5,
+  beastAttackCooldownSec: 1.25,
   beastWakeLightDist: 14.5,
   beastWakeGunshotDist: 16.0,
   beastWakeProximityDist: 4.2,
+  beastEyeEnrageSec: 0.35,
+  beastChargeWindupSec: 0.58,
+  beastChargeSpeed: 11.8,
+  beastChargeTurnRate: 0.36,
+  beastChargeMaxSec: 1.65,
+  beastChargeDamage: 28,
+  beastStunDurationSec: 1.85,
+  beastChargeCooldownSec: 4.2,
+  beastOverheatDamageMul: 1.4,
+
+  // 2B Factory Carriages, Flamethrower & Thermal Pool Tuning
+  thawOrganSec: 8.0,
+  processAmmoSec: 6.0,
+  processFuelSec: 7.0,
+  turretFireRatePerSec: 3.2,
+  turretRange: 17.5,
+  turretDamage: 22,
+  turretStartAmmo: 30,
+  turretReloadBatch: 24,
+  flameDamage: 28,
+  flameRange: 9.2,
+  flameConeDeg: 34,
+  heatBaseEngine: 22,
+  heatPerMachine: 26,
+  heatRiseRate: 9.5,
+  heatPassiveCoolRate: 5.5,
+  engineOffCoolRate: 18.0,
+  heatWarnThreshold: 50,
+  heatDangerThreshold: 80,
+  siegeSwarmerCount: 8,
+  swarmerMaxHp: 42,
+  swarmerSpeed: 5.1,
+  swarmerDamage: 10,
 
   playerSpeed: 6.4,
   playerMaxHp: 100,
@@ -129,7 +198,7 @@ export function cloneSnowTrainConfig(src: SnowTrainConfig = DEFAULT_SNOW_TRAIN_C
 
 export interface SnowTrainParamRow {
   key: keyof SnowTrainConfig;
-  category: '光池與氛圍' | '手電筒' | '體溫凍格與倒數' | '冰封異獸' | '角色與射擊' | '相機與介面';
+  category: '光池與氛圍' | '手電筒' | '體溫凍格與倒數' | '冰封異獸衝鋒' | '產線與熱能池' | '角色與射擊' | '相機與介面';
   label: string;
   unit: string;
   kind: 'number' | 'boolean' | 'select';
@@ -150,7 +219,7 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     min: 5,
     max: 16,
     step: 0.5,
-    note: '安全島邊界：範圍內回溫解凍、異獸止步',
+    note: '安全島邊界：範圍內回溫解凍、一般異獸止步',
   },
   {
     key: 'lightIntensity',
@@ -202,7 +271,7 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     min: 30,
     max: 180,
     step: 5,
-    note: '按 F 開關；開燈照亮黑暗但吸引異獸',
+    note: '按 F 開關；照到異獸眼睛會激怒衝鋒',
   },
   {
     key: 'flashlightAngleDeg',
@@ -224,18 +293,7 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     min: 10,
     max: 32,
     step: 1,
-    note: '開燈時可視距離與偵測貨箱距離',
-  },
-  {
-    key: 'stealthLightIntensity',
-    category: '手電筒',
-    label: '關燈腳下微光強度',
-    unit: 'cd',
-    kind: 'number',
-    min: 1,
-    max: 14,
-    step: 0.5,
-    note: '關燈潛行時僅供辨識腳邊的微弱光暈',
+    note: '開燈時可視距離與激怒異獸距離',
   },
   {
     key: 'freezeRateBase',
@@ -260,17 +318,6 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     note: '離列車越遠降溫越快、背包由後往前結凍',
   },
   {
-    key: 'thawRatePerSec',
-    category: '體溫凍格與倒數',
-    label: '光池解凍速率',
-    unit: '/s',
-    kind: 'number',
-    min: 8,
-    max: 60,
-    step: 2,
-    note: '回到列車暖橙光池後的回溫與解凍速度',
-  },
-  {
     key: 'stormDurationSec',
     category: '體溫凍格與倒數',
     label: '停站風暴倒數',
@@ -279,22 +326,11 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     min: 60,
     max: 360,
     step: 10,
-    note: '預設 180 秒；歸零前需集滿 3 份融軌材料回車發車',
-  },
-  {
-    key: 'fuelExtendSec',
-    category: '體溫凍格與倒數',
-    label: '燒燃料延長秒數',
-    unit: '秒',
-    kind: 'number',
-    min: 10,
-    max: 90,
-    step: 5,
-    note: '按 B 消耗 1 份未結凍燃料延後風暴',
+    note: '預設 180 秒；按 B 燒燃料延後 +30 秒',
   },
   {
     key: 'beastMaxHp',
-    category: '冰封異獸',
+    category: '冰封異獸衝鋒',
     label: '異獸熱核血量',
     unit: 'HP',
     kind: 'number',
@@ -304,37 +340,81 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     note: '僅命中外露紅色熱核弱點才扣血',
   },
   {
-    key: 'beastSpeed',
-    category: '冰封異獸',
-    label: '異獸追擊移速',
+    key: 'beastChargeSpeed',
+    category: '冰封異獸衝鋒',
+    label: '直線衝鋒速度',
     unit: 'm/s',
     kind: 'number',
-    min: 2.0,
-    max: 7.5,
-    step: 0.2,
-    note: '被熱源喚醒後的追擊速度',
+    min: 6,
+    max: 18,
+    step: 0.5,
+    note: '手電筒照眼激怒後的直線衝鋒速率（轉向極慢）',
   },
   {
-    key: 'beastWakeLightDist',
-    category: '冰封異獸',
-    label: '手電筒喚醒距離',
-    unit: 'm',
+    key: 'beastStunDurationSec',
+    category: '冰封異獸衝鋒',
+    label: '撞牆硬直時間',
+    unit: '秒',
+    kind: 'number',
+    min: 1.5,
+    max: 2.5,
+    step: 0.05,
+    note: '撞牆／貨箱／列車硬直 1.5–2 秒，背部熱核過熱亮起',
+  },
+  {
+    key: 'beastMeleeWindupSec',
+    category: '冰封異獸衝鋒',
+    label: '平時追擊前搖',
+    unit: '秒',
+    kind: 'number',
+    min: 0.25,
+    max: 1.0,
+    step: 0.05,
+    note: '平時貼身撲擊前搖，讓玩家有走位閃避空間',
+  },
+  {
+    key: 'heatPerMachine',
+    category: '產線與熱能池',
+    label: '單機台熱能負載',
+    unit: '',
+    kind: 'number',
+    min: 10,
+    max: 45,
+    step: 2,
+    note: '解凍廂／加工廂／武裝廂每多開 1 台增加的熱能目標',
+  },
+  {
+    key: 'heatDangerThreshold',
+    category: '產線與熱能池',
+    label: '熱能危險超載閾值',
+    unit: '',
+    kind: 'number',
+    min: 60,
+    max: 95,
+    step: 5,
+    note: '超過即冒黑煙並觸發趨熱小怪圍城',
+  },
+  {
+    key: 'siegeSwarmerCount',
+    category: '產線與熱能池',
+    label: '超載圍城小怪數',
+    unit: '隻',
     kind: 'number',
     min: 6,
-    max: 24,
-    step: 0.5,
-    note: '開燈照射到冰雕異獸時的喚醒距離',
+    max: 10,
+    step: 1,
+    note: '沿用異獸模型 reskin（6–10 隻）',
   },
   {
-    key: 'beastWakeProximityDist',
-    category: '冰封異獸',
-    label: '關燈潛行驚動距離',
-    unit: 'm',
+    key: 'engineOffCoolRate',
+    category: '產線與熱能池',
+    label: '切引擎熄爐降熱',
+    unit: '/s',
     kind: 'number',
-    min: 2,
-    max: 9,
-    step: 0.3,
-    note: '關燈潛行時過於貼近仍會驚醒異獸',
+    min: 8,
+    max: 35,
+    step: 1,
+    note: '熄爐後快速降低總熱能解除危險區',
   },
   {
     key: 'playerSpeed',
@@ -356,29 +436,7 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     min: 15,
     max: 80,
     step: 5,
-    note: '子彈命中紅色熱核球傷害（冰殼命中一律彈開）',
-  },
-  {
-    key: 'fireRatePerSec',
-    category: '角色與射擊',
-    label: '步槍射速',
-    unit: '發/s',
-    kind: 'number',
-    min: 3,
-    max: 14,
-    step: 0.5,
-    note: '左鍵連發射速',
-  },
-  {
-    key: 'reloadTimeSec',
-    category: '角色與射擊',
-    label: '換彈時間',
-    unit: '秒',
-    kind: 'number',
-    min: 0.6,
-    max: 3.0,
-    step: 0.1,
-    note: '按 R 換彈，準星外圈顯示進度環',
+    note: '硬直過熱時再乘以過熱倍率',
   },
   {
     key: 'shadowMapSize',
@@ -387,7 +445,7 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
     unit: '',
     kind: 'select',
     options: [512, 1024, 2048],
-    note: '預設 1024 兼顧陰影銳利與 60 FPS',
+    note: '預設 1024 兼顧陰影銳利與桌機 60 FPS',
   },
   {
     key: 'showStatsHud',

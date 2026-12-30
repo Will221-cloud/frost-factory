@@ -1,15 +1,8 @@
 import * as THREE from 'three';
 import { SnowTrainConfig } from './config.ts';
+import { BeastLogicState, BoxColliderXZ } from './logic.ts';
 
-/** Simple 2D AABB on the XZ ground plane (Y-Up world, no external physics engine) */
-export interface BoxColliderXZ {
-  id: string;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  blocksBullets: boolean;
-}
+export type { BoxColliderXZ };
 
 export type LootItemKind = 'melt' | 'fuel' | 'ammo';
 
@@ -27,8 +20,7 @@ export interface LootCrate3D {
   opened: boolean;
 }
 
-export interface IceBeast3D {
-  id: string;
+export interface IceBeast3D extends BeastLogicState {
   name: string;
   group: THREE.Group;
   shellMeshes: THREE.Mesh[];
@@ -37,17 +29,6 @@ export interface IceBeast3D {
   weakspotMat: THREE.MeshStandardMaterial;
   weakspotGlowLight: THREE.PointLight;
   eyeMat: THREE.MeshStandardMaterial;
-  spawnX: number;
-  spawnZ: number;
-  x: number;
-  z: number;
-  yaw: number;
-  radius: number;
-  hp: number;
-  maxHp: number;
-  state: 'dormant' | 'alerted' | 'dead';
-  hitFlashSec: number;
-  attackCooldown: number;
   animPhase: number;
 }
 
@@ -828,6 +809,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
       eyeMat,
       spawnX: bs.x,
       spawnZ: bs.z,
+      spawnYaw: bs.yaw,
       x: bs.x,
       z: bs.z,
       yaw: bs.yaw,
@@ -835,8 +817,13 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
       hp: cfg.beastMaxHp,
       maxHp: cfg.beastMaxHp,
       state: 'dormant',
+      stateTimer: 0,
       hitFlashSec: 0,
       attackCooldown: 0,
+      chargeCooldown: 0,
+      eyeLitAccum: 0,
+      chargeHitPlayer: false,
+      lastStunObstacle: null,
       animPhase: Math.random() * Math.PI * 2,
     });
   }
