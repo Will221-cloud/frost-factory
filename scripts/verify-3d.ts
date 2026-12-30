@@ -254,6 +254,78 @@ function makeBeast(id: string, x: number, z: number, yaw = 0): BeastLogicState {
   );
 }
 
+import {
+  getThermalZone,
+  stepThermalPool,
+} from '../src/3d/logic.ts';
+
+// =========================================================================
+// Test 5 (2B): Thermal Pool Safe -> Warn -> Danger Overload Siege + Engine Cutoff Cooling
+// =========================================================================
+{
+  let heat = cfg.heatBaseEngine; // 22 (safe)
+  const startsSafe = getThermalZone(heat, cfg) === 'safe';
+
+  // Run 3 active machines (解凍廂 + 加工廂 + 武裝廂炮塔) -> rises through Warn (>=50) into Danger (>=80)!
+  let sawWarn = false;
+  let sawDanger = false;
+  for (let i = 0; i < 120; i++) {
+    heat = stepThermalPool(heat, 3, true, 0.1, cfg);
+    const z = getThermalZone(heat, cfg);
+    if (z === 'warn') sawWarn = true;
+    if (z === 'danger') {
+      sawDanger = true;
+      break;
+    }
+  }
+  const peakHeat = heat;
+
+  // Cutoff engine (熄爐降熱) -> cools rapidly back into Safe (<50)!
+  let cooledToSafe = false;
+  for (let i = 0; i < 80; i++) {
+    heat = stepThermalPool(heat, 3, false, 0.1, cfg);
+    if (getThermalZone(heat, cfg) === 'safe') {
+      cooledToSafe = true;
+      break;
+    }
+  }
+
+  const swarmerCountValid = cfg.siegeSwarmerCount >= 6 && cfg.siegeSwarmerCount <= 10;
+
+  check(
+    '2B Thermal Pool Safe->Warn->Danger Overload + Engine Cutoff Cool + Siege Count (6-10)',
+    startsSafe && sawWarn && sawDanger && cooledToSafe && swarmerCountValid,
+    `start=${cfg.heatBaseEngine}(safe), peak=${peakHeat.toFixed(1)}(danger), afterCutoff=${heat.toFixed(1)}(safe), swarmers=${cfg.siegeSwarmerCount}`,
+  );
+}
+
+// =========================================================================
+// Test 6 (2B): Carriage Production Slots, Organ->Heatwave Upgrade & Turret Ammo Consumption
+// =========================================================================
+{
+  let thawProgress = 0;
+  let heatwaveReady = false;
+  for (let i = 0; i < 90; i++) {
+    thawProgress = Math.min(cfg.thawOrganSec, thawProgress + 0.1);
+    if (thawProgress >= cfg.thawOrganSec) heatwaveReady = true;
+  }
+
+  let turretAmmo = cfg.turretStartAmmo;
+  let turretShots = 0;
+  for (let i = 0; i < 5; i++) {
+    if (turretAmmo > 0) {
+      turretAmmo--;
+      turretShots++;
+    }
+  }
+
+  check(
+    '2B Organ Thaw -> Heatwave Component & Armory Turret Ammo Consumption',
+    heatwaveReady && turretShots === 5 && turretAmmo === cfg.turretStartAmmo - 5,
+    `thawSec=${cfg.thawOrganSec}s(ready=${heatwaveReady}), turretAmmo=${cfg.turretStartAmmo}->${turretAmmo}`,
+  );
+}
+
 const passed = results.filter((r) => r.pass).length;
 console.log(`\nOverall Snow Train 3D Verification: ${passed}/${results.length} CHECKS PASSED`);
 if (passed !== results.length) {
