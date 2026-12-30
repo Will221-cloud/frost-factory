@@ -74,6 +74,11 @@ function boot(): void {
   } else if (mode === 'b') {
     document.title = 'Frost Factory · 原型乙 v0.2 自動化鏈';
     mountPrototypeB(root);
+  } else if (mode === '3d') {
+    document.title = 'Frost Factory · 3D 原型（Three.js）';
+    void import('./3d/app.ts').then(({ mountPrototype3D }) => {
+      mountPrototype3D(root);
+    });
   } else {
     renderLauncher(root);
   }
