@@ -430,7 +430,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const spawnPos = { x: -2.6, z: 1.5 };
   let playerX = spawnPos.x;
   let playerZ = spawnPos.z;
-  let playerYaw = Math.PI * 0.15;
+  let playerYaw = Math.PI * 0.85;
 
   const playerGroup = new THREE.Group();
   playerGroup.position.set(playerX, 0, playerZ);

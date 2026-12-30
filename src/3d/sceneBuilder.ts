@@ -773,7 +773,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
 
   const beastSpecs = [
     { id: 'beast_west', name: '冰封異獸·甲', x: -9.8, z: 11.4, yaw: 0.45 },
-    { id: 'beast_east', name: '冰封異獸·乙', x: 8.6, z: 10.6, yaw: -0.55 },
+    { id: 'beast_east', name: '冰封異獸·乙', x: 9.4, z: 11.4, yaw: -0.55 },
   ];
 
   for (const bs of beastSpecs) {
