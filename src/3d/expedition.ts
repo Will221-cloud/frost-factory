@@ -10,7 +10,7 @@ import type { LootItemKind } from './sceneBuilder.ts';
 export type RouteLane = 'safe' | 'shortcut' | 'ruin';
 export type StationIndustry = 'mining' | 'agri' | 'processing' | 'ruin';
 export type StationWeather = 'clear_night' | 'blizzard' | 'aurora';
-export type SpeciesMutation = 'normal' | 'moth_bloom' | 'wolf_pack' | 'stalker_alpha' | 'armored_beast';
+export type SpeciesMutation = 'normal' | 'blizzard_surge' | 'wolf_pack' | 'stalker_alpha' | 'armored_beast';
 export type NodeStatus = 'current' | 'available' | 'visited' | 'locked' | 'ruined';
 
 export interface RouteNode {
@@ -61,12 +61,12 @@ export const WEATHER_META: Record<StationWeather, { icon: string; label: string;
   aurora: { icon: '✨', label: '極光磁暴', fogMul: 0.88, freezeMul: 0.85, skyHex: 0x041418, fogHex: 0x072026 },
 };
 
-export const MUTATION_META: Record<SpeciesMutation, { icon: string; label: string; mothMul: number; wolfSpeedMul: number; stalkerSpeedMul: number; beastHpMul: number }> = {
-  normal: { icon: '❄', label: '標準異變', mothMul: 1.0, wolfSpeedMul: 1.0, stalkerSpeedMul: 1.0, beastHpMul: 1.0 },
-  moth_bloom: { icon: '🦋', label: '蛾潮激增', mothMul: 1.48, wolfSpeedMul: 1.0, stalkerSpeedMul: 1.0, beastHpMul: 1.0 },
-  wolf_pack: { icon: '🐺', label: '霜狼狂潮', mothMul: 1.0, wolfSpeedMul: 1.24, stalkerSpeedMul: 1.0, beastHpMul: 1.0 },
-  stalker_alpha: { icon: '👁', label: '追獵變異', mothMul: 1.0, wolfSpeedMul: 1.0, stalkerSpeedMul: 1.22, beastHpMul: 1.0 },
-  armored_beast: { icon: '🧊', label: '重甲異獸', mothMul: 1.0, wolfSpeedMul: 1.0, stalkerSpeedMul: 1.0, beastHpMul: 1.28 },
+export const MUTATION_META: Record<SpeciesMutation, { icon: string; label: string; wolfSpeedMul: number; stalkerSpeedMul: number; beastHpMul: number }> = {
+  normal: { icon: '❄', label: '標準異變', wolfSpeedMul: 1.0, stalkerSpeedMul: 1.0, beastHpMul: 1.0 },
+  blizzard_surge: { icon: '🌨', label: '極寒強襲', wolfSpeedMul: 1.12, stalkerSpeedMul: 1.1, beastHpMul: 1.08 },
+  wolf_pack: { icon: '🐺', label: '霜狼狂潮', wolfSpeedMul: 1.24, stalkerSpeedMul: 1.0, beastHpMul: 1.0 },
+  stalker_alpha: { icon: '👁', label: '追獵變異', wolfSpeedMul: 1.0, stalkerSpeedMul: 1.22, beastHpMul: 1.0 },
+  armored_beast: { icon: '🧊', label: '重甲異獸', wolfSpeedMul: 1.0, stalkerSpeedMul: 1.0, beastHpMul: 1.28 },
 };
 
 /** Deterministic Mulberry32 PRNG */
@@ -102,7 +102,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
   const rng = createSeededRng(seed);
   const industries: StationIndustry[] = ['mining', 'agri', 'processing', 'ruin'];
   const weathers: StationWeather[] = ['clear_night', 'blizzard', 'aurora'];
-  const mutations: SpeciesMutation[] = ['normal', 'moth_bloom', 'wolf_pack', 'stalker_alpha', 'armored_beast'];
+  const mutations: SpeciesMutation[] = ['normal', 'blizzard_surge', 'wolf_pack', 'stalker_alpha', 'armored_beast'];
 
   const nodes: RouteNode[] = [];
 
@@ -130,7 +130,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
   for (let i = 0; i < 3; i++) {
     const ind = d1Industries[i];
     const w: StationWeather = i === 0 ? pick<StationWeather>(['clear_night', 'aurora'], rng) : pick(weathers, rng);
-    const mut: SpeciesMutation = i === 0 ? pick<SpeciesMutation>(['normal', 'moth_bloom'], rng) : pick(mutations, rng);
+    const mut: SpeciesMutation = i === 0 ? pick<SpeciesMutation>(['normal', 'blizzard_surge'], rng) : pick(mutations, rng);
     const nextIds = i === 0 ? ['n_2_0', 'n_2_1'] : i === 1 ? ['n_2_0', 'n_2_1', 'n_2_2'] : ['n_2_1', 'n_2_2'];
     nodes.push({
       id: `n_1_${i}`,
@@ -304,7 +304,6 @@ export interface StationEnemyProfile {
   beastHpMul: number;
   wolfSpeedMul: number;
   stalkerSpeedMul: number;
-  mothMul: number;
 }
 
 export function buildStationEnemyProfile(node: RouteNode): StationEnemyProfile {
@@ -333,18 +332,18 @@ export function buildStationEnemyProfile(node: RouteNode): StationEnemyProfile {
     beastHpMul: Number((mut.beastHpMul * depthScale).toFixed(2)),
     wolfSpeedMul: mut.wolfSpeedMul,
     stalkerSpeedMul: mut.stalkerSpeedMul,
-    mothMul: mut.mothMul,
   };
 }
 
 /**
  * Persistent roguelite state preserved across stops AND emergency retreats.
- * Emergency retreat clears backpack cargo ONLY — train builds, flamethrower & upgrade level survive!
+ * Emergency retreat clears backpack cargo ONLY — train builds, spare rack, flamethrower & upgrade level survive!
  */
 export interface PersistentTrainTech {
   hasFlamethrower: boolean;
   carriageUpgradeLv: number;
   slotDevices: Record<string, string>;
+  spareRack?: string[];
   reserveAmmo: number;
   turretReserve: number;
 }
@@ -360,12 +359,13 @@ export function applyEmergencyRetreat(
       backpack[i] = null;
     }
   }
-  // Tech, slot builds, flamethrower & carriage upgrades remain 100% intact!
+  // Tech, slot builds, spare rack, flamethrower & carriage upgrades remain 100% intact!
   return {
     droppedCargoCount,
     preservedTech: {
       ...tech,
       slotDevices: { ...tech.slotDevices },
+      spareRack: tech.spareRack ? [...tech.spareRack] : undefined,
     },
   };
 }

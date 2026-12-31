@@ -71,10 +71,7 @@ export interface SnowTrainConfig {
   beastChargeCooldownSec: number;
   beastOverheatDamageMul: number;
 
-  // 3B: Ecological Trio — Moths, Flanking Frost Wolves + Scent Mask, Vision-Frozen Stalker
-  mothCount: number;
-  mothAttractRate: number;
-  mothScatterRate: number;
+  // 3B: Ecological Duo — Flanking Frost Wolves + Scent Mask, Vision-Frozen Stalker (Moths removed in Pack 6)
   wolfCount: number;
   wolfMaxHp: number;
   wolfSpeed: number;
@@ -129,7 +126,7 @@ export interface SnowTrainConfig {
   weakspotDamage: number;
   rifleRecoilKick: number;
 
-  // 5A & 5B: Turret Smoothing, Hit Feel, Flare Decoy, Stamina/Dodge/Melee, Sound/Suppressor, Gibs
+  // 5A & 5B + Pack 6: Turret Smoothing, Hit Feel, Protection Zone A+B, Stamina/Dodge/Melee, Sound/Suppressor, Gibs
   turretDeadzoneMeters: number;
   turretMaxAngSpeed: number;
   turretSmoothLerp: number;
@@ -138,8 +135,14 @@ export interface SnowTrainConfig {
   headshotDamageMul: number;
   enemyStuckSec: number;
   safePoolShockDrain: number;
-  flareDecoyDurationSec: number;
-  mothBeamShrinkMax: number;
+  poolRadiusMin: number;
+  poolHeatRadiusScale: number;
+  poolBurnDps: number;
+  poolRepelSpeed: number;
+  searchlightExpandMeters: number;
+  searchlightRepelSpeed: number;
+  searchlightSweepSpeed: number;
+  searchlightSweepArcDeg: number;
   playerMaxStamina: number;
   staminaRegenPerSec: number;
   dodgeCost: number;
@@ -220,10 +223,7 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   beastChargeCooldownSec: 4.2,
   beastOverheatDamageMul: 1.4,
 
-  // 3B Ecology
-  mothCount: 22,
-  mothAttractRate: 0.52,
-  mothScatterRate: 0.95,
+  // 3B Ecology (Moths removed in Pack 6)
   wolfCount: 3,
   wolfMaxHp: 56,
   wolfSpeed: 5.2,
@@ -277,7 +277,7 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   weakspotDamage: 35,
   rifleRecoilKick: 0.22,
 
-  // 5A & 5B
+  // 5A & 5B + Pack 6
   turretDeadzoneMeters: 1.5,
   turretMaxAngSpeed: 4.0,
   turretSmoothLerp: 9.0,
@@ -286,8 +286,14 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   headshotDamageMul: 1.8,
   enemyStuckSec: 1.5,
   safePoolShockDrain: 12,
-  flareDecoyDurationSec: 8.5,
-  mothBeamShrinkMax: 0.48,
+  poolRadiusMin: 6.2,
+  poolHeatRadiusScale: 0.08,
+  poolBurnDps: 14,
+  poolRepelSpeed: 5.8,
+  searchlightExpandMeters: 2.2,
+  searchlightRepelSpeed: 7.4,
+  searchlightSweepSpeed: 0.62,
+  searchlightSweepArcDeg: 62,
   playerMaxStamina: 100,
   staminaRegenPerSec: 22,
   dodgeCost: 28,
@@ -328,14 +334,15 @@ export interface SnowTrainParamRow {
 }
 
 export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
-  { key: 'lightPoolRadius', category: '光池與氛圍', label: '暖光池半徑', unit: 'm', kind: 'number', min: 5, max: 16, step: 0.5, note: '安全島半徑' },
+  { key: 'poolRadiusMin', category: '光池與氛圍', label: '熱能保護圈底限', unit: 'm', kind: 'number', min: 4, max: 12, step: 0.5, note: '半徑隨熱能池動態伸縮' },
+  { key: 'poolBurnDps', category: '光池與氛圍', label: '進圈燙傷 DPS', unit: '/s', kind: 'number', min: 4, max: 40, step: 2, note: '怪物踏入軟保護圈燙傷退開' },
+  { key: 'searchlightExpandMeters', category: '光池與氛圍', label: '探照燈擴圈', unit: 'm', kind: 'number', min: 0.5, max: 5, step: 0.25, note: '掃描運作時額外擴大保護圈' },
+  { key: 'searchlightRepelSpeed', category: '光池與氛圍', label: '探照燈驅離速度', unit: 'm/s', kind: 'number', min: 3, max: 12, step: 0.5, note: '燈光照射處怪物退開速度' },
   { key: 'lightIntensity', category: '光池與氛圍', label: '暖光強度', unit: 'cd', kind: 'number', min: 20, max: 140, step: 2, note: '列車光池亮度' },
   { key: 'fogDensity', category: '光池與氛圍', label: '暗霧濃度', unit: '', kind: 'number', min: 0.005, max: 0.06, step: 0.002, note: '光池外壓迫感' },
   { key: 'snowEnabled', category: '光池與氛圍', label: '飄雪粒子', unit: '', kind: 'boolean', note: '效能開關' },
   { key: 'flashlightIntensity', category: '手電筒與生態', label: '手電筒強度', unit: 'cd', kind: 'number', min: 30, max: 180, step: 5, note: 'SpotLight 光錐' },
   { key: 'flashlightAngleDeg', category: '手電筒與生態', label: '光錐張角', unit: '°', kind: 'number', min: 18, max: 60, step: 2, note: '照到追獵者即凍結' },
-  { key: 'mothAttractRate', category: '手電筒與生態', label: '飛蛾撲光速度', unit: '/s', kind: 'number', min: 0.1, max: 1.5, step: 0.05, note: '撲光束縮減光影範圍' },
-  { key: 'flareDecoyDurationSec', category: '手電筒與生態', label: '光誘餌持續', unit: 's', kind: 'number', min: 4, max: 18, step: 0.5, note: '丟出 [G] 引開光束飛蛾' },
   { key: 'wolfSpeed', category: '手電筒與生態', label: '冰原狼移速', unit: 'm/s', kind: 'number', min: 3, max: 8, step: 0.2, note: '2–3 隻包抄側翼' },
   { key: 'scentMaskDurationSec', category: '手電筒與生態', label: '氣味遮蔽秒數', unit: 's', kind: 'number', min: 6, max: 30, step: 1, note: '驅散冰原狼' },
   { key: 'stalkerRushSpeed', category: '手電筒與生態', label: '追獵者背襲移速', unit: 'm/s', kind: 'number', min: 4, max: 12, step: 0.2, note: '背對/關燈高速逼近' },

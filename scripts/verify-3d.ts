@@ -338,25 +338,23 @@ import {
   WolfLogicState,
   StalkerLogicState,
   evaluateDeviceZone,
-  stepMothOcclusion,
   stepStalkerLogic,
   stepWolfLogic,
 } from '../src/3d/logic.ts';
 
 // =========================================================================
-// Test 7 (3B): Moths Attract to Flashlight (0 dmg) & Scatter When Light OFF
+// Test 7 (Pack 6 #3): Fire/Frost Moths & Flare Decoy Completely Removed
 // =========================================================================
 {
-  let occ = 0;
-  for (let i = 0; i < 30; i++) occ = stepMothOcclusion(occ, true, false, false, 0.1, cfg);
-  const roseWithLight = occ >= 0.85;
-  for (let i = 0; i < 20; i++) occ = stepMothOcclusion(occ, false, false, false, 0.1, cfg);
-  const scatteredWhenOff = occ <= 0.05;
+  const cfgKeys = Object.keys(cfg);
+  const noMothKeys = !cfgKeys.some((k) => k.toLowerCase().includes('moth') || k.toLowerCase().includes('flare'));
+  const mapCheck = generateExpeditionMap(7711);
+  const noMothMutation = mapCheck.nodes.every((n) => (n.mutation as string) !== 'moth_bloom');
 
   check(
-    '3B Moth Swarm Light Attraction & Light-OFF Scatter (0 dmg)',
-    roseWithLight && scatteredWhenOff,
-    `litPeak>=0.85(${roseWithLight}), offScatter<=0.05(${scatteredWhenOff}, final=${occ.toFixed(2)})`,
+    'Pack 6 #3 Moths & Flare Decoy Completely Removed from Config & Expedition',
+    noMothKeys && noMothMutation,
+    `noMothCfgKeys=${noMothKeys}, noMothMutation=${noMothMutation}`,
   );
 }
 
@@ -688,6 +686,168 @@ import {
     '5B Deterministic 30-50% Randomized Cover Anchor Selection (No Dead Ends)',
     allInRange && sigs.size >= 4,
     `allInRange30to50Pct=${allInRange}, uniqueLayouts=${sigs.size}/20`,
+  );
+}
+
+import {
+  InteriorDeviceType,
+  SpareDeviceType,
+  computeThermalProtectionRadius,
+  enforceNoTrainWallClip,
+  evaluateProtectionZoneEffect,
+  swapSlotWithSpareRack,
+} from '../src/3d/logic.ts';
+
+// =========================================================================
+// Test 19 (Pack 6 #1): Spare Device Rack Zero-Cost Stow & Swap (Never Destroys Replaced Device)
+// =========================================================================
+{
+  const initialSlots: Record<string, InteriorDeviceType> = {
+    slot_front: 'searchlight',
+    slot_mid_1: 'thaw',
+    slot_mid_2: 'processor',
+    slot_rear_1: 'turret',
+    slot_rear_2: 'empty',
+  };
+  const initialRack: SpareDeviceType[] = ['storage'];
+
+  // 1) Stow thaw into spare rack (0 raw spent!)
+  const r1 = swapSlotWithSpareRack(initialSlots, initialRack, 'slot_mid_1', 'empty', 0, 0);
+  const stowedOk = r1.changed && r1.rawSpent === 0 && r1.slots.slot_mid_1 === 'empty' && r1.spareRack.includes('thaw');
+
+  // 2) Equip storage from spare rack onto occupied slot_mid_2 -> 0 cost, processor auto-stowed into rack!
+  const r2 = swapSlotWithSpareRack(r1.slots, r1.spareRack, 'slot_mid_2', 'storage', 0, 0);
+  const swappedOk =
+    r2.changed &&
+    r2.rawSpent === 0 &&
+    r2.slots.slot_mid_2 === 'storage' &&
+    r2.spareRack.includes('processor') &&
+    !r2.spareRack.includes('storage');
+
+  // 3) Switch thaw back from spare rack at 0 cost!
+  const r3 = swapSlotWithSpareRack(r2.slots, r2.spareRack, 'slot_mid_1', 'thaw', 0, 0);
+  const switchedBackOk = r3.changed && r3.rawSpent === 0 && r3.slots.slot_mid_1 === 'thaw' && !r3.spareRack.includes('thaw');
+
+  // 4) Build brand-new medbay (cost 1 raw) onto occupied slot_mid_2 -> spends 1 raw & preserves storage in rack!
+  const r4 = swapSlotWithSpareRack(r3.slots, r3.spareRack, 'slot_mid_2', 'medbay', 1, 1);
+  const builtPreserveOk =
+    r4.changed &&
+    r4.rawSpent === 1 &&
+    r4.slots.slot_mid_2 === 'medbay' &&
+    r4.spareRack.includes('storage');
+
+  check(
+    'Pack 6 #1 Spare Device Rack Zero-Cost Stow/Swap & Displaced Device Preservation',
+    stowedOk && swappedOk && switchedBackOk && builtPreserveOk,
+    `stowed=${stowedOk}, zeroCostSwap=${swappedOk}, switchBack=${switchedBackOk}, buildPreservesOld=${builtPreserveOk}, rack=[${r4.spareRack.join(',')}]`,
+  );
+}
+
+// =========================================================================
+// Test 20 (Pack 6 #2): Interior Door Seal Cuts Off Enemy Tracking & Enforces Zero Train Wall Clip
+// =========================================================================
+{
+  const trainCol = colliders[0]; // snow_train: x[-16.4..6.4], z[-6.15..-3.05]
+  const b = makeBeast('beast_door', -2.0, -2.1, Math.PI);
+  b.state = 'charging';
+  b.stateTimer = 1.2;
+
+  // Player enters interior -> stepBeastLogic(..., inInterior=true) immediately stops charge & resets to dormant!
+  stepBeastLogic(b, 0.05, -2.0, -4.5, 0, 0.48, true, true, poolCenter, colliders, bounds, cfg, true);
+  const chargeInterrupted = (b.state as string) === 'dormant';
+
+  // Even if forced inside train hull coordinates, enforceNoTrainWallClip ejects enemy outside train!
+  const clippedCheck = enforceNoTrainWallClip(-2.0, -4.5, 0.95, trainCol, bounds);
+  const outsideHull =
+    clippedCheck.clipped &&
+    (clippedCheck.z <= trainCol.minZ - 0.95 ||
+      clippedCheck.z >= trainCol.maxZ + 0.95 ||
+      clippedCheck.x <= trainCol.minX - 0.95 ||
+      clippedCheck.x >= trainCol.maxX + 0.95);
+
+  check(
+    'Pack 6 #2 Interior Door Seal Cuts Off Tracking & Zero Train Wall Clipping',
+    chargeInterrupted && outsideHull,
+    `chargeCut=${chargeInterrupted}(state=${b.state}), wallClipEjected=${outsideHull}(z=${clippedCheck.z.toFixed(2)})`,
+  );
+}
+
+// =========================================================================
+// Test 21 (Pack 6 #4A+B): Thermal Soft Protection Ring (Radius Linked to Heat + Burn/Repel + Heavy Ram Drain) & Searchlight Expansion/Repel
+// =========================================================================
+{
+  const rCold = computeThermalProtectionRadius(0, 0, false, 0, cfg);
+  const rWarm = computeThermalProtectionRadius(60, 0, false, 0, cfg);
+  const rSearchlight = computeThermalProtectionRadius(60, 0, true, 1.3, cfg);
+  const radiusScalesOk = rWarm > rCold + 3.0 && rSearchlight > rWarm + 2.0;
+
+  // Regular enemy inside soft thermal ring gets burned & pushed outward!
+  const wolfStartZ = poolCenter.z + rWarm - 1.5;
+  const wolfFx = evaluateProtectionZoneEffect(
+    poolCenter.x,
+    wolfStartZ,
+    0.62,
+    false,
+    false,
+    poolCenter,
+    rWarm,
+    false,
+    { x: 1.9, z: -4.6 },
+    0,
+    18,
+    0.25,
+    colliders,
+    bounds,
+    cfg,
+  );
+  const wolfBurnedRepelled = wolfFx.inThermalRing && wolfFx.burnDamage > 0 && wolfFx.z > wolfStartZ + 0.8;
+
+  // Heavy beast breaching soft thermal ring drains train thermal heat!
+  const beastFx = evaluateProtectionZoneEffect(
+    poolCenter.x,
+    poolCenter.z + rWarm - 0.8,
+    0.95,
+    true,
+    true,
+    poolCenter,
+    rWarm,
+    false,
+    { x: 1.9, z: -4.6 },
+    0,
+    18,
+    0.1,
+    colliders,
+    bounds,
+    cfg,
+  );
+  const heavyDrainedHeat = beastFx.inThermalRing && beastFx.heatDrained === cfg.safePoolShockDrain && beastFx.repelled;
+
+  // Enemy OUTSIDE thermal ring but INSIDE active Searchlight cone (aiming +Z yaw=0 from x=1.9, z=-4.6) gets pushed back!
+  const slOrigin = { x: 1.9, z: -4.6 };
+  const slTargetZ = 14.0;
+  const slFx = evaluateProtectionZoneEffect(
+    1.9,
+    slTargetZ,
+    0.62,
+    false,
+    false,
+    poolCenter,
+    rWarm,
+    true,
+    slOrigin,
+    0,
+    24,
+    0.25,
+    colliders,
+    bounds,
+    cfg,
+  );
+  const searchlightRepelled = !slFx.inThermalRing && slFx.inSearchlightBeam && slFx.z > slTargetZ + 1.0;
+
+  check(
+    'Pack 6 #4A+B Thermal Radiation Soft Ring (Heat-Linked Burn/Ram) & Searchlight Expansion/Repel',
+    radiusScalesOk && wolfBurnedRepelled && heavyDrainedHeat && searchlightRepelled,
+    `r(0/60/+SL)=${rCold}/${rWarm}/${rSearchlight}m, burn=${wolfFx.burnDamage.toFixed(1)}, heavyDrain=-${beastFx.heatDrained}, slRepel=${searchlightRepelled}`,
   );
 }
 

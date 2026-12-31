@@ -274,6 +274,7 @@ export function stepBeastLogic(
   colliders: BoxColliderXZ[],
   bounds: WorldBoundsXZ,
   cfg: SnowTrainConfig,
+  inInterior = false,
 ): BeastStepEvent[] {
   const events: BeastStepEvent[] = [];
   if (b.state === 'dead') return events;
@@ -281,6 +282,20 @@ export function stepBeastLogic(
   if (b.attackCooldown > 0) b.attackCooldown = Math.max(0, b.attackCooldown - dt);
   if (b.chargeCooldown > 0) b.chargeCooldown = Math.max(0, b.chargeCooldown - dt);
   if (b.hitFlashSec > 0) b.hitFlashSec = Math.max(0, b.hitFlashSec - dt);
+
+  // Pack 6 #2: Armored carriage door sealed -> cut off tracking/charging immediately, never clip train hull!
+  if (inInterior) {
+    if (b.state !== 'stunned') {
+      b.state = 'dormant';
+      b.stateTimer = 0;
+      b.eyeLitAccum = 0;
+      b.chargeHitPlayer = false;
+    }
+    const clamped = resolveCircleCollidersXZ(b.x, b.z, b.radius + 0.15, colliders, bounds);
+    b.x = clamped.x;
+    b.z = clamped.z;
+    return events;
+  }
 
   const dxToPlayer = playerX - b.x;
   const dzToPlayer = playerZ - b.z;
@@ -453,31 +468,8 @@ export function stepThermalPool(
 }
 
 // =========================================================================
-// 3B: Ecological Trio Logic — Moths, Flanking Frost Wolves, Vision-Frozen Stalker
+// 3B: Ecological Duo Logic — Flanking Frost Wolves & Vision-Frozen Stalker (Moths removed in Pack 6)
 // =========================================================================
-
-/**
- * Moths are attracted to flashlight / heat outside the train, obscuring player vision (0 damage),
- * and scatter cleanly when flashlight is turned OFF (`F`) or player enters the train interior!
- */
-export function stepMothOcclusion(
-  currentOcclusion: number,
-  flashlightOn: boolean,
-  inLightPool: boolean,
-  inInterior: boolean,
-  dt: number,
-  cfg: SnowTrainConfig,
-): number {
-  if (inInterior || !flashlightOn) {
-    return Math.max(0, currentOcclusion - cfg.mothScatterRate * dt);
-  }
-  // Outside the train with flashlight ON attracts dense vision-obscuring moth swarm; light pool has mild stray attraction
-  const target = inLightPool ? 0.12 : 0.92;
-  if (currentOcclusion < target) {
-    return Math.min(target, currentOcclusion + cfg.mothAttractRate * dt);
-  }
-  return Math.max(target, currentOcclusion - cfg.mothScatterRate * 0.65 * dt);
-}
 
 export interface WolfLogicState {
   id: string;
@@ -991,4 +983,239 @@ export function selectRandomizedCoverIndices(totalAnchors: number, seed: number)
   const count = minCount + Math.floor(nextRand() * (maxCount - minCount + 1));
   return indices.slice(0, count).sort((a, b) => a - b);
 }
+
+// =========================================================================
+// Pack 6: Spare Device Rack (Zero-Cost Swap), Door-Seal Anti-Clip,
+//         Protection Zone A (Thermal Radiation Soft Ring) + B (Searchlight Sweep Repel)
+// =========================================================================
+
+export type SpareDeviceType = Exclude<InteriorDeviceType, 'empty'>;
+
+export interface SpareRackSwapResult {
+  changed: boolean;
+  rawSpent: number;
+  slots: Record<string, InteriorDeviceType>;
+  spareRack: SpareDeviceType[];
+  stowedDevice: SpareDeviceType | null;
+}
+
+/**
+ * Pack 6 #1: Device Spare Rack — Zero-Cost Swap, No Demolish/Rebuild!
+ * - Setting `targetDevice = 'empty'` stows the currently installed device into `spareRack` (0 cost).
+ * - Installing a device already in `spareRack` OR already installed on another slot costs 0 raw,
+ *   and any device previously occupying `slotId` is automatically moved to `spareRack` (never lost!).
+ * - Building a brand-new device spends `rawCost` and still preserves any displaced device in `spareRack`.
+ */
+export function swapSlotWithSpareRack(
+  currentSlots: Record<string, InteriorDeviceType>,
+  currentSpareRack: readonly SpareDeviceType[],
+  slotId: string,
+  targetDevice: InteriorDeviceType,
+  rawAvailable: number,
+  rawCost: number,
+): SpareRackSwapResult {
+  const nextSlots: Record<string, InteriorDeviceType> = { ...currentSlots };
+  const nextRack: SpareDeviceType[] = [...currentSpareRack];
+  const prevDev = nextSlots[slotId] ?? 'empty';
+
+  if (prevDev === targetDevice) {
+    return { changed: false, rawSpent: 0, slots: nextSlots, spareRack: nextRack, stowedDevice: null };
+  }
+
+  // Stow current slot device into Spare Rack (0 cost!)
+  if (targetDevice === 'empty') {
+    if (prevDev !== 'empty' && !nextRack.includes(prevDev)) {
+      nextRack.push(prevDev);
+    }
+    nextSlots[slotId] = 'empty';
+    return {
+      changed: true,
+      rawSpent: 0,
+      slots: nextSlots,
+      spareRack: nextRack,
+      stowedDevice: prevDev === 'empty' ? null : prevDev,
+    };
+  }
+
+  const rackIdx = nextRack.indexOf(targetDevice);
+  const otherSlotId = Object.keys(nextSlots).find((id) => id !== slotId && nextSlots[id] === targetDevice) ?? null;
+  const isOwned = rackIdx >= 0 || otherSlotId !== null;
+  const costToPay = isOwned ? 0 : Math.max(0, rawCost);
+
+  if (costToPay > rawAvailable) {
+    return { changed: false, rawSpent: 0, slots: nextSlots, spareRack: nextRack, stowedDevice: null };
+  }
+
+  if (rackIdx >= 0) {
+    nextRack.splice(rackIdx, 1);
+  }
+  if (otherSlotId) {
+    nextSlots[otherSlotId] = 'empty';
+  }
+
+  let stowedDevice: SpareDeviceType | null = null;
+  if (prevDev !== 'empty') {
+    stowedDevice = prevDev;
+    if (!nextRack.includes(prevDev)) nextRack.push(prevDev);
+  }
+
+  nextSlots[slotId] = targetDevice;
+  return {
+    changed: true,
+    rawSpent: costToPay,
+    slots: nextSlots,
+    spareRack: nextRack,
+    stowedDevice,
+  };
+}
+
+/**
+ * Pack 6 #4A+B: Thermal Radiation Soft Protection Radius linked to Thermal Pool + Heater + Searchlight Expansion!
+ */
+export function computeThermalProtectionRadius(
+  thermalHeat: number,
+  heaterMultiplier: number,
+  searchlightActive: boolean,
+  searchlightMultiplier: number,
+  cfg: SnowTrainConfig,
+): number {
+  const clampedHeat = Math.max(0, Math.min(100, thermalHeat));
+  let radius = cfg.poolRadiusMin + clampedHeat * cfg.poolHeatRadiusScale;
+  if (heaterMultiplier > 0) {
+    radius *= heaterMultiplier >= 1 ? 1.2 : 1.07;
+  }
+  if (searchlightActive) {
+    radius += cfg.searchlightExpandMeters * Math.max(0.8, searchlightMultiplier || 1);
+  }
+  return Number(radius.toFixed(2));
+}
+
+/**
+ * Pack 6 #4B: Checks whether a ground point (ex, ez) lies inside the active Searchlight sweep cone.
+ */
+export function isPointInSearchlightBeam(
+  ex: number,
+  ez: number,
+  originX: number,
+  originZ: number,
+  beamYaw: number,
+  maxDist: number,
+  halfAngleRad = Math.PI / 5.8,
+): boolean {
+  const dx = ex - originX;
+  const dz = ez - originZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.1 || dist > maxDist) return false;
+  const bx = Math.sin(beamYaw);
+  const bz = Math.cos(beamYaw);
+  const dot = bx * (dx / dist) + bz * (dz / dist);
+  return dot >= Math.cos(halfAngleRad);
+}
+
+export interface ProtectionZoneResult {
+  x: number;
+  z: number;
+  inThermalRing: boolean;
+  inSearchlightBeam: boolean;
+  burnDamage: number;
+  heatDrained: number;
+  repelled: boolean;
+}
+
+/**
+ * Pack 6 #4A+B: Evaluates Soft Thermal Radiation Ring (burn + repel; heavy beasts hard-ram & drain heat)
+ * AND Searchlight Sweep Cone (actively pushes illuminated enemies back away from train).
+ */
+export function evaluateProtectionZoneEffect(
+  ex: number,
+  ez: number,
+  radius: number,
+  isHeavyBeast: boolean,
+  canShockDrain: boolean,
+  poolCenter: { x: number; z: number },
+  poolRadius: number,
+  searchlightActive: boolean,
+  searchlightOrigin: { x: number; z: number },
+  searchlightYaw: number,
+  searchlightRange: number,
+  dt: number,
+  colliders: BoxColliderXZ[],
+  bounds: WorldBoundsXZ,
+  cfg: SnowTrainConfig,
+): ProtectionZoneResult {
+  let nx = ex;
+  let nz = ez;
+  let burnDamage = 0;
+  let heatDrained = 0;
+  let repelled = false;
+
+  const pdx = nx - poolCenter.x;
+  const pdz = nz - poolCenter.z;
+  const pDist = Math.hypot(pdx, pdz);
+  const inThermalRing = pDist < poolRadius + radius * 0.35;
+
+  if (inThermalRing) {
+    const dirX = pDist > 0.01 ? pdx / pDist : 0;
+    const dirZ = pDist > 0.01 ? pdz / pDist : 1;
+    burnDamage = cfg.poolBurnDps * dt;
+    if (isHeavyBeast && canShockDrain) {
+      // Heavy beast hard-rams into the thermal ring -> drains train thermal heat, then recoils!
+      heatDrained = cfg.safePoolShockDrain;
+      nx += dirX * Math.max(1.35, cfg.poolRepelSpeed * dt * 2.2);
+      nz += dirZ * Math.max(1.35, cfg.poolRepelSpeed * dt * 2.2);
+      repelled = true;
+    } else {
+      // Soft thermal radiation pushback: scalds enemy and drives them back out of the ring!
+      const pushMul = isHeavyBeast ? 0.65 : 1.0;
+      nx += dirX * cfg.poolRepelSpeed * pushMul * dt;
+      nz += dirZ * cfg.poolRepelSpeed * pushMul * dt;
+      repelled = true;
+    }
+  }
+
+  const inSearchlightBeam =
+    searchlightActive &&
+    isPointInSearchlightBeam(nx, nz, searchlightOrigin.x, searchlightOrigin.z, searchlightYaw, searchlightRange);
+
+  if (inSearchlightBeam) {
+    const sdx = nx - searchlightOrigin.x;
+    const sdz = nz - searchlightOrigin.z;
+    const sDist = Math.max(0.01, Math.hypot(sdx, sdz));
+    const pushMul = isHeavyBeast ? 0.55 : 1.0;
+    nx += (sdx / sDist) * cfg.searchlightRepelSpeed * pushMul * dt;
+    nz += (sdz / sDist) * cfg.searchlightRepelSpeed * pushMul * dt;
+    repelled = true;
+  }
+
+  if (repelled) {
+    const res = resolveCircleCollidersXZ(nx, nz, radius, colliders, bounds);
+    nx = res.x;
+    nz = res.z;
+  }
+
+  return { x: nx, z: nz, inThermalRing, inSearchlightBeam, burnDamage, heatDrained, repelled };
+}
+
+/**
+ * Pack 6 #2: Guarantees an enemy never clips inside the solid train hull collider (`snow_train`),
+ * even after unstuck vaulting or knockback!
+ */
+export function enforceNoTrainWallClip(
+  x: number,
+  z: number,
+  radius: number,
+  trainCollider: BoxColliderXZ,
+  bounds: WorldBoundsXZ,
+): { x: number; z: number; clipped: boolean } {
+  const pad = radius + 0.12;
+  const inside =
+    x > trainCollider.minX - pad &&
+    x < trainCollider.maxX + pad &&
+    z > trainCollider.minZ - pad &&
+    z < trainCollider.maxZ + pad;
+  if (!inside) return { x, z, clipped: false };
+  const res = resolveCircleCollidersXZ(x, z, pad, [trainCollider], bounds);
+  return { x: res.x, z: res.z, clipped: true };
+}
+
 

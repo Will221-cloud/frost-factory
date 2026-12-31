@@ -583,22 +583,22 @@
   font-weight: 900;
 }
 
-/* 3C Interior Dollhouse Cutaway Dock (3A Icon + Progress Ring + Tri-Color LED + 0.5s Hold!) */
+/* Pack 6 #5: Carriage UI A+D (Left Color-Coded Train Floorplan + Spare Rack | Right Compact Device Card) */
 .p3d-interior-dock {
   position: absolute;
   right: 12px;
-  bottom: 78px;
+  bottom: 72px;
   z-index: 16;
-  width: min(410px, calc(100vw - 24px));
-  border-radius: 12px;
-  background: rgba(9, 15, 27, 0.92);
-  border: 1px solid rgba(251, 146, 60, 0.55);
-  backdrop-filter: blur(8px);
+  width: min(630px, calc(100vw - 24px));
+  border-radius: 14px;
+  background: rgba(8, 14, 26, 0.94);
+  border: 1px solid rgba(251, 146, 60, 0.58);
+  backdrop-filter: blur(10px);
   padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
 }
 
 .p3d-interior-dock.hidden {
@@ -614,40 +614,106 @@
   font-weight: 800;
 }
 
-.p3d-zone-tabs {
+.p3d-dock-ad-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 5px;
+  grid-template-columns: 1.05fr 1.15fr;
+  gap: 9px;
+  align-items: stretch;
 }
+
+/* Left Panel (A): Top-Down Armored Train Floorplan (Front=Blue, Mid=Amber, Rear=Purple) + Spare Rack */
+.p3d-floorplan-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.p3d-train-map {
+  display: grid;
+  grid-template-columns: 1.1fr 1.1fr 0.92fr;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(6, 11, 20, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  position: relative;
+}
+
+.p3d-zone-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.p3d-zone-box.is-rear {
+  border-color: rgba(167, 139, 250, 0.62);
+  background: rgba(46, 26, 78, 0.34);
+}
+
+.p3d-zone-box.is-mid {
+  border-color: rgba(251, 146, 60, 0.62);
+  background: rgba(72, 34, 14, 0.32);
+}
+
+.p3d-zone-box.is-front {
+  border-color: rgba(56, 189, 248, 0.68);
+  background: rgba(14, 48, 76, 0.36);
+  border-top-right-radius: 16px;
+  border-bottom-right-radius: 16px;
+}
+
+.p3d-zone-box-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+
+.p3d-zone-box.is-rear .p3d-zone-box-label { color: #c4b5fd; }
+.p3d-zone-box.is-mid .p3d-zone-box-label { color: #fdba74; }
+.p3d-zone-box.is-front .p3d-zone-box-label { color: #7dd3fc; }
 
 .p3d-slot-tab {
   position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-height: 58px;
-  padding: 4px 2px;
+  justify-content: space-between;
+  gap: 5px;
+  min-height: 44px;
+  padding: 3px 6px;
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.88);
+  background: rgba(11, 18, 32, 0.92);
   border: 1px solid rgba(148, 163, 184, 0.28);
   color: #e2e8f0;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
+  text-align: left;
+  transition: transform 0.1s ease, border-color 0.12s ease;
+}
+
+.p3d-slot-tab:hover {
+  border-color: rgba(125, 211, 252, 0.72);
 }
 
 .p3d-slot-tab.is-selected {
-  border-color: #fb923c;
-  background: rgba(52, 30, 16, 0.82);
-  box-shadow: 0 0 12px rgba(249, 115, 22, 0.35);
+  border-color: #fbbf24;
+  background: rgba(66, 36, 16, 0.88);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.42);
 }
 
 .p3d-slot-ring-wrap {
   position: relative;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -656,22 +722,161 @@
 .p3d-slot-ring-wrap svg {
   position: absolute;
   inset: 0;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
 }
 
 .p3d-slot-ring-icon {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
+.p3d-slot-mini-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+}
+
+.p3d-slot-mini-pct {
+  font-size: 10px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.p3d-slot-mini-pct.is-good { color: #86efac; }
+.p3d-slot-mini-pct.is-bad { color: #fde68a; }
+
 .p3d-slot-led-dot {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 7px;
-  height: 7px;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
+}
+
+/* Pack 6 #1: Zero-Cost Device Spare Rack Strip */
+.p3d-spare-rack-box {
+  padding: 6px 7px;
+  border-radius: 10px;
+  background: rgba(10, 22, 36, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.p3d-spare-rack-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 900;
+  color: #7dd3fc;
+}
+
+.p3d-spare-rack-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.p3d-spare-chip {
+  min-height: 44px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.62);
+  background: rgba(14, 46, 72, 0.85);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: transform 0.1s ease, border-color 0.12s ease;
+}
+
+.p3d-spare-chip:hover {
+  border-color: #fde047;
+  background: rgba(24, 66, 98, 0.95);
+}
+
+.p3d-spare-free-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: rgba(34, 197, 94, 0.25);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.55);
+}
+
+.p3d-spare-empty {
+  font-size: 11px;
+  color: #64748b;
+  padding: 4px 2px;
+}
+
+/* Right Panel (D): Selected Device Compact Card (Icon / Name / 1-line Desc / Mats / Swap) */
+.p3d-device-card {
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(13, 21, 36, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.p3d-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.p3d-card-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.p3d-card-icon {
+  font-size: 19px;
+  line-height: 1;
+}
+
+.p3d-card-desc {
+  font-size: 11px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+
+.p3d-card-mats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.p3d-mat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #e2e8f0;
 }
 
 .p3d-zone-bonus {
@@ -704,6 +909,20 @@
   min-height: 44px;
   font-size: 11px;
   padding: 0 8px;
+}
+
+.p3d-pool-radius-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(249, 115, 22, 0.18);
+  border: 1px solid rgba(251, 146, 60, 0.55);
+  color: #fed7aa;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Bottom-center 8-slot Backpack Strip */
@@ -1165,7 +1384,11 @@
   .p3d-slot-icon { font-size: 16px; }
   .p3d-ammo-box { bottom: 6px; right: 6px; padding: 4px 8px; font-size: 11px; }
   .p3d-ammo-box strong { font-size: 16px; }
-  .p3d-interior-dock { right: 6px; bottom: 58px; width: min(340px, calc(100vw - 12px)); padding: 6px; gap: 5px; }
+  .p3d-interior-dock { right: 6px; bottom: 56px; width: min(600px, calc(100vw - 12px)); max-height: calc(100vh - 114px); overflow-y: auto; padding: 6px 7px; gap: 5px; }
+  .p3d-dock-ad-grid { gap: 6px; }
+  .p3d-train-map { padding: 4px; gap: 4px; }
+  .p3d-zone-box { padding: 4px; }
+  .p3d-device-card { padding: 6px 7px; gap: 5px; }
   .p3d-prompt-chip { bottom: 58px; }
   .p3d-route-svg-wrap { height: 210px; }
   .p3d-route-node { min-width: 96px; min-height: 46px; font-size: 10px; padding: 4px; }

@@ -82,17 +82,6 @@ export interface SiegeSwarmer3D {
   coreMat: THREE.MeshStandardMaterial;
 }
 
-export interface FrostMoth3D {
-  mesh: THREE.Group;
-  wingL: THREE.Mesh;
-  wingR: THREE.Mesh;
-  angle: number;
-  radius: number;
-  height: number;
-  speed: number;
-  phase: number;
-}
-
 export interface FrostWolf3D extends WolfLogicState {
   group: THREE.Group;
   hitMeshes: THREE.Mesh[];
@@ -146,6 +135,7 @@ export interface BuiltSnowTrainWorld {
   turretOrigin: { x: number; y: number; z: number };
   searchlightOrigin: { x: number; y: number; z: number };
   rearSiegeTarget: { x: number; z: number };
+  trainCollider: BoxColliderXZ;
   baseColliders: BoxColliderXZ[];
   colliders: BoxColliderXZ[];
   randomCovers: RandomCover3D[];
@@ -153,7 +143,6 @@ export interface BuiltSnowTrainWorld {
   beasts: IceBeast3D[];
   organDrops: OrganDrop3D[];
   swarmers: SiegeSwarmer3D[];
-  moths: FrostMoth3D[];
   wolves: FrostWolf3D[];
   stalker: Stalker3D;
   interiorSlots: InteriorSlot3D[];
@@ -162,22 +151,24 @@ export interface BuiltSnowTrainWorld {
   trainInteriorGroup: THREE.Group;
   fireboxGlowMat: THREE.MeshStandardMaterial;
   interiorLights: THREE.PointLight[];
-  // Manual stations (Rear Turret & Front Searchlight)
+  // Manual & Auto-Sweep stations (Rear Turret & Front Searchlight)
   turretYawGroup: THREE.Group;
   turretMuzzleMesh: THREE.Mesh;
   turretLedMat: THREE.MeshStandardMaterial;
   searchlightYawGroup: THREE.Group;
   searchlightSpot: THREE.SpotLight;
-  // 5A Light Flare Decoy
-  flareDecoyGroup: THREE.Group;
-  flareDecoyLight: THREE.PointLight;
-  // Lighting refs
+  searchlightBeamMesh: THREE.Mesh;
+  searchlightBeamMat: THREE.MeshBasicMaterial;
+  // Lighting refs & Pack 6 Thermal Soft Protection Ring
   hemiLight: THREE.HemisphereLight;
   dirLight: THREE.DirectionalLight;
   trainLights: THREE.PointLight[];
   trainHeadlight: THREE.SpotLight;
   poolGlowMesh: THREE.Mesh;
   poolRingMesh: THREE.Mesh;
+  poolRingMat: THREE.MeshBasicMaterial;
+  poolOuterRingMesh: THREE.Mesh;
+  poolOuterRingMat: THREE.MeshBasicMaterial;
   iceBarrierGroup: THREE.Group;
   iceBarrierMats: THREE.MeshStandardMaterial[];
   trainGroup: THREE.Group;
@@ -274,7 +265,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   const beasts: IceBeast3D[] = [];
   const organDrops: OrganDrop3D[] = [];
   const swarmers: SiegeSwarmer3D[] = [];
-  const moths: FrostMoth3D[] = [];
   const wolves: FrostWolf3D[] = [];
   const interiorSlots: InteriorSlot3D[] = [];
   const interiorLights: THREE.PointLight[] = [];
@@ -845,14 +835,43 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   scene.add(searchlightSpot);
   scene.add(searchlightSpot.target);
 
-  colliders.push({
+  // Pack 6 #4B: Visible sweeping Searchlight ground beam cone (expands protection & repels monsters inside!)
+  const beamShape = new THREE.Shape();
+  beamShape.moveTo(0, 0);
+  const beamSegs = 20;
+  const beamHalfAngle = Math.PI / 6.2;
+  for (let i = 0; i <= beamSegs; i++) {
+    const a = -beamHalfAngle + (i / beamSegs) * beamHalfAngle * 2;
+    beamShape.lineTo(Math.sin(a), Math.cos(a));
+  }
+  beamShape.closePath();
+  const beamGeo = track(new THREE.ShapeGeometry(beamShape));
+  beamGeo.rotateX(Math.PI / 2); // Lay flat on XZ plane pointing along +Z!
+  const searchlightBeamMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const searchlightBeamMesh = new THREE.Mesh(beamGeo, searchlightBeamMat);
+  searchlightBeamMesh.position.set(searchlightOrigin.x, 0.045, trackZ);
+  searchlightBeamMesh.scale.set(cfg.searchlightDistance * 0.85, 1, cfg.searchlightDistance * 0.85);
+  searchlightBeamMesh.visible = true;
+  scene.add(searchlightBeamMesh);
+
+  const trainCollider: BoxColliderXZ = {
     id: 'snow_train',
     minX: -16.4,
     maxX: 6.5,
     minZ: trackZ - 1.65,
     maxZ: trackZ + 1.65,
     blocksBullets: true,
-  });
+  };
+  colliders.push(trainCollider);
 
   // =========================================================================
   // 3B. 4B DECOUPLED ENLARGED CUTAWAY INTERIOR HALL (2.34x W · 1.8x H · 1.36x L!)
@@ -1199,21 +1218,38 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   poolGlowMesh.scale.set(cfg.lightPoolRadius * 2.15, cfg.lightPoolRadius * 2.15, 1);
   scene.add(poolGlowMesh);
 
-  const poolRingGeo = track(new THREE.RingGeometry(0.975, 1.0, 64));
+  const poolRingGeo = track(new THREE.RingGeometry(0.968, 1.0, 64));
   const poolRingMat = track(
     new THREE.MeshBasicMaterial({
       color: 0xffa040,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.56,
       depthWrite: false,
       side: THREE.DoubleSide,
     }),
   );
   const poolRingMesh = new THREE.Mesh(poolRingGeo, poolRingMat);
   poolRingMesh.rotation.x = -Math.PI / 2;
-  poolRingMesh.position.set(poolCenter.x, 0.02, poolCenter.z);
+  poolRingMesh.position.set(poolCenter.x, 0.024, poolCenter.z);
   poolRingMesh.scale.set(cfg.lightPoolRadius, cfg.lightPoolRadius, 1);
   scene.add(poolRingMesh);
+
+  // Pack 6 #4A: Outer Thermal Radiation Aura Ring (pulses outward with Thermal Heat!)
+  const poolOuterRingMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfb923c,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const poolOuterRingMesh = new THREE.Mesh(track(new THREE.RingGeometry(0.86, 1.0, 64)), poolOuterRingMat);
+  poolOuterRingMesh.rotation.x = -Math.PI / 2;
+  poolOuterRingMesh.position.set(poolCenter.x, 0.019, poolCenter.z);
+  poolOuterRingMesh.scale.set(cfg.lightPoolRadius, cfg.lightPoolRadius, 1);
+  scene.add(poolOuterRingMesh);
 
   // =========================================================================
   // 5. Ice-Sealed Roadblock Ahead on Track
@@ -1323,32 +1359,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
       },
     });
   }
-
-  // 5A #6 Reusable Light Flare Decoy (Toss with [G] to lure beam-swarming moths away!)
-  const flareDecoyGroup = new THREE.Group();
-  const flareRodMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffedd5,
-      emissive: new THREE.Color(0xff7b1c),
-      emissiveIntensity: 4.5,
-      roughness: 0.2,
-    }),
-  );
-  const flareRod = new THREE.Mesh(track(new THREE.CylinderGeometry(0.12, 0.12, 0.56, 8)), flareRodMat);
-  flareRod.rotation.z = Math.PI / 2;
-  flareRod.position.y = 0.14;
-  const flareHalo = new THREE.Mesh(
-    track(new THREE.RingGeometry(0.45, 0.72, 24)),
-    track(new THREE.MeshBasicMaterial({ color: 0xfdba74, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false })),
-  );
-  flareHalo.rotation.x = -Math.PI / 2;
-  flareHalo.position.y = 0.04;
-  const flareDecoyLight = new THREE.PointLight(0xff9f38, 42, 13, 1.5);
-  flareDecoyLight.position.set(0, 0.55, 0);
-  flareDecoyLight.castShadow = false;
-  flareDecoyGroup.add(flareRod, flareHalo, flareDecoyLight);
-  flareDecoyGroup.visible = false;
-  scene.add(flareDecoyGroup);
 
   const crateSpecs: Array<{ id: string; label: string; x: number; z: number; items: LootItemKind[] }> = [
     { id: 'crate_1', label: '西側補給箱', x: -11.4, z: 6.2, items: ['melt', 'ammo'] },
@@ -1581,36 +1591,8 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   }
 
   // =========================================================================
-  // 8. 3B+5A Ecological Trio: 22 Beam-Swarming Frost Moths + 3 Wolves + 1 Stalker
+  // 8. 3B+Pack 6 Ecological Duo: 3 Flanking Wolves + 1 Vision-Frozen Stalker (Moths removed!)
   // =========================================================================
-  // --- 22 Frost Moths (5A #6: Swarm directly inside Flashlight/Searchlight beam, NO face veil!) ---
-  const mothWingGeo = track(new THREE.BoxGeometry(0.32, 0.025, 0.19));
-  const mothWingMat = track(new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.92 }));
-  const mothBodyGeo = track(new THREE.BoxGeometry(0.08, 0.06, 0.18));
-  const mothBodyMat = track(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
-
-  for (let i = 0; i < cfg.mothCount; i++) {
-    const mg = new THREE.Group();
-    const body = new THREE.Mesh(mothBodyGeo, mothBodyMat);
-    const wingL = new THREE.Mesh(mothWingGeo, mothWingMat);
-    wingL.position.x = -0.18;
-    const wingR = new THREE.Mesh(mothWingGeo, mothWingMat);
-    wingR.position.x = 0.18;
-    mg.add(body, wingL, wingR);
-    mg.scale.setScalar(1.25);
-    mg.visible = false;
-    scene.add(mg);
-    moths.push({
-      mesh: mg,
-      wingL,
-      wingR,
-      angle: (i / cfg.mothCount) * Math.PI * 2,
-      radius: 0.55 + (i % 5) * 0.36,
-      height: 0.82 + (i % 4) * 0.28,
-      speed: 2.8 + (i % 5) * 0.55,
-      phase: i * 0.9,
-    });
-  }
 
   // --- 3 Flanking Frost Wolves (2–3 pack flanking sides; dispelled by Scent Mask!) ---
   const wolfBodyGeo = track(new THREE.BoxGeometry(0.56, 0.48, 1.32));
@@ -1793,6 +1775,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     turretOrigin,
     searchlightOrigin,
     rearSiegeTarget,
+    trainCollider,
     baseColliders,
     colliders,
     randomCovers,
@@ -1800,7 +1783,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     beasts,
     organDrops,
     swarmers,
-    moths,
     wolves,
     stalker,
     interiorSlots,
@@ -1813,14 +1795,17 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     turretLedMat,
     searchlightYawGroup,
     searchlightSpot,
-    flareDecoyGroup,
-    flareDecoyLight,
+    searchlightBeamMesh,
+    searchlightBeamMat,
     hemiLight,
     dirLight,
     trainLights,
     trainHeadlight,
     poolGlowMesh,
     poolRingMesh,
+    poolRingMat,
+    poolOuterRingMesh,
+    poolOuterRingMat,
     iceBarrierGroup,
     iceBarrierMats,
     trainGroup,
