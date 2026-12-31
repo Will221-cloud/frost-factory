@@ -10,9 +10,45 @@ import {
   WolfLogicState,
 } from './logic.ts';
 
+import type { HeatParasiteLogicState, OverloadBomberLogicState } from './pack7.ts';
+
 export type { BoxColliderXZ };
 
-export type LootItemKind = 'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent';
+export type LootItemKind = 'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | 'blueprint';
+
+export interface LostPackMesh3D {
+  group: THREE.Group;
+  iceShellMesh: THREE.Mesh;
+  coreMat: THREE.MeshStandardMaterial;
+  snowMoundMesh: THREE.Mesh;
+  fuzzyRingMesh: THREE.Mesh;
+  fuzzyRingMat: THREE.MeshBasicMaterial;
+}
+
+export interface HeatParasite3D extends HeatParasiteLogicState {
+  group: THREE.Group;
+  hitMeshes: THREE.Mesh[];
+  coreMat: THREE.MeshStandardMaterial;
+  animPhase: number;
+}
+
+export interface OverloadBomber3D extends OverloadBomberLogicState {
+  group: THREE.Group;
+  hitMeshes: THREE.Mesh[];
+  kneeMats: THREE.MeshStandardMaterial[];
+  coreMat: THREE.MeshStandardMaterial;
+  hitFlashSec: number;
+  animPhase: number;
+}
+
+export interface CarriageUpgradeVisuals {
+  beaconTower: THREE.Group;
+  engineBooster: THREE.Group;
+  workshopCoil: THREE.Group;
+  thermalRings: THREE.Group;
+  medbayHalo: THREE.Group;
+  mats: Record<'beacon' | 'engine' | 'workshop' | 'thermal_plant' | 'medbay', THREE.MeshStandardMaterial>;
+}
 
 export interface LootCrate3D {
   id: string;
@@ -145,6 +181,13 @@ export interface BuiltSnowTrainWorld {
   swarmers: SiegeSwarmer3D[];
   wolves: FrostWolf3D[];
   stalker: Stalker3D;
+  // Pack 7 pooled entities & exterior visuals
+  lostPackMeshes: LostPackMesh3D[];
+  parasites: HeatParasite3D[];
+  bombers: OverloadBomber3D[];
+  antiHugPerimeter: THREE.LineLoop;
+  antiHugPerimeterMat: THREE.LineBasicMaterial;
+  carriageUpgradeVisuals: CarriageUpgradeVisuals;
   interiorSlots: InteriorSlot3D[];
   // 4A / 4B Decoupled Exterior Fortress Train vs Enlarged Cutaway Interior Hall!
   trainExteriorGroup: THREE.Group;
@@ -1748,6 +1791,297 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   };
 
   // =========================================================================
+  // 8B. Pack 7 Pooled Entities: Lost Packs (max 2), Heat Parasites (4),
+  //     Overload Bombers (2 w/ Knee Hitboxes), Tight Anti-Hug Perimeter, & 5 Carriage Upgrade Visuals
+  // =========================================================================
+
+  // 1) Frozen Lost Pack Pool (2 max)
+  const lostPackMeshes: LostPackMesh3D[] = [];
+  const lpShellGeo = track(new THREE.OctahedronGeometry(0.68, 1));
+  const lpCoreGeo = track(new THREE.BoxGeometry(0.46, 0.36, 0.36));
+  const lpMoundGeo = track(new THREE.ConeGeometry(1.15, 0.65, 9));
+  const lpRingGeo = track(new THREE.RingGeometry(0.85, 1.0, 28));
+  for (let i = 0; i < 2; i++) {
+    const g = new THREE.Group();
+    g.visible = false;
+    const iceMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        emissive: new THREE.Color(0x0284c7),
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 0.72,
+        roughness: 0.18,
+        metalness: 0.12,
+      }),
+    );
+    const iceShellMesh = new THREE.Mesh(lpShellGeo, iceMat);
+    iceShellMesh.position.y = 0.52;
+    iceShellMesh.castShadow = true;
+    g.add(iceShellMesh);
+
+    const coreMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfb923c,
+        emissive: new THREE.Color(0xf97316),
+        emissiveIntensity: 2.2,
+        roughness: 0.35,
+      }),
+    );
+    const coreMesh = new THREE.Mesh(lpCoreGeo, coreMat);
+    coreMesh.position.y = 0.44;
+    g.add(coreMesh);
+
+    const moundMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.92 }));
+    const snowMoundMesh = new THREE.Mesh(lpMoundGeo, moundMat);
+    snowMoundMesh.position.y = 0.32;
+    snowMoundMesh.visible = false;
+    g.add(snowMoundMesh);
+
+    const fuzzyRingMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const fuzzyRingMesh = new THREE.Mesh(lpRingGeo, fuzzyRingMat);
+    fuzzyRingMesh.rotation.x = -Math.PI / 2;
+    fuzzyRingMesh.position.y = 0.04;
+    g.add(fuzzyRingMesh);
+
+    scene.add(g);
+    lostPackMeshes.push({ group: g, iceShellMesh, coreMat, snowMoundMesh, fuzzyRingMesh, fuzzyRingMat });
+  }
+
+  // 2) Heat Parasite Pool (4 small glowing thermal ticks)
+  const parasites: HeatParasite3D[] = [];
+  const paraBodyGeo = track(new THREE.SphereGeometry(0.28, 10, 8));
+  const paraLegGeo = track(new THREE.BoxGeometry(0.06, 0.24, 0.06));
+  const paraShellMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.5 }));
+  for (let i = 0; i < 4; i++) {
+    const pg = new THREE.Group();
+    pg.visible = false;
+    const coreMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xff6b2b,
+        emissive: new THREE.Color(0xf97316),
+        emissiveIntensity: 2.8,
+        roughness: 0.25,
+      }),
+    );
+    const hitMeshes: THREE.Mesh[] = [];
+    const id = `parasite_${i}`;
+    const body = new THREE.Mesh(paraBodyGeo, coreMat);
+    body.position.y = 0.32;
+    body.scale.set(1.15, 0.72, 1.35);
+    body.castShadow = true;
+    body.userData = { parasiteId: id, hitPart: 'body' };
+    pg.add(body);
+    hitMeshes.push(body);
+    for (const lx of [-0.26, 0.26]) {
+      for (const lz of [-0.18, 0.18]) {
+        const leg = new THREE.Mesh(paraLegGeo, paraShellMat);
+        leg.position.set(lx, 0.15, lz);
+        leg.rotation.z = lx < 0 ? 0.45 : -0.45;
+        leg.userData = { parasiteId: id, hitPart: 'body' };
+        pg.add(leg);
+        hitMeshes.push(leg);
+      }
+    }
+    scene.add(pg);
+    parasites.push({
+      id,
+      active: false,
+      x: 0,
+      z: 16,
+      yaw: 0,
+      hp: 32,
+      maxHp: 32,
+      attachedTo: 'none',
+      roastProgressSec: 0,
+      group: pg,
+      hitMeshes,
+      coreMat,
+      animPhase: i * 1.3,
+    });
+  }
+
+  // 3) Overload Bomber Pool (2 volatile chargers with distinct KNEE hitbox meshes!)
+  const bombers: OverloadBomber3D[] = [];
+  const bombTorsoGeo = track(new THREE.BoxGeometry(1.12, 1.05, 0.92));
+  const bombCoreGeo = track(new THREE.SphereGeometry(0.46, 12, 10));
+  const bombKneeGeo = track(new THREE.BoxGeometry(0.34, 0.38, 0.38));
+  const bombHeadGeo = track(new THREE.OctahedronGeometry(0.36, 0));
+  const bombArmorMat = track(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.55 }));
+  for (let i = 0; i < 2; i++) {
+    const bg = new THREE.Group();
+    bg.visible = false;
+    const id = `bomber_${i}`;
+    const hitMeshes: THREE.Mesh[] = [];
+    const kneeMats: THREE.MeshStandardMaterial[] = [];
+    const coreMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xff5a1f,
+        emissive: new THREE.Color(0xff3d00),
+        emissiveIntensity: 3.0,
+        roughness: 0.2,
+      }),
+    );
+
+    const torso = new THREE.Mesh(bombTorsoGeo, bombArmorMat);
+    torso.position.y = 1.25;
+    torso.castShadow = true;
+    torso.userData = { bomberId: id, hitPart: 'body' };
+    bg.add(torso);
+    hitMeshes.push(torso);
+
+    const core = new THREE.Mesh(bombCoreGeo, coreMat);
+    core.position.set(0, 1.3, 0.36);
+    core.userData = { bomberId: id, hitPart: 'weakspot' };
+    bg.add(core);
+    hitMeshes.push(core);
+
+    const head = new THREE.Mesh(bombHeadGeo, bombArmorMat);
+    head.position.set(0, 2.02, 0.14);
+    head.userData = { bomberId: id, hitPart: 'head' };
+    bg.add(head);
+    hitMeshes.push(head);
+
+    // Distinct glowing cyan-yellow KNEE hitboxes (shoot knees to cripple!)
+    for (const kx of [-0.36, 0.36]) {
+      const km = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xfde047,
+          emissive: new THREE.Color(0xfacc15),
+          emissiveIntensity: 1.9,
+          roughness: 0.3,
+        }),
+      );
+      kneeMats.push(km);
+      const knee = new THREE.Mesh(bombKneeGeo, km);
+      knee.position.set(kx, 0.42, 0.18);
+      knee.castShadow = true;
+      knee.userData = { bomberId: id, hitPart: 'knee' };
+      bg.add(knee);
+      hitMeshes.push(knee);
+    }
+
+    scene.add(bg);
+    bombers.push({
+      id,
+      active: false,
+      x: i === 0 ? -9 : 8,
+      z: 18,
+      yaw: Math.PI,
+      radius: 0.92,
+      hp: 115,
+      maxHp: 115,
+      crippled: false,
+      detonated: false,
+      group: bg,
+      hitMeshes,
+      kneeMats,
+      coreMat,
+      hitFlashSec: 0,
+      animPhase: i * 2.1,
+    });
+  }
+
+  // 4) Pack 7 Fix #0: Tight Anti-Hug Perimeter Line hugging the train hull (1-2 steps around trainCollider)
+  const pad = cfg.antiHugMeters;
+  const ahPts = [
+    new THREE.Vector3(trainCollider.minX - pad, 0.045, trainCollider.minZ - pad),
+    new THREE.Vector3(trainCollider.maxX + pad, 0.045, trainCollider.minZ - pad),
+    new THREE.Vector3(trainCollider.maxX + pad, 0.045, trainCollider.maxZ + pad),
+    new THREE.Vector3(trainCollider.minX - pad, 0.045, trainCollider.maxZ + pad),
+  ];
+  const antiHugGeo = track(new THREE.BufferGeometry().setFromPoints(ahPts));
+  const antiHugPerimeterMat = track(
+    new THREE.LineBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.82 }),
+  );
+  const antiHugPerimeter = new THREE.LineLoop(antiHugGeo, antiHugPerimeterMat);
+  scene.add(antiHugPerimeter);
+
+  // 5) Pack 7 #3 (B): 5 Functional Carriage Exterior Upgrade Visuals (scale & glow grow Lv0 -> Lv3!)
+  const makeUpMat = (hex: number) =>
+    track(
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: new THREE.Color(hex),
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+        metalness: 0.65,
+      }),
+    );
+  const upMats = {
+    beacon: makeUpMat(0x38bdf8),
+    engine: makeUpMat(0xf97316),
+    workshop: makeUpMat(0xfbbf24),
+    thermal_plant: makeUpMat(0xef4444),
+    medbay: makeUpMat(0x4ade80),
+  };
+
+  const beaconTower = new THREE.Group();
+  beaconTower.position.set(1.9, 3.65, trackZ);
+  const bMast = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.22, 0.9, 8)), upMats.beacon);
+  const bOrb = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.28, 0)), upMats.beacon);
+  bOrb.position.y = 0.56;
+  beaconTower.add(bMast, bOrb);
+  beaconTower.scale.setScalar(0.5);
+  trainExteriorGroup.add(beaconTower);
+
+  const engineBooster = new THREE.Group();
+  engineBooster.position.set(4.5, 2.1, trackZ);
+  for (const ez of [-1.22, 1.22]) {
+    const fin = new THREE.Mesh(track(new THREE.BoxGeometry(1.4, 0.42, 0.22)), upMats.engine);
+    fin.position.set(0, 0, ez);
+    engineBooster.add(fin);
+  }
+  engineBooster.scale.setScalar(0.55);
+  trainExteriorGroup.add(engineBooster);
+
+  const workshopCoil = new THREE.Group();
+  workshopCoil.position.set(-2.5, 3.45, trackZ);
+  for (const cx of [-0.6, 0, 0.6]) {
+    const coil = new THREE.Mesh(track(new THREE.TorusGeometry(0.28, 0.07, 8, 16)), upMats.workshop);
+    coil.position.set(cx, 0.2, 0);
+    coil.rotation.y = Math.PI / 2;
+    workshopCoil.add(coil);
+  }
+  workshopCoil.scale.setScalar(0.55);
+  trainExteriorGroup.add(workshopCoil);
+
+  const thermalRings = new THREE.Group();
+  thermalRings.position.set(-6.5, 3.45, trackZ);
+  for (let r = 0; r < 2; r++) {
+    const ring = new THREE.Mesh(track(new THREE.CylinderGeometry(0.42, 0.42, 0.22, 12)), upMats.thermal_plant);
+    ring.position.set(r * 1.1 - 0.55, 0.25, 0);
+    thermalRings.add(ring);
+  }
+  thermalRings.scale.setScalar(0.55);
+  trainExteriorGroup.add(thermalRings);
+
+  const medbayHalo = new THREE.Group();
+  medbayHalo.position.set(-12.2, 3.45, trackZ);
+  const crossH = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 0.16, 0.26)), upMats.medbay);
+  const crossV = new THREE.Mesh(track(new THREE.BoxGeometry(0.26, 0.16, 0.95)), upMats.medbay);
+  medbayHalo.add(crossH, crossV);
+  medbayHalo.scale.setScalar(0.55);
+  trainExteriorGroup.add(medbayHalo);
+
+  const carriageUpgradeVisuals: CarriageUpgradeVisuals = {
+    beaconTower,
+    engineBooster,
+    workshopCoil,
+    thermalRings,
+    medbayHalo,
+    mats: upMats,
+  };
+
+  // =========================================================================
   // 9. Sparse Drifting Snow Particles
   // =========================================================================
   const snowCount = Math.max(40, cfg.snowCount);
@@ -1785,6 +2119,12 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     swarmers,
     wolves,
     stalker,
+    lostPackMeshes,
+    parasites,
+    bombers,
+    antiHugPerimeter,
+    antiHugPerimeterMat,
+    carriageUpgradeVisuals,
     interiorSlots,
     trainExteriorGroup,
     trainInteriorGroup,

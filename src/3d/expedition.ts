@@ -6,6 +6,7 @@
  */
 
 import type { LootItemKind } from './sceneBuilder.ts';
+import { RiskZone, deriveBaseRiskZone } from './pack7.ts';
 
 export type RouteLane = 'safe' | 'shortcut' | 'ruin';
 export type StationIndustry = 'mining' | 'agri' | 'processing' | 'ruin';
@@ -18,6 +19,7 @@ export interface RouteNode {
   depth: number; // 0 (start) -> 3 (terminus)
   laneIndex: number; // 0..2 vertical slot in SVG map
   lane: RouteLane;
+  riskZone: RiskZone; // Pack 7: 綠 / 黃 / 紅 / 黑 四區風險
   industry: StationIndustry;
   weather: StationWeather;
   mutation: SpeciesMutation;
@@ -112,6 +114,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
     depth: 0,
     laneIndex: 1,
     lane: 'safe',
+    riskZone: deriveBaseRiskZone(0, 'safe'),
     industry: startIndustry,
     weather: 'clear_night',
     mutation: 'normal',
@@ -120,7 +123,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
     status: 'current',
   });
 
-  // Depth 1: 3 distinct lanes (safe / shortcut / ruin) with distinct industries!
+  // Depth 1: 3 distinct lanes (safe=green / shortcut=yellow / ruin=red)
   const d1Lanes: RouteLane[] = ['safe', 'shortcut', 'ruin'];
   const d1Industries: StationIndustry[] = [
     pick(['agri', 'mining'], rng),
@@ -137,6 +140,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
       depth: 1,
       laneIndex: i,
       lane: d1Lanes[i],
+      riskZone: deriveBaseRiskZone(1, d1Lanes[i]),
       industry: ind,
       weather: w,
       mutation: mut,
@@ -146,7 +150,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
     });
   }
 
-  // Depth 2: 3 diverse stations ensuring processing upgrade station always appears in the run!
+  // Depth 2: 3 diverse stations (yellow / red / black!)
   const d2Lanes: RouteLane[] = ['safe', 'shortcut', 'ruin'];
   const d2Industries: StationIndustry[] = ['processing', pick(['mining', 'agri'], rng), pick(industries, rng)];
   for (let i = 0; i < 3; i++) {
@@ -159,6 +163,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
       depth: 2,
       laneIndex: i,
       lane: d2Lanes[i],
+      riskZone: deriveBaseRiskZone(2, d2Lanes[i]),
       industry: ind,
       weather: w,
       mutation: mut,
@@ -168,7 +173,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
     });
   }
 
-  // Depth 3: 2 Final Terminus Stations
+  // Depth 3: 2 Final Terminus Stations (red / black!)
   const d3Specs: Array<{ idx: number; lane: RouteLane; ind: StationIndustry }> = [
     { idx: 0, lane: 'shortcut', ind: 'processing' },
     { idx: 1, lane: 'ruin', ind: 'ruin' },
@@ -179,6 +184,7 @@ export function generateExpeditionMap(seed: number): ExpeditionMap {
       depth: 3,
       laneIndex: sp.idx === 0 ? 0 : 2,
       lane: sp.lane,
+      riskZone: deriveBaseRiskZone(3, sp.lane),
       industry: sp.ind,
       weather: pick<StationWeather>(['blizzard', 'aurora'], rng),
       mutation: pick(mutations.slice(1), rng),
@@ -240,8 +246,8 @@ export function advanceToNextStation(map: ExpeditionMap, targetNodeId: string): 
 }
 
 /**
- * Generates the 8 crate item layouts tailored to the current station's industry & lane.
- * Guarantees at least 4 melt materials across the 8 crates so every stop is cleanly completable!
+ * Generates the 8 crate item layouts tailored to the current station's industry, lane & riskZone.
+ * Guarantees at least 4 melt materials across the 8 crates; Black Zone exclusively spawns `blueprint`!
  */
 export function buildStationCrateContents(node: RouteNode, seed: number): LootItemKind[][] {
   const rng = createSeededRng(seed + node.depth * 97 + node.laneIndex * 31);
@@ -290,6 +296,12 @@ export function buildStationCrateContents(node: RouteNode, seed: number): LootIt
   // Shortcut lane grants extra reward item on crate 0
   if (node.lane === 'shortcut') {
     crates[0] = ['melt', 'raw'];
+  }
+
+  // Pack 7: Black Zone exclusive Blueprint drops (only in black riskZone!)
+  if (node.riskZone === 'black') {
+    crates[2] = ['blueprint', 'raw'];
+    crates[7] = ['blueprint', 'organ'];
   }
   return crates;
 }

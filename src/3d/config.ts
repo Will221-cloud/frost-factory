@@ -162,6 +162,21 @@ export interface SnowTrainConfig {
   gibPoolMax: number;
   bloodDecalPoolMax: number;
 
+  // Pack 7: Anti-Hug Ring, Searchlight Overload, Lost Pack, Zone Risk & New Enemies
+  antiHugMeters: number;
+  antiHugMeleeSlowMul: number;
+  searchlightOverloadSec: number;
+  searchlightOverloadCooldownSec: number;
+  lostPackMaxCount: number;
+  lostPackThawSec: number;
+  lostPackCarrySpeedMul: number;
+  lostPackOverloadPauseSec: number;
+  safePocketSlots: number;
+  lowHeatRiskThreshold: number;
+  parasiteDrainPerSec: number;
+  bomberHeatBurst: number;
+  bomberHeatDrain: number;
+
   // HUD
   showStatsHud: boolean;
 }
@@ -288,8 +303,8 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   safePoolShockDrain: 12,
   poolRadiusMin: 6.2,
   poolHeatRadiusScale: 0.08,
-  poolBurnDps: 14,
-  poolRepelSpeed: 5.8,
+  poolBurnDps: 0,
+  poolRepelSpeed: 0,
   searchlightExpandMeters: 2.2,
   searchlightRepelSpeed: 7.4,
   searchlightSweepSpeed: 0.62,
@@ -313,6 +328,21 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   gibPoolMax: 24,
   bloodDecalPoolMax: 32,
 
+  // Pack 7
+  antiHugMeters: 1.8,
+  antiHugMeleeSlowMul: 0.55,
+  searchlightOverloadSec: 8.0,
+  searchlightOverloadCooldownSec: 16.0,
+  lostPackMaxCount: 2,
+  lostPackThawSec: 3.2,
+  lostPackCarrySpeedMul: 0.66,
+  lostPackOverloadPauseSec: 45.0,
+  safePocketSlots: 2,
+  lowHeatRiskThreshold: 25,
+  parasiteDrainPerSec: 5.5,
+  bomberHeatBurst: 18,
+  bomberHeatDrain: 32,
+
   showStatsHud: true,
 };
 
@@ -334,21 +364,24 @@ export interface SnowTrainParamRow {
 }
 
 export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
-  { key: 'poolRadiusMin', category: '光池與氛圍', label: '熱能保護圈底限', unit: 'm', kind: 'number', min: 4, max: 12, step: 0.5, note: '半徑隨熱能池動態伸縮' },
-  { key: 'poolBurnDps', category: '光池與氛圍', label: '進圈燙傷 DPS', unit: '/s', kind: 'number', min: 4, max: 40, step: 2, note: '怪物踏入軟保護圈燙傷退開' },
-  { key: 'searchlightExpandMeters', category: '光池與氛圍', label: '探照燈擴圈', unit: 'm', kind: 'number', min: 0.5, max: 5, step: 0.25, note: '掃描運作時額外擴大保護圈' },
-  { key: 'searchlightRepelSpeed', category: '光池與氛圍', label: '探照燈驅離速度', unit: 'm/s', kind: 'number', min: 3, max: 12, step: 0.5, note: '燈光照射處怪物退開速度' },
+  { key: 'antiHugMeters', category: '光池與氛圍', label: '貼身防貼臉圈', unit: 'm', kind: 'number', min: 0.8, max: 3.5, step: 0.1, note: '1–2 步緊貼車體防貼臉（不燒怪）' },
+  { key: 'antiHugMeleeSlowMul', category: '光池與氛圍', label: '貼身攻速減緩', unit: '×', kind: 'number', min: 0.3, max: 1.0, step: 0.05, note: '怪靠近車體貼身攻擊變慢' },
+  { key: 'searchlightRepelSpeed', category: '光池與氛圍', label: '探照燈驅離速度', unit: 'm/s', kind: 'number', min: 3, max: 14, step: 0.5, note: '探照燈為主防禦手段' },
+  { key: 'searchlightOverloadSec', category: '光池與氛圍', label: '探照燈過載秒數', unit: 's', kind: 'number', min: 4, max: 16, step: 1, note: '照包暫停守屍/埋雪 45s、照出黑區弱點' },
   { key: 'lightIntensity', category: '光池與氛圍', label: '暖光強度', unit: 'cd', kind: 'number', min: 20, max: 140, step: 2, note: '列車光池亮度' },
   { key: 'fogDensity', category: '光池與氛圍', label: '暗霧濃度', unit: '', kind: 'number', min: 0.005, max: 0.06, step: 0.002, note: '光池外壓迫感' },
   { key: 'snowEnabled', category: '光池與氛圍', label: '飄雪粒子', unit: '', kind: 'boolean', note: '效能開關' },
   { key: 'flashlightIntensity', category: '手電筒與生態', label: '手電筒強度', unit: 'cd', kind: 'number', min: 30, max: 180, step: 5, note: 'SpotLight 光錐' },
   { key: 'flashlightAngleDeg', category: '手電筒與生態', label: '光錐張角', unit: '°', kind: 'number', min: 18, max: 60, step: 2, note: '照到追獵者即凍結' },
-  { key: 'wolfSpeed', category: '手電筒與生態', label: '冰原狼移速', unit: 'm/s', kind: 'number', min: 3, max: 8, step: 0.2, note: '2–3 隻包抄側翼' },
-  { key: 'scentMaskDurationSec', category: '手電筒與生態', label: '氣味遮蔽秒數', unit: 's', kind: 'number', min: 6, max: 30, step: 1, note: '驅散冰原狼' },
+  { key: 'wolfSpeed', category: '手電筒與生態', label: '冰原狼移速', unit: 'm/s', kind: 'number', min: 3, max: 8, step: 0.2, note: '紅區包抄側翼＋守屍' },
+  { key: 'parasiteDrainPerSec', category: '手電筒與生態', label: '寄生蚤吸熱速率', unit: '/s', kind: 'number', min: 2, max: 15, step: 0.5, note: '附著吸熱，探照燈烤除' },
+  { key: 'bomberHeatDrain', category: '手電筒與生態', label: '自爆獸抽熱量', unit: '', kind: 'number', min: 10, max: 60, step: 2, note: '死時爆熱後吸乾區域熱量，打膝蓋癱瘓' },
   { key: 'stalkerRushSpeed', category: '手電筒與生態', label: '追獵者背襲移速', unit: 'm/s', kind: 'number', min: 4, max: 12, step: 0.2, note: '背對/關燈高速逼近' },
-  { key: 'stalkerPounceWindupSec', category: '手電筒與生態', label: '追獵者撲擊前搖', unit: 's', kind: 'number', min: 0.25, max: 1.0, step: 0.05, note: '固定 0.5s 反應窗' },
+  { key: 'lostPackThawSec', category: '體溫與倒數', label: '遺落包融冰引導', unit: 's', kind: 'number', min: 1.5, max: 6.0, step: 0.2, note: '引導期間不可移動或攻擊' },
+  { key: 'lostPackOverloadPauseSec', category: '體溫與倒數', label: '過載照包暫停窗', unit: 's', kind: 'number', min: 15, max: 60, step: 5, note: '暫停守屍與埋雪模糊（預設 45s）' },
   { key: 'freezeRateBase', category: '體溫與倒數', label: '基礎降溫', unit: '/s', kind: 'number', min: 0.5, max: 8, step: 0.2, note: '體溫邊框結霜與凍格' },
   { key: 'stormDurationSec', category: '體溫與倒數', label: '風暴倒數', unit: 's', kind: 'number', min: 60, max: 360, step: 10, note: '預設 180s' },
+  { key: 'lowHeatRiskThreshold', category: '車廂與熱能池', label: '低熱升危閾值', unit: '', kind: 'number', min: 10, max: 45, step: 5, note: '低於此值周邊分區風險 +1 級' },
   { key: 'heatPerMachine', category: '車廂與熱能池', label: '單機熱能負載', unit: '', kind: 'number', min: 10, max: 45, step: 2, note: '機台熱能增量' },
   { key: 'heatDangerThreshold', category: '車廂與熱能池', label: '危險圍城閾值', unit: '', kind: 'number', min: 60, max: 95, step: 5, note: '冒黑煙＋紅警＋圍城' },
   { key: 'siegeSwarmerCount', category: '車廂與熱能池', label: '圍城小怪數', unit: '隻', kind: 'number', min: 6, max: 10, step: 1, note: '優先圍攻後區車廂' },

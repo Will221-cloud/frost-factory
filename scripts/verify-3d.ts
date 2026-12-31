@@ -772,82 +772,281 @@ import {
   );
 }
 
+import {
+  RISK_ZONE_META,
+  applyBomberPartHit,
+  applyCarriageModuleUpgrade,
+  canUpgradeCarriageModule,
+  clampDifficultySlidersToModules,
+  computeBomberDetonationThermalDelta,
+  computeCarriageModuleBonuses,
+  computeDifficultyRewardMultiplier,
+  computeEffectiveRiskZone,
+  createInitialCarriageModules,
+  evaluateAntiHugDefense,
+  getCarryWeaponConstraint,
+  getMaxAllowedSliderTier,
+  isHeavyBeastWeakspotExposed,
+  spawnLostPack,
+  stepHeatParasiteLogic,
+  stepLostPackPressure,
+  stepLostPackThaw,
+  stepOverloadBomberLogic,
+  triggerEmergencyValve,
+} from '../src/3d/pack7.ts';
+
 // =========================================================================
-// Test 21 (Pack 6 #4A+B): Thermal Soft Protection Ring (Radius Linked to Heat + Burn/Repel + Heavy Ram Drain) & Searchlight Expansion/Repel
+// Test 21 (Pack 7 Fix #0): Tight Anti-Hug Perimeter (1-2 Steps, Zero Burn, Melee Slow) & Searchlight Primary Defense
 // =========================================================================
 {
-  const rCold = computeThermalProtectionRadius(0, 0, false, 0, cfg);
-  const rWarm = computeThermalProtectionRadius(60, 0, false, 0, cfg);
-  const rSearchlight = computeThermalProtectionRadius(60, 0, true, 1.3, cfg);
-  const radiusScalesOk = rWarm > rCold + 3.0 && rSearchlight > rWarm + 2.0;
-
-  // Regular enemy inside soft thermal ring gets burned & pushed outward!
-  const wolfStartZ = poolCenter.z + rWarm - 1.5;
-  const wolfFx = evaluateProtectionZoneEffect(
-    poolCenter.x,
-    wolfStartZ,
+  const trainCol = colliders[0]; // snow_train: x[-16.4..6.4], z[-6.15..-3.05]
+  // Enemy 1.0m away from train hull -> inside tight anti-hug ring (1.8m), melee slowed, ZERO burn damage!
+  const nearRes = evaluateAntiHugDefense(
+    -2.0,
+    trainCol.maxZ + 1.0,
     0.62,
     false,
+    trainCol,
     false,
-    poolCenter,
-    rWarm,
     false,
     { x: 1.9, z: -4.6 },
-    0,
-    18,
-    0.25,
-    colliders,
-    bounds,
-    cfg,
-  );
-  const wolfBurnedRepelled = wolfFx.inThermalRing && wolfFx.burnDamage > 0 && wolfFx.z > wolfStartZ + 0.8;
-
-  // Heavy beast breaching soft thermal ring drains train thermal heat!
-  const beastFx = evaluateProtectionZoneEffect(
-    poolCenter.x,
-    poolCenter.z + rWarm - 0.8,
-    0.95,
-    true,
-    true,
-    poolCenter,
-    rWarm,
-    false,
-    { x: 1.9, z: -4.6 },
-    0,
-    18,
-    0.1,
-    colliders,
-    bounds,
-    cfg,
-  );
-  const heavyDrainedHeat = beastFx.inThermalRing && beastFx.heatDrained === cfg.safePoolShockDrain && beastFx.repelled;
-
-  // Enemy OUTSIDE thermal ring but INSIDE active Searchlight cone (aiming +Z yaw=0 from x=1.9, z=-4.6) gets pushed back!
-  const slOrigin = { x: 1.9, z: -4.6 };
-  const slTargetZ = 14.0;
-  const slFx = evaluateProtectionZoneEffect(
-    1.9,
-    slTargetZ,
-    0.62,
-    false,
-    false,
-    poolCenter,
-    rWarm,
-    true,
-    slOrigin,
     0,
     24,
+    0.2,
+    colliders,
+    bounds,
+    cfg,
+  );
+  // Enemy 5.5m away from train hull -> OUTSIDE tight anti-hug ring (large burn ring removed!), zero burn, zero anti-hug push!
+  const midRes = evaluateAntiHugDefense(
+    -2.0,
+    trainCol.maxZ + 5.5,
+    0.62,
+    false,
+    trainCol,
+    false,
+    false,
+    { x: 1.9, z: -4.6 },
+    0,
+    24,
+    0.2,
+    colliders,
+    bounds,
+    cfg,
+  );
+  // Searchlight beam IS the primary active repel defense at 14m!
+  const slRes = evaluateAntiHugDefense(
+    1.9,
+    14.0,
+    0.62,
+    false,
+    trainCol,
+    true,
+    true,
+    { x: 1.9, z: -4.6 },
+    0,
+    26,
     0.25,
     colliders,
     bounds,
     cfg,
   );
-  const searchlightRepelled = !slFx.inThermalRing && slFx.inSearchlightBeam && slFx.z > slTargetZ + 1.0;
 
   check(
-    'Pack 6 #4A+B Thermal Radiation Soft Ring (Heat-Linked Burn/Ram) & Searchlight Expansion/Repel',
-    radiusScalesOk && wolfBurnedRepelled && heavyDrainedHeat && searchlightRepelled,
-    `r(0/60/+SL)=${rCold}/${rWarm}/${rSearchlight}m, burn=${wolfFx.burnDamage.toFixed(1)}, heavyDrain=-${beastFx.heatDrained}, slRepel=${searchlightRepelled}`,
+    'Pack 7 Fix #0 Tight Anti-Hug Ring (No Large Burn, Melee Slow) & Searchlight Primary Repel',
+    nearRes.inAntiHugRing &&
+      nearRes.burnDamage === 0 &&
+      nearRes.meleeSpeedMul < 1 &&
+      !midRes.inAntiHugRing &&
+      midRes.burnDamage === 0 &&
+      !midRes.repelledByAntiHug &&
+      slRes.inSearchlightBeam &&
+      slRes.repelledBySearchlight &&
+      slRes.z > 15.0,
+    `nearAntiHug=${nearRes.inAntiHugRing}(slow=${nearRes.meleeSpeedMul},burn=${nearRes.burnDamage}), midFree=${!midRes.inAntiHugRing}, slRepelZ=${slRes.z.toFixed(2)}`,
+  );
+}
+
+// =========================================================================
+// Test 22 (Pack 7 #1): Lost Pack Recovery (Safe Pocket, Max 2 Cap, Thaw Interrupt, Carry Limit, Burial Blur & 45s Overload Pause)
+// =========================================================================
+{
+  const bag: Array<'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | 'blueprint' | null> = [
+    'melt',
+    'blueprint',
+    'raw',
+    'organ',
+    null,
+    null,
+    null,
+    null,
+  ];
+  // Death #1: safe pocket (0..1) stays intact; slots >= 2 freeze into pack 1!
+  const d1 = spawnLostPack([], -2, 8, bag, 2, 10, 3.0, 2);
+  const safeKeptOk = d1.safeKeptCount === 2 && bag[0] === 'melt' && bag[1] === 'blueprint' && bag[2] === null && bag[3] === null;
+
+  // Death #2 & #3 -> max 2 packs, 3rd destroys oldest!
+  bag[2] = 'fuel';
+  const d2 = spawnLostPack(d1.packs, 4, 9, bag, 2, 20, 3.0, 2);
+  bag[2] = 'raw';
+  const d3 = spawnLostPack(d2.packs, 6, 10, bag, 2, 30, 3.0, 2);
+  const max2Ok = d3.packs.length === 2 && d3.destroyedOldestId === d1.createdPack?.id;
+
+  // Storm burial -> fuzzy marker; Searchlight Overload pauses guard & burial blur for 45s!
+  const p = d3.packs[0];
+  const buriedTick = stepLostPackPressure(p, 0.1, true, false, false, 45);
+  const overloadTick = stepLostPackPressure(p, 0.1, false, true, true, 45);
+  const pressureOk = buriedTick.markerFuzzy && buriedTick.attractsGuards && !overloadTick.markerFuzzy && !overloadTick.attractsGuards && p.overloadPauseSec >= 44.5;
+
+  // Thaw channeling interrupts on movement, completes when standing still -> carry mode disables rifle!
+  stepLostPackThaw(p, true, false, false, 1.5);
+  const inter = stepLostPackThaw(p, true, true, false, 0.1); // moved -> cancelled!
+  const done = stepLostPackThaw(p, true, false, false, 3.1);
+  const carryRule = getCarryWeaponConstraint(p.state === 'carried');
+  const thawCarryOk = inter.interrupted && p.state === 'carried' && done.completed && !carryRule.rifleAllowed && carryRule.pistolAllowed && carryRule.meleeAllowed && carryRule.speedMul < 0.8;
+
+  check(
+    'Pack 7 #1 Lost Pack (Safe Pocket, Max 2 Oldest Destroyed, 45s Overload Pause, Thaw & Carry)',
+    safeKeptOk && max2Ok && pressureOk && thawCarryOk,
+    `safeKept=${d1.safeKeptCount}, max2=${d3.packs.length}(destroyed=${Boolean(d3.destroyedOldestId)}), blur->overloadPause=${p.overloadPauseSec.toFixed(1)}s, carrySpeed=${carryRule.speedMul}`,
+  );
+}
+
+// =========================================================================
+// Test 23 (Pack 7 #2): 4-Zone Risk (Green/Yellow/Red/Black), Low-Heat +1 Escalation, Black Blueprint & Hidden Weakspot
+// =========================================================================
+{
+  const map = generateExpeditionMap(77701);
+  const zonesPresent = new Set(map.nodes.map((n) => n.riskZone));
+  const hasAll4 = zonesPresent.has('green') && zonesPresent.has('yellow') && zonesPresent.has('red') && zonesPresent.has('black');
+  const lootMonotonic =
+    RISK_ZONE_META.green.lootMul < RISK_ZONE_META.yellow.lootMul &&
+    RISK_ZONE_META.yellow.lootMul < RISK_ZONE_META.red.lootMul &&
+    RISK_ZONE_META.red.lootMul < RISK_ZONE_META.black.lootMul;
+
+  const escGreen = computeEffectiveRiskZone('green', 15, 25);
+  const escRed = computeEffectiveRiskZone('red', 10, 25);
+  const noEsc = computeEffectiveRiskZone('yellow', 40, 25);
+
+  const blackNode = map.nodes.find((n) => n.riskZone === 'black')!;
+  const greenNode = map.nodes.find((n) => n.riskZone === 'green')!;
+  const blackHasBp = buildStationCrateContents(blackNode, 77701).flat().includes('blueprint');
+  const greenHasNoBp = !buildStationCrateContents(greenNode, 77701).flat().includes('blueprint');
+
+  const hiddenInBlack = !isHeavyBeastWeakspotExposed('black', 0, false);
+  const exposedByOverload = isHeavyBeastWeakspotExposed('black', 6, false);
+
+  check(
+    'Pack 7 #2 Four-Zone Risk, Low-Heat +1 Escalation, Black Blueprint & Heavy Weakspot Lock',
+    hasAll4 && lootMonotonic && escGreen.zone === 'yellow' && escGreen.escalated && escRed.zone === 'black' && !noEsc.escalated && blackHasBp && greenHasNoBp && hiddenInBlack && exposedByOverload,
+    `zones=[${[...zonesPresent].join(',')}], esc=${escGreen.zone}/${escRed.zone}, blackBp=${blackHasBp}, blackWeakspotLock=${hiddenInBlack}->${exposedByOverload}`,
+  );
+}
+
+// =========================================================================
+// Test 24 (Pack 7 #2): New Enemies — Heat Parasite (Attach/Drain/Searchlight Roast) & Overload Bomber (Knee Cripple & Detonation Drain)
+// =========================================================================
+{
+  // Heat Parasite attaches, drains heat, then gets roasted off by Searchlight!
+  const para = { id: 'p0', active: true, x: 0.4, z: 0.4, yaw: 0, hp: 32, maxHp: 32, attachedTo: 'none' as const, roastProgressSec: 0 };
+  const tick1 = stepHeatParasiteLogic(para, 0.2, 0, 0, false, { x: 0, z: -3 }, false, false, 5.5);
+  let roasted = false;
+  for (let i = 0; i < 6; i++) {
+    const r = stepHeatParasiteLogic(para, 0.2, 0, 0, false, { x: 0, z: -3 }, true, true, 5.5);
+    if (r.roastedOff) roasted = true;
+  }
+
+  // Overload Bomber knee shot cripples movement speed; detonation bursts heat then drains zone heat!
+  const bomber = { id: 'bm0', active: true, x: 0, z: 12, yaw: Math.PI, radius: 0.92, hp: 115, maxHp: 115, crippled: false, detonated: false };
+  stepOverloadBomberLogic(bomber, 0.2, 0, 0, colliders, bounds);
+  const fullMoveDist = 12 - bomber.z;
+  const kneeHit = applyBomberPartHit(bomber, 'knee', 35, 1.25);
+  const zBeforeCrippled = bomber.z;
+  stepOverloadBomberLogic(bomber, 0.2, 0, 0, colliders, bounds);
+  const crippledMoveDist = zBeforeCrippled - bomber.z;
+  const detDelta = computeBomberDetonationThermalDelta(50, 100, 18, 32);
+
+  check(
+    'Pack 7 #2 Heat Parasite (Drain/Roast) & Overload Bomber (Knee Cripple/Heat Burst->Drain)',
+    tick1.heatDrained > 0 && roasted && !para.active && kneeHit.crippledNow && crippledMoveDist < fullMoveDist * 0.4 && detDelta.peakHeat === 68 && detDelta.finalHeat === 36,
+    `paraDrain=${tick1.heatDrained.toFixed(1)}, roasted=${roasted}, kneeCrippled=${kneeHit.crippledNow}(move ${fullMoveDist.toFixed(2)}->${crippledMoveDist.toFixed(2)}m), det=${detDelta.peakHeat}->${detDelta.finalHeat}`,
+  );
+}
+
+// =========================================================================
+// Test 25 (Pack 7 #2): High-Risk Zone One-Time Emergency Valve (Destroys Half Loot, Anti-Deadlock)
+// =========================================================================
+{
+  const bag: Array<'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | 'blueprint' | null> = [
+    'melt',
+    'blueprint',
+    'raw',
+    'fuel',
+    'organ',
+    'scent',
+    null,
+    null,
+  ];
+  const greenDenied = triggerEmergencyValve('green', false, bag, 2);
+  const redOk = triggerEmergencyValve('red', false, bag, 2); // 4 loose items -> destroys 2, keeps 2 + 2 safe!
+  const secondDenied = triggerEmergencyValve('red', true, bag, 2);
+
+  check(
+    'Pack 7 #2 High-Risk Emergency Valve (Red/Black Only, Destroys Half Loose Loot, One-Time)',
+    !greenDenied.triggered && redOk.triggered && redOk.destroyedCount === 2 && redOk.keptLooseCount === 2 && !secondDenied.triggered && bag[0] === 'melt' && bag[1] === 'blueprint',
+    `greenDenied=${!greenDenied.triggered}, redDestroyed=${redOk.destroyedCount}/${redOk.destroyedCount + redOk.keptLooseCount}, oneTime=${!secondDenied.triggered}`,
+  );
+}
+
+// =========================================================================
+// Test 26 (Pack 7 #3 B): 5 Carriage Modules × 3 Tiers, One-Click Upgrade & Anti-Lopsided Cap (Diff <= 2)
+// =========================================================================
+{
+  let mods = createInitialCarriageModules();
+  let salvage = 40;
+  // Upgrade beacon 0 -> 1 -> 2 (diff with 0 is 2, allowed!)
+  const u1 = applyCarriageModuleUpgrade(mods, 'beacon', salvage);
+  mods = u1.nextLevels;
+  salvage = u1.remainingSalvage;
+  const u2 = applyCarriageModuleUpgrade(mods, 'beacon', salvage);
+  mods = u2.nextLevels;
+  salvage = u2.remainingSalvage;
+  // Attempt beacon 2 -> 3 while others are 0 -> diff would be 3 > 2 -> BLOCKED!
+  const blocked3 = canUpgradeCarriageModule(mods, 'beacon', salvage);
+
+  // Raise all other 4 carriages to Lv1, then beacon 2 -> 3 is UNLOCKED (diff 3 - 1 = 2)!
+  for (const id of ['engine', 'workshop', 'thermal_plant', 'medbay'] as const) {
+    const u = applyCarriageModuleUpgrade(mods, id, salvage);
+    mods = u.nextLevels;
+    salvage = u.remainingSalvage;
+  }
+  const unlocked3 = applyCarriageModuleUpgrade(mods, 'beacon', salvage);
+  const bonuses = computeCarriageModuleBonuses(unlocked3.nextLevels);
+
+  check(
+    'Pack 7 #3 Carriage 5-Module 3-Tier Upgrade & Anti-Lopsided Diff<=2 Guard',
+    u1.upgraded && u2.upgraded && !blocked3.allowed && blocked3.reason === 'lopsided_cap' && unlocked3.upgraded && unlocked3.nextLevels.beacon === 3 && bonuses.searchlightRangeBonus === 18 && bonuses.stormDurationBonusSec === 35,
+    `lv2->3Blocked=${blocked3.reason}, afterBalancedLv3=${unlocked3.upgraded}, beaconBonus=+${bonuses.searchlightRangeBonus}m, engine=+${bonuses.stormDurationBonusSec}s`,
+  );
+}
+
+// =========================================================================
+// Test 27 (Pack 7 #4 8): 4 Difficulty Sliders (Full ≈ 3.6× Reward) & Module-Tier Locks
+// =========================================================================
+{
+  const baseMods = createInitialCarriageModules(); // all Lv 0 -> max slider tier 1!
+  const maxAtLv0 = getMaxAllowedSliderTier(baseMods, 'cold');
+  const clampedAtLv0 = clampDifficultySlidersToModules({ cold: 3, blizzard: 3, mutation: 3, pressure: 3 }, baseMods);
+
+  const highMods = { beacon: 2, engine: 2, workshop: 2, thermal_plant: 2, medbay: 2 };
+  const clampedAtLv2 = clampDifficultySlidersToModules({ cold: 3, blizzard: 3, mutation: 3, pressure: 3 }, highMods);
+  const mulMin = computeDifficultyRewardMultiplier({ cold: 0, blizzard: 0, mutation: 0, pressure: 0 });
+  const mulMax = computeDifficultyRewardMultiplier(clampedAtLv2);
+
+  check(
+    'Pack 7 #4 Four Difficulty Sliders (Module Tier Lock & ≈3.6× Full Reward Multiplier)',
+    maxAtLv0 === 1 && clampedAtLv0.cold === 1 && clampedAtLv2.cold === 3 && mulMin === 1.0 && Math.abs(mulMax - 3.6) <= 0.05,
+    `maxAtLv0=${maxAtLv0}, clampedLv0=${clampedAtLv0.cold}, clampedLv2=${clampedAtLv2.cold}, rewardMul=${mulMin.toFixed(2)}x->${mulMax.toFixed(2)}x`,
   );
 }
 

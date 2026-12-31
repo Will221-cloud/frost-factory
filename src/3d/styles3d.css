@@ -374,7 +374,7 @@
 /* Top-center Storm + Melt Icon Pill */
 .p3d-storm-banner {
   position: absolute;
-  top: 10px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
@@ -387,6 +387,7 @@
   border: 1px solid rgba(148, 163, 184, 0.28);
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .p3d-storm-banner.is-warn {
@@ -423,7 +424,7 @@
 /* 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink) */
 .p3d-warn-tray {
   position: absolute;
-  top: 56px;
+  top: 106px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 15;
@@ -567,6 +568,10 @@
 
 .p3d-prompt-chip.hidden {
   display: none;
+}
+
+.p3d-root[data-view='interior'] .p3d-prompt-chip {
+  left: 20%;
 }
 
 .p3d-prompt-chip kbd {
@@ -1248,7 +1253,7 @@
 }
 
 .p3d-route-card {
-  width: min(760px, 100%);
+  width: min(920px, 100%);
   max-height: 88vh;
   border-radius: 16px;
   background: linear-gradient(180deg, #0d1628, #080e1a);
@@ -1291,9 +1296,9 @@
 .p3d-route-node {
   position: absolute;
   transform: translate(-50%, -50%);
-  min-width: 126px;
+  min-width: 158px;
   min-height: 60px;
-  padding: 6px 8px;
+  padding: 6px 10px;
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.94);
   border: 2px solid rgba(148, 163, 184, 0.36);
@@ -1305,6 +1310,7 @@
   gap: 3px;
   font-size: 11px;
   font-weight: 800;
+  white-space: nowrap;
   cursor: default;
   transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
@@ -1363,6 +1369,377 @@
   color: #cbd5e1;
 }
 
+/* =========================================================================
+   Pack 7 Styles: Enlarged Launch Button, Safe Pocket, Lost Pack Markers,
+   4-Zone Risk Colors, 5-Carriage Module Upgrades, & 4-Slider Difficulty Modal
+   ========================================================================= */
+
+@keyframes p3dLaunchPulse {
+  0%, 100% {
+    box-shadow: 0 0 14px rgba(251, 146, 60, 0.72), 0 0 28px rgba(250, 204, 21, 0.42);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 24px rgba(251, 191, 36, 0.98), 0 0 42px rgba(249, 115, 22, 0.68);
+    transform: scale(1.06);
+  }
+}
+
+.p3d-btn.p3d-launch-hero {
+  min-height: 53px !important;
+  min-width: 112px;
+  padding: 0 16px !important;
+  font-size: 15px !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.03em;
+  border-width: 2px;
+  border-color: #fb923c;
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.92), rgba(245, 158, 11, 0.88));
+  color: #fffbeb;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 0 14px rgba(251, 146, 60, 0.55);
+}
+
+.p3d-btn.p3d-launch-hero.is-ready {
+  border-color: #fde047;
+  background: linear-gradient(135deg, #f97316, #eab308);
+  color: #0b1120;
+  text-shadow: none;
+  animation: p3dLaunchPulse 1.15s ease-in-out infinite;
+}
+
+.p3d-btn.p3d-launch-hero:disabled {
+  opacity: 0.72;
+  filter: saturate(0.7);
+  animation: none;
+}
+
+/* Safe Pocket backpack slots (0..1 never drop on death) */
+.p3d-slot.is-safe-pocket {
+  border-color: rgba(250, 204, 21, 0.82);
+  box-shadow: inset 0 0 10px rgba(250, 204, 21, 0.24);
+}
+
+.p3d-safe-tag {
+  position: absolute;
+  bottom: 1px;
+  right: 2px;
+  font-size: 9px;
+  font-weight: 900;
+  color: #fde047;
+  text-shadow: 0 1px 2px #000;
+}
+
+/* Lost Pack world-projected markers (exact vs snow-buried fuzzy radius) */
+.p3d-pack-marker {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 4px 8px;
+  border-radius: 99px;
+  background: rgba(12, 46, 74, 0.92);
+  border: 2px solid #38bdf8;
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+}
+
+.p3d-pack-marker.is-fuzzy {
+  width: 78px;
+  height: 78px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px dashed rgba(125, 211, 252, 0.88);
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.24), rgba(14, 116, 144, 0.06));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 10px;
+}
+
+.p3d-pack-marker.is-paused {
+  border-color: #fde047;
+  background: rgba(66, 46, 8, 0.92);
+  color: #fef08a;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.72);
+}
+
+.p3d-thaw-bar-wrap {
+  position: absolute;
+  bottom: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 24;
+  min-width: 210px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(8, 17, 30, 0.92);
+  border: 1px solid #38bdf8;
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.p3d-thaw-bar-track {
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.p3d-thaw-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #fbbf24);
+}
+
+/* 4-Zone Risk Badges & Route Map Zone Styling */
+.p3d-risk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 900;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+.p3d-risk-pill.is-green { background: rgba(20, 83, 45, 0.86); border-color: #22c55e; color: #bbf7d0; }
+.p3d-risk-pill.is-yellow { background: rgba(113, 63, 18, 0.88); border-color: #eab308; color: #fef08a; }
+.p3d-risk-pill.is-red { background: rgba(127, 29, 29, 0.9); border-color: #ef4444; color: #fecaca; }
+.p3d-risk-pill.is-black { background: rgba(59, 7, 100, 0.92); border-color: #c084fc; color: #f3e8ff; box-shadow: 0 0 12px rgba(168, 85, 247, 0.55); }
+
+.p3d-route-node.zone-green { border-color: #22c55e; }
+.p3d-route-node.zone-yellow { border-color: #eab308; }
+.p3d-route-node.zone-red { border-color: #ef4444; }
+.p3d-route-node.zone-black { border-color: #c084fc; box-shadow: 0 0 14px rgba(168, 85, 247, 0.52); }
+
+/* Dock Mode Switcher + 5-Carriage 3-Tier Module Upgrade Grid */
+.p3d-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.p3d-dock-tab-btn {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.86);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.p3d-dock-tab-btn.is-active {
+  border-color: #38bdf8;
+  background: rgba(14, 58, 92, 0.92);
+  color: #f0f9ff;
+}
+
+.p3d-modules-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.p3d-modules-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.p3d-modules-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.p3d-mod-card {
+  padding: 7px 6px;
+  border-radius: 10px;
+  background: rgba(13, 21, 36, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+
+.p3d-mod-card.is-max {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: rgba(45, 32, 12, 0.85);
+}
+
+.p3d-mod-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.p3d-mod-pips {
+  display: flex;
+  gap: 3px;
+}
+
+.p3d-mod-pip {
+  width: 14px;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.p3d-mod-pip.is-on {
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.7);
+}
+
+.p3d-mod-effect {
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+
+.p3d-mod-up-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  background: rgba(14, 58, 92, 0.9);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.p3d-mod-up-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  border-color: rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.72);
+  color: #94a3b8;
+}
+
+.p3d-mod-up-btn.is-lopsided {
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+}
+
+/* Difficulty Sliders Modal */
+.p3d-diff-card {
+  width: min(560px, 100%);
+  max-height: 88vh;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #0d1628, #080e1a);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.p3d-diff-body {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.p3d-diff-reward-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fef08a;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.p3d-diff-reward-num {
+  font-size: 22px;
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
+}
+
+.p3d-diff-row {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p3d-diff-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.p3d-diff-tier-btns {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.p3d-diff-tier-btn {
+  min-height: 44px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(11, 18, 32, 0.9);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.p3d-diff-tier-btn.is-selected {
+  border-color: #fb923c;
+  background: rgba(124, 45, 18, 0.9);
+  color: #ffedd5;
+  box-shadow: 0 0 10px rgba(249, 115, 22, 0.45);
+}
+
+.p3d-diff-tier-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+.p3d-diff-lock-note {
+  font-size: 10px;
+  color: #fca5a5;
+}
+
 /* Mobile landscape (844x390) view-only protection: zero overflow & >= 44x44 controls */
 @media (max-width: 900px), (max-height: 460px) {
   .p3d-top-left { top: 6px; left: 6px; gap: 4px; }
@@ -1376,15 +1753,17 @@
   .p3d-melt-pill { font-size: 11px; padding: 1px 6px; }
   .p3d-station-pill { display: none; }
   .p3d-warn-tray { top: 84px; }
-  .p3d-topbar-right { top: 6px; right: 6px; gap: 3px; }
-  .p3d-btn { padding: 0 5px; font-size: 10px; }
+  .p3d-topbar-right { top: 6px; right: 6px; gap: 3px; flex-wrap: nowrap; max-width: calc(100vw - 260px); overflow-x: auto; }
+  .p3d-btn { padding: 0 5px; font-size: 10px; flex-shrink: 0; }
+  .p3d-btn.p3d-launch-hero { min-height: 48px !important; min-width: 92px; padding: 0 10px !important; font-size: 13px !important; }
   .p3d-bottom-hud { bottom: 6px; }
   .p3d-backpack-bar { gap: 4px; padding: 4px 6px; }
   .p3d-slot { width: 44px; height: 44px; }
   .p3d-slot-icon { font-size: 16px; }
   .p3d-ammo-box { bottom: 6px; right: 6px; padding: 4px 8px; font-size: 11px; }
   .p3d-ammo-box strong { font-size: 16px; }
-  .p3d-interior-dock { right: 6px; bottom: 56px; width: min(600px, calc(100vw - 12px)); max-height: calc(100vh - 114px); overflow-y: auto; padding: 6px 7px; gap: 5px; }
+  .p3d-interior-dock { right: 6px; bottom: 56px; width: min(640px, calc(100vw - 12px)); max-height: calc(100vh - 114px); overflow-y: auto; padding: 6px 7px; gap: 5px; }
+  .p3d-modules-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .p3d-dock-ad-grid { gap: 6px; }
   .p3d-train-map { padding: 4px; gap: 4px; }
   .p3d-zone-box { padding: 4px; }
@@ -1392,4 +1771,5 @@
   .p3d-prompt-chip { bottom: 58px; }
   .p3d-route-svg-wrap { height: 210px; }
   .p3d-route-node { min-width: 96px; min-height: 46px; font-size: 10px; padding: 4px; }
+  .p3d-diff-card { max-height: calc(100vh - 18px); }
 }
