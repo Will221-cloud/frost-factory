@@ -32,6 +32,22 @@ import {
   SiegeSwarmer3D,
   buildSnowTrainWorld,
 } from './sceneBuilder.ts';
+import {
+  ExpeditionMap,
+  INDUSTRY_META,
+  LANE_META,
+  MUTATION_META,
+  RouteNode,
+  StationEnemyProfile,
+  WEATHER_META,
+  advanceToNextStation,
+  applyEmergencyRetreat,
+  buildStationCrateContents,
+  buildStationEnemyProfile,
+  generateExpeditionMap,
+  getCurrentNode,
+  getSelectableNextNodes,
+} from './expedition.ts';
 
 interface TracerVisual {
   mesh: THREE.Mesh;
@@ -192,11 +208,12 @@ function attachHoldAction(
 }
 
 export function mountPrototype3D(rootEl: HTMLElement): void {
-  document.title = 'Frost Factory · 雪國列車原型 3（?mode=3d）';
+  document.title = 'Frost Factory · 裝甲雪國列車 4（?mode=3d）';
   let cfg: SnowTrainConfig = cloneSnowTrainConfig(DEFAULT_SNOW_TRAIN_CONFIG);
   let paramsOpen = false;
+  let routeModalOpen = false;
 
-  // Static pre-baked royalty-free MP3 assets (ZERO runtime Web Audio synthesis!)
+  // Static pre-baked royalty-free MP3 assets (ZERO runtime Web Audio API synthesis!)
   const iceCrackAudio = new Audio('/audio/ice-crack.mp3');
   iceCrackAudio.preload = 'auto';
   iceCrackAudio.volume = 0.72;
@@ -213,7 +230,10 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       data-stunned="0" data-heat="22" data-heat-zone="safe" data-siege="0"
       data-flame="false" data-engine="on" data-view="exterior" data-station="none"
       data-moth="0" data-stalker="lurk" data-wolves-flee="0" data-scent="0"
-      data-front-hull="100" data-slot-selected="slot_mid_1">
+      data-front-hull="100" data-slot-selected="slot_mid_1"
+      data-station-id="n_0_1" data-industry="mining" data-weather="clear_night"
+      data-mutation="normal" data-upgrade-lv="1" data-stops-cleared="0"
+      data-ruined-nodes="0" data-route-open="false">
       <div id="p3d-canvas-host" class="p3d-canvas-host"></div>
 
       <!-- 3A Diegetic Frost Border (Body Temperature = Screen Border Frosting!) -->
@@ -248,7 +268,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       <!-- 3A Zero-Sentence Icon + Number Top-Left HUD -->
       <div class="p3d-top-left">
         <div id="p3d-stats-hud" class="p3d-stats-pill">
-          <span>3D·v3</span>
+          <span>3D·v4</span>
           <span>FPS <strong id="p3d-fps-val">--</strong></span>
           <span>OBJ <strong id="p3d-obj-val">--</strong></span>
           <span>TRI <strong id="p3d-tri-val">--</strong></span>
@@ -286,11 +306,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         </div>
       </div>
 
-      <!-- Top-Center Storm Clock + Melt Goal (Icon + Number only!) -->
+      <!-- Top-Center Storm Clock + Melt Goal + 4C Current Station Pill -->
       <div id="p3d-storm-banner" class="p3d-storm-banner">
         <span>⛈</span>
         <span id="p3d-storm-time" class="p3d-storm-time">03:00</span>
         <span id="p3d-melt-pill" class="p3d-melt-pill">🔷 0/3</span>
+        <span id="p3d-station-pill" class="p3d-station-pill">⛏ 礦業 · 🌌 · Lv1</span>
       </div>
 
       <!-- 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink, Zero Sentences!) -->
@@ -298,6 +319,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
       <!-- Top-Right Icon Action Bar (>= 44x44px) -->
       <div class="p3d-topbar-right">
+        <button id="p3d-btn-route" class="p3d-btn" type="button" title="驛站路線圖 [M]"><span>🗺 M</span></button>
         <button id="p3d-btn-view" class="p3d-btn is-accent" type="button" title="進入/離開列車剖面 [E]"><span>🚂 E</span></button>
         <button id="p3d-btn-flash" class="p3d-btn is-warm" type="button" title="手電筒開關 [F]"><span>🔦 F</span></button>
         <button id="p3d-btn-burn" class="p3d-btn" type="button" title="燒燃料 +30s [B]"><span>🛢 B</span></button>
@@ -311,7 +333,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         <kbd id="p3d-prompt-key">E</kbd><span id="p3d-prompt-text">📦</span>
       </button>
 
-      <!-- 3C Interior Dollhouse Cutaway Dock (5 Slots: Front/Mid/Rear + SVG Progress Ring + Tri-Color LED + 0.5s Hold!) -->
+      <!-- 3C+4B Interior Dollhouse Cutaway Dock (5 Slots + SVG Progress Ring + Tri-Color LED + 0.5s Hold!) -->
       <div id="p3d-interior-dock" class="p3d-interior-dock hidden" role="region" aria-label="車廂插槽面板">
         <div class="p3d-dock-head">
           <div style="display:flex;align-items:center;gap:6px;">
@@ -358,19 +380,37 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       <!-- 1.5s Fade-to-dark curtain during ice-breaking launch -->
       <div id="p3d-fade-curtain" class="p3d-fade-curtain"></div>
 
-      <!-- Settlement Screen Modal -->
+      <!-- 4C Slay-the-Spire Branching Station Route Map Modal -->
+      <div id="p3d-route-modal" class="p3d-modal hidden" role="dialog" aria-label="驛站遠征路線圖">
+        <div class="p3d-route-card">
+          <div class="p3d-modal-head">
+            <h3 id="p3d-route-title">🗺 遠征路線圖（發車前選下一站）</h3>
+            <button id="p3d-route-close" class="p3d-btn" style="min-height:36px;" type="button"><span>✕</span></button>
+          </div>
+          <div class="p3d-route-body">
+            <div id="p3d-route-canvas" class="p3d-route-svg-wrap"></div>
+            <div id="p3d-route-legend" class="p3d-route-legend"></div>
+          </div>
+          <div class="p3d-modal-foot">
+            <button id="p3d-route-new-seed" class="p3d-btn" type="button"><span>🎲 新遠征路線</span></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Settlement / 4C Emergency Retreat Screen Modal -->
       <div id="p3d-settle-modal" class="p3d-modal hidden" role="dialog" aria-label="結算">
         <div id="p3d-settle-card" class="p3d-settle-card">
-          <h2 id="p3d-settle-title" class="p3d-settle-title">🚂 破冰發車</h2>
+          <h2 id="p3d-settle-title" class="p3d-settle-title">🚂 遠征通關</h2>
           <div class="p3d-settle-grid">
             <div class="p3d-settle-stat"><span>📦 搜刮</span><strong id="p3d-settle-loot">0</strong></div>
             <div class="p3d-settle-stat"><span>💀 擊殺</span><strong id="p3d-settle-kills">0</strong></div>
             <div class="p3d-settle-stat"><span>⏱ 用時</span><strong id="p3d-settle-time">00:00</strong></div>
           </div>
           <div id="p3d-settle-detail" class="p3d-settle-detail"></div>
-          <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
             <a class="p3d-btn" href="/"><span>↩ 入口</span></a>
-            <button id="p3d-btn-restart" class="p3d-btn is-warm" type="button"><span>↻ 重開</span></button>
+            <button id="p3d-btn-retreat" class="p3d-btn is-accent hidden" type="button"><span>🚨 緊急撤退→下一站</span></button>
+            <button id="p3d-btn-restart" class="p3d-btn is-warm" type="button"><span>↻ 全新遠征</span></button>
           </div>
         </div>
       </div>
@@ -418,7 +458,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const stormBannerEl = rootEl.querySelector<HTMLDivElement>('#p3d-storm-banner')!;
   const stormTimeEl = rootEl.querySelector<HTMLElement>('#p3d-storm-time')!;
   const meltPillEl = rootEl.querySelector<HTMLElement>('#p3d-melt-pill')!;
+  const stationPillEl = rootEl.querySelector<HTMLElement>('#p3d-station-pill')!;
   const warnTrayEl = rootEl.querySelector<HTMLDivElement>('#p3d-warn-tray')!;
+  const btnRoute = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-route')!;
   const btnView = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-view')!;
   const btnFlash = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-flash')!;
   const btnBurn = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-burn')!;
@@ -444,6 +486,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const reticleAmmoEl = rootEl.querySelector<HTMLElement>('#p3d-reticle-ammo')!;
   const reloadRingEl = rootEl.querySelector<SVGCircleElement>('#p3d-reload-ring')!;
   const fadeCurtainEl = rootEl.querySelector<HTMLDivElement>('#p3d-fade-curtain')!;
+  const routeModalEl = rootEl.querySelector<HTMLDivElement>('#p3d-route-modal')!;
+  const routeTitleEl = rootEl.querySelector<HTMLElement>('#p3d-route-title')!;
+  const routeCanvasEl = rootEl.querySelector<HTMLDivElement>('#p3d-route-canvas')!;
+  const routeLegendEl = rootEl.querySelector<HTMLDivElement>('#p3d-route-legend')!;
+  const routeCloseBtn = rootEl.querySelector<HTMLButtonElement>('#p3d-route-close')!;
+  const routeNewSeedBtn = rootEl.querySelector<HTMLButtonElement>('#p3d-route-new-seed')!;
   const settleModalEl = rootEl.querySelector<HTMLDivElement>('#p3d-settle-modal')!;
   const settleCardEl = rootEl.querySelector<HTMLDivElement>('#p3d-settle-card')!;
   const settleTitleEl = rootEl.querySelector<HTMLElement>('#p3d-settle-title')!;
@@ -451,6 +499,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const settleKillsEl = rootEl.querySelector<HTMLElement>('#p3d-settle-kills')!;
   const settleTimeEl = rootEl.querySelector<HTMLElement>('#p3d-settle-time')!;
   const settleDetailEl = rootEl.querySelector<HTMLElement>('#p3d-settle-detail')!;
+  const btnRetreat = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-retreat')!;
   const btnRestart = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-restart')!;
   const paramsModalEl = rootEl.querySelector<HTMLDivElement>('#p3d-params-modal')!;
   const paramsBodyEl = rootEl.querySelector<HTMLDivElement>('#p3d-params-body')!;
@@ -735,6 +784,39 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     p.gravity = -0.5;
   };
 
+  // 4A Pre-Allocated White Steam Pool (Flared Smokestack Steam — ZERO dynamic geometry!)
+  const steamPool: ParticleVisual[] = [];
+  const steamGeo = new THREE.SphereGeometry(0.32, 7, 6);
+  const steamMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.42 });
+  for (let i = 0; i < 28; i++) {
+    const mesh = new THREE.Mesh(steamGeo, steamMat);
+    mesh.visible = false;
+    scene.add(mesh);
+    steamPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 1.6, scaleStart: 0.55, scaleEnd: 2.35, gravity: -0.45 });
+  }
+  let steamCursor = 0;
+
+  const spawnChimneySteam = () => {
+    const p = steamPool[steamCursor];
+    steamCursor = (steamCursor + 1) % steamPool.length;
+    p.mesh.position.set(
+      world.chimneyTop.x + (Math.random() - 0.5) * 0.22,
+      world.chimneyTop.y,
+      world.chimneyTop.z + (Math.random() - 0.5) * 0.22,
+    );
+    p.mesh.scale.setScalar(0.55);
+    p.mesh.visible = true;
+    p.vx = -0.95 + (Math.random() - 0.5) * 0.45;
+    p.vy = 2.0 + Math.random() * 0.85;
+    p.vz = -0.25 + (Math.random() - 0.5) * 0.4;
+    p.rotSpd = 0.9;
+    p.maxLife = 1.65;
+    p.life = p.maxLife;
+    p.scaleStart = 0.55;
+    p.scaleEnd = 2.4;
+    p.gravity = -0.35;
+  };
+
   const spawnScentMist = (wx: number, wz: number, count = 8) => {
     for (let i = 0; i < count; i++) {
       const p = scentPool[scentCursor];
@@ -770,12 +852,21 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   // =========================================================================
-  // Core Game State (3A + 3B + 3C)
+  // Core Game State (3A + 3B + 3C + 4A + 4B + 4C)
   // =========================================================================
   let phase: RunPhase = 'playing';
   let viewMode: ViewMode = 'exterior';
   let mannedStation: MannedStation = 'none';
   let selectedSlotId = 'slot_mid_1';
+
+  // 4C Expedition Route & Persistent Train Tech State
+  let expeditionSeed = 40421;
+  let expeditionMap: ExpeditionMap = generateExpeditionMap(expeditionSeed);
+  let activeEnemyProfile: StationEnemyProfile = buildStationEnemyProfile(getCurrentNode(expeditionMap));
+  let carriageUpgradeLv = 1; // Permanent +15%/lv global boost from Processing stations!
+  let pendingNextNodeId: string | null = null;
+  let emergencyRetreatPending = false;
+  let steamTimer = 0;
 
   let playerHp = cfg.playerMaxHp;
   let bodyTemp = 100;
@@ -846,8 +937,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   // Input & Aiming
   const keys = new Set<string>();
   const mouseNdc = new THREE.Vector2(0, 0);
-  let mouseClientX = window.innerWidth / 2;
-  let mouseClientY = window.innerHeight / 2;
   let mouseInside = false;
   let mouseDown = false;
   let hasFreshAimSinceReset = false;
@@ -942,13 +1031,20 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   const syncCursorAndReticle = () => {
-    const showAimReticle = phase === 'playing' && !paramsOpen && (viewMode === 'exterior' || mannedStation !== 'none');
+    const showAimReticle = phase === 'playing' && !paramsOpen && !routeModalOpen && (viewMode === 'exterior' || mannedStation !== 'none');
     canvasHost.classList.toggle('p3d-show-cursor', !showAimReticle);
     reticleEl.classList.toggle('hidden', !showAimReticle || !mouseInside);
   };
 
+  /** 4B Decoupled Interior vs Exterior Visual Toggle */
+  const syncTrainVisualMode = () => {
+    const showEnlargedInterior = viewMode === 'interior' && mannedStation === 'none' && phase === 'playing';
+    world.trainExteriorGroup.visible = !showEnlargedInterior;
+    world.trainInteriorGroup.visible = showEnlargedInterior;
+  };
+
   // =========================================================================
-  // 3C Cutaway Interior Mode & Manual Stations
+  // 3C + 4B Cutaway Enlarged Interior Mode & Manual Stations
   // =========================================================================
   const applySlot3DVisuals = (slot: InteriorSlot3D) => {
     const devKeys = Object.keys(slot.modelGroups) as Array<Exclude<InteriorDeviceType, 'empty'>>;
@@ -993,8 +1089,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     viewMode = 'interior';
     mannedStation = 'none';
     mouseDown = false;
-    world.trainCutawayGroup.visible = false; // 45° dollhouse cutaway!
-    playerGroup.position.set(world.interiorDoorPoint.x, world.interiorBounds.floorY, world.interiorDoorPoint.z - 0.15);
+    syncTrainVisualMode();
+    playerGroup.position.set(world.interiorDoorPoint.x, world.interiorBounds.floorY, world.trackZ + 0.15);
     targetZoom = cfg.cameraZoomInterior;
     interiorDockEl.classList.remove('hidden');
     btnView.innerHTML = '<span>🚪 E</span>';
@@ -1011,7 +1107,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     viewMode = 'exterior';
     mannedStation = 'none';
     mouseDown = false;
-    world.trainCutawayGroup.visible = true;
+    syncTrainVisualMode();
     world.searchlightSpot.intensity = 0;
     playerGroup.position.set(world.boardingPoint.x, 0, world.boardingPoint.z + 0.65);
     targetZoom = cfg.cameraZoomDefault;
@@ -1030,7 +1126,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       targetZoom = cfg.cameraZoomInterior;
     } else {
       mannedStation = station;
-      targetZoom = station === 'searchlight' ? 0.86 : 0.94;
+      targetZoom = station === 'searchlight' ? 0.78 : 0.84;
       if (station === 'searchlight') {
         const slSlot = getSlotWithDevice('searchlight');
         const mult = slSlot ? evaluateDeviceZone('searchlight', slSlot.zone).multiplier : 1;
@@ -1040,6 +1136,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         world.searchlightSpot.intensity = 0;
       }
     }
+    syncTrainVisualMode();
     p3dRoot.dataset.station = mannedStation;
     lastDockSig = '';
     renderInteriorDock();
@@ -1185,28 +1282,353 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     reloadTimer = cfg.reloadTimeSec;
   };
 
+  // =========================================================================
+  // 4C Station Environment, Slay-the-Spire Route Map & Emergency Retreat
+  // =========================================================================
+  const syncStationHudAttributes = () => {
+    const cur = getCurrentNode(expeditionMap);
+    const indMeta = INDUSTRY_META[cur.industry];
+    const wMeta = WEATHER_META[cur.weather];
+    const ruinedCount = expeditionMap.nodes.filter((n) => n.status === 'ruined').length;
+    stationPillEl.textContent = `${indMeta.icon} ${indMeta.label.replace('驛站', '')} · ${wMeta.icon} · Lv${carriageUpgradeLv}`;
+    p3dRoot.dataset.stationId = cur.id;
+    p3dRoot.dataset.industry = cur.industry;
+    p3dRoot.dataset.weather = cur.weather;
+    p3dRoot.dataset.mutation = cur.mutation;
+    p3dRoot.dataset.upgradeLv = String(carriageUpgradeLv);
+    p3dRoot.dataset.stopsCleared = String(expeditionMap.stopsCleared);
+    p3dRoot.dataset.ruinedNodes = String(ruinedCount);
+  };
+
+  /** Applies the current route node's industry crates, enemy roster, weather & mutation WITHOUT wiping train builds/tech! */
+  const applyCurrentStationToWorld = (isArrivalFromPrevious: boolean) => {
+    const cur = getCurrentNode(expeditionMap);
+    activeEnemyProfile = buildStationEnemyProfile(cur);
+    const wMeta = WEATHER_META[cur.weather];
+
+    // Weather atmosphere (sky + fog color & density!)
+    scene.background = new THREE.Color(wMeta.skyHex);
+    (scene.fog as THREE.FogExp2).color.setHex(wMeta.fogHex);
+    (scene.fog as THREE.FogExp2).density = cfg.fogDensity * wMeta.fogMul;
+
+    // Station arrival perks (permanent tech preserved!)
+    if (isArrivalFromPrevious) {
+      if (cur.industry === 'processing') {
+        carriageUpgradeLv++;
+      } else if (cur.industry === 'agri') {
+        addItemToBackpack('scent');
+      }
+      // Consume 3 melt materials used to break ice if present
+      for (let m = 0; m < cfg.meltMaterialsRequired; m++) consumeUsableItem('melt');
+    }
+
+    // Reset single-stop timers & positions while preserving train slots, flamethrower & upgrade Lv!
+    phase = 'playing';
+    viewMode = 'exterior';
+    mannedStation = 'none';
+    emergencyRetreatPending = false;
+    pendingNextNodeId = null;
+    playerHp = cfg.playerMaxHp;
+    bodyTemp = 100;
+    frozenSlotsCount = 0;
+    stormTimer = cfg.stormDurationSec;
+    launchTimer = 0;
+    spawnGraceSec = 1.5;
+    mothOcclusion = 0;
+    scentMaskTimer = 0;
+    thermalHeat = cfg.heatBaseEngine;
+    thermalZone = getThermalZone(thermalHeat, cfg);
+    siegeCooldown = 0;
+
+    fadeCurtainEl.classList.remove('is-fading');
+    settleModalEl.classList.add('hidden');
+    interiorDockEl.classList.add('hidden');
+    routeModalEl.classList.add('hidden');
+    routeModalOpen = false;
+    p3dRoot.dataset.routeOpen = 'false';
+    p3dRoot.dataset.phase = 'playing';
+    p3dRoot.dataset.view = 'exterior';
+    p3dRoot.dataset.station = 'none';
+
+    syncTrainVisualMode();
+    world.trainGroup.position.set(0, 0, 0);
+    world.iceBarrierGroup.visible = true;
+    world.iceBarrierGroup.scale.set(1, 1, 1);
+
+    playerGroup.position.set(spawnX, 0, spawnZ);
+    playerYaw = Math.PI * 0.85;
+    playerGroup.rotation.y = playerYaw;
+    hasFreshAimSinceReset = false;
+    targetZoom = cfg.cameraZoomDefault;
+    btnView.innerHTML = '<span>🚂 E</span>';
+
+    // Apply industry-tailored 8 loot crates
+    const crateLayouts = buildStationCrateContents(cur, expeditionSeed);
+    for (let i = 0; i < world.crates.length; i++) {
+      const c = world.crates[i];
+      c.opened = false;
+      c.items = [...(crateLayouts[i] ?? ['melt', 'ammo'])];
+      c.lidMesh.rotation.set(0, 0, 0);
+      c.lidMesh.position.set(0, 0.78, 0);
+      const col = c.items.includes('melt') ? 0x38bdf8 : c.items.includes('fuel') ? 0xf59e0b : c.items.includes('organ') ? 0xf43f5e : 0xa78bfa;
+      c.beaconMat.color.setHex(col);
+      c.beaconMat.emissive.setHex(col);
+      c.beaconMat.emissiveIntensity = 1.35;
+    }
+
+    // Apply station enemy roster & mutation stats!
+    const beastHp = Math.round(cfg.beastMaxHp * activeEnemyProfile.beastHpMul);
+    for (let i = 0; i < world.beasts.length; i++) {
+      const b = world.beasts[i];
+      const active = i < activeEnemyProfile.activeBeasts;
+      b.x = b.spawnX;
+      b.z = b.spawnZ;
+      b.yaw = b.spawnYaw;
+      b.hp = active ? beastHp : 0;
+      b.maxHp = beastHp;
+      b.state = active ? 'dormant' : 'dead';
+      b.stateTimer = 0;
+      b.attackCooldown = 0;
+      b.chargeCooldown = 0;
+      b.eyeLitAccum = 0;
+      b.hitFlashSec = 0;
+      b.chargeHitPlayer = false;
+      b.lastStunObstacle = null;
+      b.group.visible = active;
+      b.group.position.set(b.x, 0, b.z);
+      b.group.rotation.y = b.yaw;
+      alertEls[b.id]?.classList.add('hidden');
+    }
+
+    for (let i = 0; i < world.wolves.length; i++) {
+      const w = world.wolves[i];
+      const active = i < activeEnemyProfile.activeWolves;
+      w.x = w.spawnX;
+      w.z = w.spawnZ;
+      w.yaw = 0;
+      w.hp = active ? cfg.wolfMaxHp : 0;
+      w.maxHp = cfg.wolfMaxHp;
+      w.state = active ? 'prowl' : 'dead';
+      w.attackCooldown = 0;
+      w.hitFlashSec = 0;
+      w.group.visible = active;
+      w.group.position.set(w.x, 0, w.z);
+    }
+
+    world.stalker.x = world.stalker.spawnX;
+    world.stalker.z = world.stalker.spawnZ;
+    world.stalker.yaw = Math.PI;
+    world.stalker.hp = activeEnemyProfile.stalkerActive ? cfg.stalkerMaxHp : 0;
+    world.stalker.maxHp = cfg.stalkerMaxHp;
+    world.stalker.state = activeEnemyProfile.stalkerActive ? 'lurk' : 'dead';
+    world.stalker.windupTimer = 0;
+    world.stalker.attackCooldown = 0;
+    world.stalker.warnPlayed = false;
+    world.stalker.hitFlashSec = 0;
+    world.stalker.group.visible = activeEnemyProfile.stalkerActive;
+    world.stalker.group.position.set(world.stalker.x, 0, world.stalker.z);
+    alertEls.stalker_0.classList.add('hidden');
+
+    for (const sw of world.swarmers) {
+      sw.active = false;
+      sw.group.visible = false;
+    }
+    for (const d of world.organDrops) {
+      d.active = false;
+      d.group.visible = false;
+    }
+
+    lastBackpackSig = '';
+    lastDockSig = '';
+    lastWarnSig = '';
+    syncStationHudAttributes();
+    renderBackpack();
+    syncCursorAndReticle();
+  };
+
+  const renderRouteMap = () => {
+    const canDepartNow = emergencyRetreatPending || countUsableItem('melt') >= cfg.meltMaterialsRequired;
+    const cur = getCurrentNode(expeditionMap);
+    const selectable = getSelectableNextNodes(expeditionMap);
+
+    routeTitleEl.textContent = emergencyRetreatPending
+      ? `🚨 緊急撤退：選擇下一站（保留列車與 Lv${carriageUpgradeLv} 科技）`
+      : canDepartNow
+        ? `🗺 選擇下一站破冰發車（${cur.name} → 下層分叉）`
+        : `🗺 遠征路線圖（需 🔷 ${countUsableItem('melt')}/${cfg.meltMaterialsRequired} 才可發車）`;
+
+    const nodePos = (n: RouteNode): { xPct: number; yPct: number } => ({
+      xPct: 12 + (n.depth / expeditionMap.maxDepth) * 76,
+      yPct: n.laneIndex === 0 ? 20 : n.laneIndex === 1 ? 50 : 80,
+    });
+
+    // Build SVG edges connecting branching DAG nodes
+    const edges: string[] = [];
+    for (const n of expeditionMap.nodes) {
+      const p1 = nodePos(n);
+      for (const tid of n.nextIds) {
+        const target = expeditionMap.nodes.find((x) => x.id === tid);
+        if (!target) continue;
+        const p2 = nodePos(target);
+        const isHot = n.status === 'current' && target.status === 'available';
+        const isVisitedEdge = n.status === 'visited' && (target.status === 'visited' || target.status === 'current');
+        const isRuinedEdge = n.status === 'ruined' || target.status === 'ruined';
+        const stroke = isHot ? '#38bdf8' : isVisitedEdge ? '#22c55e' : isRuinedEdge ? 'rgba(239,68,68,0.45)' : 'rgba(148,163,184,0.32)';
+        const dash = isRuinedEdge ? 'stroke-dasharray="5 5"' : '';
+        edges.push(
+          `<line x1="${p1.xPct}%" y1="${p1.yPct}%" x2="${p2.xPct}%" y2="${p2.yPct}%" stroke="${stroke}" stroke-width="${isHot ? 3 : 2}" ${dash} />`,
+        );
+      }
+    }
+
+    routeCanvasEl.innerHTML = `<svg class="p3d-route-edges">${edges.join('')}</svg>`;
+
+    for (const n of expeditionMap.nodes) {
+      const pos = nodePos(n);
+      const ind = INDUSTRY_META[n.industry];
+      const lane = LANE_META[n.lane];
+      const w = WEATHER_META[n.weather];
+      const mut = MUTATION_META[n.mutation];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `p3d-route-node is-${n.status}`;
+      btn.dataset.nodeId = n.id;
+      btn.style.left = `${pos.xPct}%`;
+      btn.style.top = `${pos.yPct}%`;
+
+      const statusTag =
+        n.status === 'current'
+          ? '🚂 當前'
+          : n.status === 'ruined'
+            ? '⛈ 廢墟'
+            : n.status === 'visited'
+              ? '✓ 已過'
+              : n.status === 'available'
+                ? canDepartNow
+                  ? '▶ 發車'
+                  : '🔒 待料'
+                : '·';
+
+      btn.innerHTML = `
+        <div>${ind.icon} ${n.name}</div>
+        <div class="p3d-route-node-tags">
+          <span style="color:${lane.color}">${lane.icon}</span>
+          <span>${w.icon}</span>
+          <span>${mut.icon}</span>
+          <span>${statusTag}</span>
+        </div>
+      `;
+
+      if (n.status === 'available' && canDepartNow) {
+        btn.addEventListener('click', () => selectNextStationNode(n.id));
+      } else {
+        btn.disabled = true;
+      }
+      routeCanvasEl.appendChild(btn);
+    }
+
+    const ruinedTotal = expeditionMap.nodes.filter((n) => n.status === 'ruined').length;
+    routeLegendEl.innerHTML = `
+      <span>種子 #${expeditionSeed} · 已過 ${expeditionMap.stopsCleared} 站 · ⛈ 吞噬 ${ruinedTotal} 分支 · ⚙ 升級 Lv${carriageUpgradeLv}${hasFlamethrower ? ' · 🔥 噴火' : ''}</span>
+      <span>${selectable.length === 0 ? '🏁 終點站：破冰即完成遠征' : '⛏ 礦業 · 🌿 農業 · ⚙ 加工(+Lv) · 🏚 廢墟'}</span>
+    `;
+  };
+
+  const openRouteModal = (open: boolean) => {
+    routeModalOpen = open;
+    p3dRoot.dataset.routeOpen = open ? 'true' : 'false';
+    if (open) {
+      mouseDown = false;
+      renderRouteMap();
+      routeModalEl.classList.remove('hidden');
+    } else {
+      routeModalEl.classList.add('hidden');
+    }
+    syncCursorAndReticle();
+  };
+
+  const selectNextStationNode = (targetNodeId: string) => {
+    const canDepart = emergencyRetreatPending || countUsableItem('melt') >= cfg.meltMaterialsRequired;
+    if (!canDepart) return;
+    const selectable = getSelectableNextNodes(expeditionMap);
+    if (!selectable.some((n) => n.id === targetNodeId)) return;
+
+    pendingNextNodeId = targetNodeId;
+    openRouteModal(false);
+    settleModalEl.classList.add('hidden');
+
+    if (emergencyRetreatPending) {
+      // Immediate emergency rail transfer to next stop (cargo dropped, train/tech preserved!)
+      const next = advanceToNextStation(expeditionMap, targetNodeId);
+      if (next) applyCurrentStationToWorld(false);
+      return;
+    }
+
+    // Normal ice-break launch animation (1.5s fade + melt audio) -> arrive at chosen next station!
+    hintUses.launch++;
+    phase = 'launching';
+    launchTimer = cfg.launchFadeSec;
+    mouseDown = false;
+    mannedStation = 'none';
+    syncTrainVisualMode();
+    interiorDockEl.classList.add('hidden');
+    promptChipEl.classList.add('hidden');
+    p3dRoot.dataset.phase = 'launching';
+    playAudioAsset(iceMeltAudio);
+    fadeCurtainEl.classList.add('is-fading');
+    syncCursorAndReticle();
+  };
+
+  const executeEmergencyRetreat = () => {
+    const slotDevices: Record<string, string> = {};
+    for (const s of world.interiorSlots) slotDevices[s.id] = s.device;
+    applyEmergencyRetreat(backpack, {
+      hasFlamethrower,
+      carriageUpgradeLv,
+      slotDevices,
+      reserveAmmo,
+      turretReserve,
+    });
+    lastBackpackSig = '';
+    const nextNodes = getSelectableNextNodes(expeditionMap);
+    if (nextNodes.length > 0) {
+      emergencyRetreatPending = true;
+      settleModalEl.classList.add('hidden');
+      openRouteModal(true);
+    } else {
+      // Already at final terminus -> retreat back to safe train platform at current stop (cargo dropped, tech kept!)
+      applyCurrentStationToWorld(false);
+    }
+  };
+
   const triggerSettlement = (outcome: 'launch' | 'storm' | 'dead') => {
     if (phase === 'settled') return;
     phase = 'settled';
     mouseDown = false;
     mannedStation = 'none';
     world.searchlightSpot.intensity = 0;
+    syncTrainVisualMode();
     interiorDockEl.classList.add('hidden');
     promptChipEl.classList.add('hidden');
     p3dRoot.dataset.phase = 'settled';
     p3dRoot.dataset.station = 'none';
     syncCursorAndReticle();
 
-    settleCardEl.classList.toggle('is-fail', outcome !== 'launch');
+    const isFail = outcome !== 'launch';
+    settleCardEl.classList.toggle('is-fail', isFail);
+    btnRetreat.classList.toggle('hidden', !isFail);
+
     if (outcome === 'launch') {
-      settleTitleEl.textContent = '🚂 破冰發車成功';
-      settleDetailEl.textContent = `🔷 ${countUsableItem('melt')}/${cfg.meltMaterialsRequired} · 🔥 ${Math.round(thermalHeat)} · 🛡 ${Math.round(frontHullIntegrity)}%`;
+      settleTitleEl.textContent = '🚂 遠征破冰通關';
+      settleDetailEl.textContent = `已破冰 ${expeditionMap.stopsCleared + 1} 站 · ⚙ 車廂 Lv${carriageUpgradeLv} · 🛡 ${Math.round(frontHullIntegrity)}%`;
     } else if (outcome === 'dead') {
-      settleTitleEl.textContent = '💀 失溫倒下';
-      settleDetailEl.textContent = `HP 0 · 擊殺 ${totalKills} · 搜刮 ${totalLootCollected}`;
+      const cargoNow = backpack.filter((x) => x !== null).length;
+      settleTitleEl.textContent = '🚨 失溫重傷：緊急撤退';
+      settleDetailEl.textContent = `可丟棄本次背包 ${cargoNow} 件貨品緊急撤退，永久保留列車插槽、Lv${carriageUpgradeLv} 升級${hasFlamethrower ? '與噴火組件' : ''}！`;
     } else {
-      settleTitleEl.textContent = '⛈ 風暴覆蓋';
-      settleDetailEl.textContent = `剩餘 00:00 · 🔷 ${countUsableItem('melt')}/${cfg.meltMaterialsRequired}`;
+      const cargoNow = backpack.filter((x) => x !== null).length;
+      settleTitleEl.textContent = '⛈ 風暴追上：緊急撤退';
+      settleDetailEl.textContent = `丟棄背包 ${cargoNow} 件貨品立即轉移下一站，永久保留列車產線與科技！`;
     }
     settleLootEl.textContent = `${totalLootCollected}`;
     settleKillsEl.textContent = `${totalKills}`;
@@ -1217,11 +1639,20 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const triggerIceBreakLaunch = () => {
     if (phase !== 'playing') return;
     if (countUsableItem('melt') < cfg.meltMaterialsRequired) return;
+    const nextNodes = getSelectableNextNodes(expeditionMap);
+    if (nextNodes.length > 0) {
+      // 4C: Choose next branching station on Slay-the-Spire map before departing!
+      openRouteModal(true);
+      return;
+    }
+    // Final Terminus Station -> Final Ice-Break Victory!
     hintUses.launch++;
+    pendingNextNodeId = null;
     phase = 'launching';
     launchTimer = cfg.launchFadeSec;
     mouseDown = false;
     mannedStation = 'none';
+    syncTrainVisualMode();
     interiorDockEl.classList.add('hidden');
     promptChipEl.classList.add('hidden');
     p3dRoot.dataset.phase = 'launching';
@@ -1956,7 +2387,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   // =========================================================================
   // Clean Run Reset (Zero Residual State / Leaks across 3x Restarts!)
   // =========================================================================
-  const resetRun = () => {
+  const resetRun = (customSeed?: number) => {
+    expeditionSeed = typeof customSeed === 'number' ? customSeed : ((expeditionSeed * 1664525 + 1013904223) >>> 0) % 90000 + 10000;
+    expeditionMap = generateExpeditionMap(expeditionSeed);
+    carriageUpgradeLv = 1;
+    pendingNextNodeId = null;
+    emergencyRetreatPending = false;
+
     phase = 'playing';
     viewMode = 'exterior';
     mannedStation = 'none';
@@ -2003,7 +2440,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     world.turretMuzzleMesh.visible = false;
     world.turretYawGroup.rotation.y = 0;
     world.searchlightSpot.intensity = 0;
-    world.trainCutawayGroup.visible = true;
 
     for (const s of world.interiorSlots) {
       s.device = DEFAULT_SLOT_DEVICES[s.id] ?? 'empty';
@@ -2015,6 +2451,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     thermalZone = getThermalZone(thermalHeat, cfg);
     siegeCooldown = 0;
     smokeTimer = 0;
+    steamTimer = 0;
 
     hintUses = { loot: 0, board: 0, exit: 0, organ: 0, launch: 0 };
 
@@ -2035,101 +2472,19 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     mothVeilEl.style.opacity = '0';
     fadeCurtainEl.classList.remove('is-fading');
     settleModalEl.classList.add('hidden');
+    routeModalEl.classList.add('hidden');
+    routeModalOpen = false;
     interiorDockEl.classList.add('hidden');
     promptChipEl.classList.add('hidden');
     warnTrayEl.innerHTML = '';
 
     for (const k of Object.keys(alertEls)) alertEls[k].classList.add('hidden');
 
-    playerGroup.position.set(spawnX, 0, spawnZ);
-    playerYaw = Math.PI * 0.85;
-    playerGroup.rotation.y = playerYaw;
-    aimPoint.set(spawnX + Math.sin(playerYaw) * 4, 0, spawnZ + Math.cos(playerYaw) * 4);
     flashlightSpot.intensity = cfg.flashlightIntensity;
     muzzleFlashMesh.visible = false;
-    targetZoom = cfg.cameraZoomDefault;
-
-    world.trainGroup.position.set(0, 0, 0);
-    world.iceBarrierGroup.visible = true;
-    world.iceBarrierGroup.scale.set(1, 1, 1);
-
-    const crateDefaults: LootItemKind[][] = [
-      ['melt', 'ammo'],
-      ['melt', 'raw'],
-      ['fuel', 'ammo'],
-      ['fuel', 'raw'],
-      ['melt', 'ammo'],
-      ['melt', 'raw'],
-      ['fuel', 'ammo'],
-      ['raw', 'ammo'],
-    ];
-    for (let i = 0; i < world.crates.length; i++) {
-      const c = world.crates[i];
-      c.opened = false;
-      c.items = [...crateDefaults[i]];
-      c.lidMesh.rotation.set(0, 0, 0);
-      c.lidMesh.position.set(0, 0.78, 0);
-      const col = c.items.includes('melt') ? 0x38bdf8 : c.items.includes('fuel') ? 0xf59e0b : 0xa78bfa;
-      c.beaconMat.color.setHex(col);
-      c.beaconMat.emissive.setHex(col);
-      c.beaconMat.emissiveIntensity = 1.35;
-    }
-
-    for (const b of world.beasts) {
-      b.x = b.spawnX;
-      b.z = b.spawnZ;
-      b.yaw = b.spawnYaw;
-      b.hp = cfg.beastMaxHp;
-      b.maxHp = cfg.beastMaxHp;
-      b.state = 'dormant';
-      b.stateTimer = 0;
-      b.attackCooldown = 0;
-      b.chargeCooldown = 0;
-      b.eyeLitAccum = 0;
-      b.hitFlashSec = 0;
-      b.chargeHitPlayer = false;
-      b.lastStunObstacle = null;
-      b.group.visible = true;
-      b.group.position.set(b.x, 0, b.z);
-      b.group.rotation.y = b.yaw;
-    }
-
-    for (const w of world.wolves) {
-      w.x = w.spawnX;
-      w.z = w.spawnZ;
-      w.yaw = 0;
-      w.hp = cfg.wolfMaxHp;
-      w.maxHp = cfg.wolfMaxHp;
-      w.state = 'prowl';
-      w.attackCooldown = 0;
-      w.hitFlashSec = 0;
-      w.group.visible = true;
-      w.group.position.set(w.x, 0, w.z);
-    }
-
-    world.stalker.x = world.stalker.spawnX;
-    world.stalker.z = world.stalker.spawnZ;
-    world.stalker.yaw = Math.PI;
-    world.stalker.hp = cfg.stalkerMaxHp;
-    world.stalker.maxHp = cfg.stalkerMaxHp;
-    world.stalker.state = 'lurk';
-    world.stalker.windupTimer = 0;
-    world.stalker.attackCooldown = 0;
-    world.stalker.warnPlayed = false;
-    world.stalker.hitFlashSec = 0;
-    world.stalker.group.visible = true;
-    world.stalker.group.position.set(world.stalker.x, 0, world.stalker.z);
 
     for (const m of world.moths) m.mesh.visible = false;
-    for (const d of world.organDrops) {
-      d.active = false;
-      d.group.visible = false;
-    }
-    for (const sw of world.swarmers) {
-      sw.active = false;
-      sw.group.visible = false;
-    }
-    for (const pool of [iceShardPool, sparkPool, flamePool, smokePool, scentPool]) {
+    for (const pool of [iceShardPool, sparkPool, flamePool, smokePool, scentPool, steamPool]) {
       for (const p of pool) {
         p.life = 0;
         p.mesh.visible = false;
@@ -2146,9 +2501,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     btnEngine.classList.remove('is-danger');
     btnEngine.innerHTML = '<span>🔥K</span>';
 
-    p3dRoot.dataset.phase = 'playing';
-    p3dRoot.dataset.view = 'exterior';
-    p3dRoot.dataset.station = 'none';
     p3dRoot.dataset.flashlight = 'on';
     p3dRoot.dataset.kills = '0';
     p3dRoot.dataset.hp = String(cfg.playerMaxHp);
@@ -2165,8 +2517,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     p3dRoot.dataset.engine = 'on';
     p3dRoot.dataset.frontHull = '100';
 
-    renderBackpack();
-    syncCursorAndReticle();
+    applyCurrentStationToWorld(false);
   };
 
   // =========================================================================
@@ -2244,16 +2595,23 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       applyConfigLive();
       return cfg;
     },
-    reset: resetRun,
+    reset: (seed?: number) => resetRun(seed),
     enterInterior,
     exitInterior,
     toggleStation: toggleMannedStation,
     setSlotDevice,
+    openRouteMap: (open = true) => openRouteModal(open),
+    selectNextStation: selectNextStationNode,
+    triggerEmergencyRetreat: executeEmergencyRetreat,
+    getExpeditionMap: () => expeditionMap,
     getState: () => ({
       phase,
       viewMode,
       mannedStation,
       selectedSlotId,
+      station: getCurrentNode(expeditionMap),
+      carriageUpgradeLv,
+      stopsCleared: expeditionMap.stopsCleared,
       hp: Math.round(playerHp),
       temp: Math.round(bodyTemp),
       frozenSlotsCount,
@@ -2277,8 +2635,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const updateAimFromMouse = (clientX: number, clientY: number) => {
     const rect = renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    mouseClientX = clientX;
-    mouseClientY = clientY;
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     reticleEl.style.left = `${clientX}px`;
@@ -2297,7 +2653,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     syncCursorAndReticle();
   };
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || phase !== 'playing' || paramsOpen) return;
+    if (e.button !== 0 || phase !== 'playing' || paramsOpen || routeModalOpen) return;
     if ((e.target as HTMLElement)?.closest('.p3d-topbar-right, .p3d-top-left, .p3d-bottom-hud, .p3d-interior-dock, .p3d-prompt-chip, .p3d-modal')) {
       return;
     }
@@ -2311,7 +2667,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (e.button === 0) mouseDown = false;
   };
   const onWheel = (e: WheelEvent) => {
-    if (paramsOpen || phase !== 'playing') return;
+    if (paramsOpen || routeModalOpen || phase !== 'playing') return;
     e.preventDefault();
     targetZoom = Math.max(cfg.cameraZoomMin, Math.min(cfg.cameraZoomMax, targetZoom + (e.deltaY > 0 ? -0.08 : 0.08)));
   };
@@ -2323,13 +2679,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         openParamsModal(false);
         return;
       }
+      if (routeModalOpen) {
+        openRouteModal(false);
+        return;
+      }
       if (mannedStation !== 'none') {
         toggleMannedStation(mannedStation);
         return;
       }
       return;
     }
-    if (paramsOpen) return;
+    if (paramsOpen || routeModalOpen) return;
     if (code === 'Tab' && phase === 'playing') {
       e.preventDefault();
       if (viewMode === 'interior') exitInterior();
@@ -2341,6 +2701,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (phase !== 'playing') return;
     if (code === 'KeyF') toggleFlashlight();
     else if (code === 'KeyE') handleContextInteract();
+    else if (code === 'KeyM') openRouteModal(!routeModalOpen);
     else if (code === 'KeyR') triggerReload();
     else if (code === 'KeyB') burnFuelToExtend();
     else if (code === 'KeyV') activateScentMask();
@@ -2374,6 +2735,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   window.addEventListener('resize', onResize);
 
   // Topbar & Dock buttons
+  btnRoute.addEventListener('click', () => openRouteModal(!routeModalOpen));
+  routeCloseBtn.addEventListener('click', () => openRouteModal(false));
+  routeNewSeedBtn.addEventListener('click', () => resetRun());
   btnView.addEventListener('click', () => {
     if (viewMode === 'interior') exitInterior();
     else enterInterior();
@@ -2384,7 +2748,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   btnScent.addEventListener('click', activateScentMask);
   attachHoldAction(btnEngine, () => cfg.holdConfirmMs, toggleEngineCutoff);
   promptChipEl.addEventListener('click', handleContextInteract);
-  btnRestart.addEventListener('click', resetRun);
+  btnRetreat.addEventListener('click', executeEmergencyRetreat);
+  btnRestart.addEventListener('click', () => resetRun());
 
   btnParams.addEventListener('click', () => openParamsModal(!paramsOpen));
   paramsCloseBtn.addEventListener('click', () => openParamsModal(false));
@@ -2493,7 +2858,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (spawnGraceSec > 0) spawnGraceSec = Math.max(0, spawnGraceSec - dt);
 
     // 1. Playing Phase Simulation
-    if (phase === 'playing' && !paramsOpen) {
+    if (phase === 'playing' && !paramsOpen && !routeModalOpen) {
       runElapsedSec += dt;
       stormTimer = Math.max(0, stormTimer - dt);
       if (stormTimer <= 0) {
@@ -2611,6 +2976,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       world.poolRingMesh.scale.set(effPoolRadius, effPoolRadius, 1);
 
       const inPool = isPlayerInLightPool();
+      const curNode = getCurrentNode(expeditionMap);
+      const weatherMeta = WEATHER_META[curNode.weather];
       if (inPool) {
         bodyTemp = Math.min(100, bodyTemp + cfg.thawRatePerSec * dt);
         const medMult = getDeviceMultiplier('medbay');
@@ -2621,7 +2988,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           0,
           Math.hypot(playerGroup.position.x - world.poolCenter.x, playerGroup.position.z - world.poolCenter.z) - effPoolRadius,
         );
-        bodyTemp = Math.max(0, bodyTemp - (cfg.freezeRateBase + distFromPool * cfg.freezeRatePerMeter) * dt);
+        bodyTemp = Math.max(0, bodyTemp - (cfg.freezeRateBase + distFromPool * cfg.freezeRatePerMeter) * weatherMeta.freezeMul * dt);
       }
 
       // 3A Diegetic Frost Border Opacity!
@@ -2651,10 +3018,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         }
       }
 
-      // 3C Machine Timers (Scaled by Front/Mid/Rear Zone Multiplier!)
+      // 3C+4C Machine Timers (Scaled by Front/Mid/Rear Zone Multiplier + Permanent Carriage Upgrade Lv!)
+      const upgradeMul = 1 + (carriageUpgradeLv - 1) * 0.15;
       if (engineRunning) {
         if (thawState === 'running') {
-          const mult = Math.max(0.5, getDeviceMultiplier('thaw') || 1);
+          const mult = Math.max(0.5, getDeviceMultiplier('thaw') || 1) * upgradeMul;
           thawProgressSec += dt * mult;
           if (thawProgressSec >= cfg.thawOrganSec) {
             thawState = 'ready';
@@ -2663,7 +3031,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           }
         }
         if (procState === 'running') {
-          const mult = Math.max(0.5, getDeviceMultiplier('processor') || 1);
+          const mult = Math.max(0.5, getDeviceMultiplier('processor') || 1) * upgradeMul;
           const dur = procRecipe === 'ammo' ? cfg.processAmmoSec : procRecipe === 'fuel' ? cfg.processFuelSec : cfg.processScentSec;
           procProgressSec += dt * mult;
           if (procProgressSec >= dur) {
@@ -2673,6 +3041,10 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           }
         }
       }
+
+      // 4A Armored Fortress Firebox Glow Pulse + Flared Smokestack Steam / Danger Smoke!
+      const fireboxPulse = engineRunning ? 2.4 + (thermalHeat / 100) * 2.2 + Math.sin(nowSec * 7.2) * 0.55 : 0.35;
+      world.fireboxGlowMat.emissiveIntensity = fireboxPulse;
 
       // Thermal Pool & Automatic Interior Lighting (Warm Yellow vs Red Siege Alarm!)
       const activeMachines = getActiveMachineCount();
@@ -2696,6 +3068,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (smokeTimer <= 0) {
           spawnChimneySmoke();
           smokeTimer = 0.45;
+        }
+      } else if (engineRunning && world.trainExteriorGroup.visible) {
+        steamTimer -= dt;
+        if (steamTimer <= 0) {
+          spawnChimneySteam();
+          steamTimer = 0.26;
         }
       }
 
@@ -3092,16 +3470,27 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       const t = 1 - launchTimer / cfg.launchFadeSec;
       world.iceBarrierGroup.scale.setScalar(Math.max(0.05, 1 - t * 0.95));
       if (launchTimer <= 0) {
-        triggerSettlement('launch');
+        if (pendingNextNodeId) {
+          const arrived = advanceToNextStation(expeditionMap, pendingNextNodeId);
+          pendingNextNodeId = null;
+          if (arrived) {
+            applyCurrentStationToWorld(true);
+          } else {
+            triggerSettlement('launch');
+          }
+        } else {
+          triggerSettlement('launch');
+        }
       }
     }
 
-    // Update Particle Pools & Tracers
+    // Update Particle Pools & Tracers (ZERO dynamic geometry allocations!)
     updateParticlePool(iceShardPool, dt);
     updateParticlePool(sparkPool, dt);
     updateParticlePool(flamePool, dt);
     updateParticlePool(smokePool, dt);
     updateParticlePool(scentPool, dt);
+    updateParticlePool(steamPool, dt);
 
     for (const tr of tracerPool) {
       if (tr.life <= 0) continue;
@@ -3145,12 +3534,23 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p.el.style.opacity = String(Math.min(1, (p.life / p.maxLife) * 1.5));
     }
 
-    // Smooth Isometric Camera Follow (Focuses Train Cutaway Indoors / Rear Turret / Front Searchlight!)
-    camera.zoom += (targetZoom - camera.zoom) * Math.min(1, dt * 6.5);
+    // 4B Smooth Isometric Camera Follow (Pulled-Back Default + Subtle Micro Zoom-In When Interacting!)
+    let interactBoost = 0;
+    if (phase === 'playing' && !paramsOpen && !routeModalOpen && mannedStation === 'none') {
+      if (viewMode === 'interior') {
+        const selSlot = getSlotById(selectedSlotId);
+        const slotDist = Math.hypot(playerGroup.position.x - selSlot.x, playerGroup.position.z - selSlot.z);
+        if (slotDist <= 2.3) interactBoost = cfg.cameraZoomInteractBoost;
+      } else if (findNearestCrate() || findNearestOrganDrop()) {
+        interactBoost = cfg.cameraZoomInteractBoost * 0.75;
+      }
+    }
+    const desiredZoom = Math.min(cfg.cameraZoomMax, targetZoom + interactBoost);
+    camera.zoom += (desiredZoom - camera.zoom) * Math.min(1, dt * 6.5);
     camera.updateProjectionMatrix();
 
     let desiredX = playerGroup.position.x;
-    let desiredY = viewMode === 'interior' ? 1.5 : 0.8;
+    let desiredY = viewMode === 'interior' ? 1.85 : 0.9;
     let desiredZ = playerGroup.position.z;
     if (mannedStation === 'turret') {
       desiredX = world.turretOrigin.x + Math.sin(turretYaw) * 3.5;

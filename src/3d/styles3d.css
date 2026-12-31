@@ -927,6 +927,136 @@
   line-height: 1.5;
 }
 
+/* 4C Station Badge & Slay-the-Spire Branching Route Map Modal */
+.p3d-station-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 11px;
+  font-weight: 800;
+  color: #e2e8f0;
+}
+
+.p3d-route-card {
+  width: min(760px, 100%);
+  max-height: 88vh;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #0d1628, #080e1a);
+  border: 1px solid rgba(251, 146, 60, 0.52);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.p3d-route-body {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.p3d-route-svg-wrap {
+  position: relative;
+  width: 100%;
+  height: 290px;
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 12% 50%, rgba(239, 68, 68, 0.16), transparent 44%),
+    radial-gradient(circle at 88% 50%, rgba(56, 189, 248, 0.12), transparent 50%),
+    rgba(6, 11, 20, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+}
+
+.p3d-route-edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.p3d-route-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 126px;
+  min-height: 60px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 2px solid rgba(148, 163, 184, 0.36);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: default;
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.p3d-route-node.is-current {
+  border-color: #fb923c;
+  background: rgba(67, 29, 13, 0.92);
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.65);
+}
+
+.p3d-route-node.is-available {
+  border-color: #38bdf8;
+  background: rgba(12, 42, 68, 0.94);
+  cursor: pointer;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
+}
+
+.p3d-route-node.is-available:hover {
+  transform: translate(-50%, -50%) scale(1.06);
+  border-color: #fde047;
+}
+
+.p3d-route-node.is-visited {
+  border-color: rgba(34, 197, 94, 0.62);
+  background: rgba(15, 42, 28, 0.78);
+  opacity: 0.8;
+}
+
+.p3d-route-node.is-ruined {
+  border-color: rgba(239, 68, 68, 0.52);
+  background: rgba(45, 14, 18, 0.78);
+  color: #94a3b8;
+  opacity: 0.68;
+  text-decoration: line-through;
+}
+
+.p3d-route-node.is-locked {
+  opacity: 0.55;
+}
+
+.p3d-route-node-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.p3d-route-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
 /* Mobile landscape (844x390) view-only protection: zero overflow & >= 44x44 controls */
 @media (max-width: 900px), (max-height: 460px) {
   .p3d-top-left { top: 6px; left: 6px; gap: 4px; }
@@ -938,6 +1068,7 @@
   .p3d-storm-banner { top: 6px; left: 43%; padding: 4px 8px; gap: 6px; }
   .p3d-storm-time { font-size: 14px; }
   .p3d-melt-pill { font-size: 11px; padding: 1px 6px; }
+  .p3d-station-pill { display: none; }
   .p3d-topbar-right { top: 6px; right: 6px; gap: 4px; }
   .p3d-btn { padding: 0 7px; font-size: 11px; }
   .p3d-bottom-hud { bottom: 6px; }
@@ -948,4 +1079,6 @@
   .p3d-ammo-box strong { font-size: 16px; }
   .p3d-interior-dock { right: 6px; bottom: 58px; width: min(340px, calc(100vw - 12px)); padding: 6px; gap: 5px; }
   .p3d-prompt-chip { bottom: 58px; }
+  .p3d-route-svg-wrap { height: 210px; }
+  .p3d-route-node { min-width: 96px; min-height: 46px; font-size: 10px; padding: 4px; }
 }

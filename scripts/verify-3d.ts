@@ -18,6 +18,14 @@ import {
   stepBeastLogic,
   sweptCircleRaycastXZ,
 } from '../src/3d/logic.ts';
+import {
+  advanceToNextStation,
+  applyEmergencyRetreat,
+  buildStationCrateContents,
+  buildStationEnemyProfile,
+  generateExpeditionMap,
+  getSelectableNextNodes,
+} from '../src/3d/expedition.ts';
 
 interface CheckResult {
   name: string;
@@ -461,6 +469,81 @@ import {
     '3C Carriage Front/Mid/Rear Zone Bonuses & Wrong-Zone Discount',
     ok,
     `front=+30%(${fLight.multiplier}), wrong=-20%(${fWrong.multiplier}), mid=+25%/+30%(${mProc.multiplier}/${mMed.multiplier}), rear=+35%/+100%(${rTurret.multiplier}/${rStore.multiplier})`,
+  );
+}
+
+// =========================================================================
+// Test 11 (4C): Slay-the-Spire Branching Route Map + Storm Ruins Unselected Branches
+// =========================================================================
+{
+  const map = generateExpeditionMap(40421);
+  const d1Choices = getSelectableNextNodes(map);
+  const has3Lanes =
+    d1Choices.length === 3 &&
+    d1Choices.some((n) => n.lane === 'safe') &&
+    d1Choices.some((n) => n.lane === 'shortcut') &&
+    d1Choices.some((n) => n.lane === 'ruin');
+
+  const picked = advanceToNextStation(map, d1Choices[0].id);
+  const ruinedD1 = map.nodes.filter((n) => n.depth === 1 && n.status === 'ruined').length;
+  const d2Choices = getSelectableNextNodes(map);
+
+  check(
+    '4C Slay-the-Spire Branching DAG & Storm Ruins Unselected Branches',
+    has3Lanes && picked !== null && ruinedD1 === 2 && d2Choices.length >= 2 && map.stopsCleared === 1,
+    `d1Lanes=${d1Choices.map((n) => n.lane).join('/')}, ruinedD1=${ruinedD1}, d2Next=${d2Choices.length}, stops=${map.stopsCleared}`,
+  );
+}
+
+// =========================================================================
+// Test 12 (4C): Station Industry Loot/Enemy Shaping & Multi-Seed Randomization
+// =========================================================================
+{
+  const mapA = generateExpeditionMap(12345);
+  const mapB = generateExpeditionMap(98765);
+  const miningNode = { ...mapA.nodes[1], industry: 'mining' as const, lane: 'shortcut' as const };
+  const agriNode = { ...mapA.nodes[1], industry: 'agri' as const, lane: 'safe' as const };
+
+  const miningFlat = buildStationCrateContents(miningNode, 12345).flat();
+  const agriFlat = buildStationCrateContents(agriNode, 12345).flat();
+  const miningRaw = miningFlat.filter((x) => x === 'raw').length;
+  const miningFuel = miningFlat.filter((x) => x === 'fuel').length;
+  const agriFuel = agriFlat.filter((x) => x === 'fuel').length;
+  const agriScent = agriFlat.filter((x) => x === 'scent').length;
+  const miningEnemy = buildStationEnemyProfile(miningNode);
+  const agriEnemy = buildStationEnemyProfile(agriNode);
+  const diffMaps = mapA.nodes.some((n, i) => n.name !== mapB.nodes[i].name || n.mutation !== mapB.nodes[i].mutation);
+
+  check(
+    '4C Station Industry Shaping (Mining vs Agri) & Run Randomization',
+    miningRaw > miningFuel && agriFuel > miningFuel && agriScent >= 2 && miningEnemy.activeBeasts >= agriEnemy.activeBeasts && diffMaps,
+    `mining(raw=${miningRaw},fuel=${miningFuel},beasts=${miningEnemy.activeBeasts}), agri(fuel=${agriFuel},scent=${agriScent},beasts=${agriEnemy.activeBeasts}), randomized=${diffMaps}`,
+  );
+}
+
+// =========================================================================
+// Test 13 (4C): Emergency Retreat Drops Cargo Only & Permanently Preserves Train/Tech
+// =========================================================================
+{
+  const bag: Array<'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | null> = ['melt', 'fuel', 'organ', null, 'raw', null, null, null];
+  const tech = {
+    hasFlamethrower: true,
+    carriageUpgradeLv: 3,
+    slotDevices: { slot_front: 'searchlight', slot_mid_1: 'thaw', slot_mid_2: 'processor', slot_rear_1: 'turret', slot_rear_2: 'storage' },
+    reserveAmmo: 72,
+    turretReserve: 54,
+  };
+  const res = applyEmergencyRetreat(bag, tech);
+  const bagEmpty = bag.every((x) => x === null);
+  const techPreserved =
+    res.preservedTech.hasFlamethrower === true &&
+    res.preservedTech.carriageUpgradeLv === 3 &&
+    res.preservedTech.slotDevices.slot_rear_2 === 'storage';
+
+  check(
+    '4C Emergency Retreat Drops Cargo While Preserving Train & Tech',
+    res.droppedCargoCount === 4 && bagEmpty && techPreserved,
+    `dropped=${res.droppedCargoCount}, bagEmpty=${bagEmpty}, flame=${res.preservedTech.hasFlamethrower}, lv=${res.preservedTech.carriageUpgradeLv}, rear2=${res.preservedTech.slotDevices.slot_rear_2}`,
   );
 }
 

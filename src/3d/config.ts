@@ -9,10 +9,11 @@
 export type ShadowMapSizeOption = 512 | 1024 | 2048;
 
 export interface SnowTrainConfig {
-  // Camera & Shadows
+  // Camera & Shadows (4B: pulled back 10-15% exterior, spacious decoupled interior, interact micro zoom-in)
   cameraTiltDeg: number;
   cameraZoomDefault: number;
   cameraZoomInterior: number;
+  cameraZoomInteractBoost: number;
   cameraZoomMin: number;
   cameraZoomMax: number;
   cameraFollowLerp: number;
@@ -134,9 +135,10 @@ export interface SnowTrainConfig {
 
 export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   cameraTiltDeg: 45,
-  cameraZoomDefault: 0.96,
-  cameraZoomInterior: 1.48,
-  cameraZoomMin: 0.62,
+  cameraZoomDefault: 0.85,
+  cameraZoomInterior: 1.02,
+  cameraZoomInteractBoost: 0.14,
+  cameraZoomMin: 0.56,
   cameraZoomMax: 1.9,
   cameraFollowLerp: 6.8,
   shadowMapSize: 1024,

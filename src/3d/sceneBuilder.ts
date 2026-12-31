@@ -124,8 +124,10 @@ export interface BuiltSnowTrainWorld {
   wolves: FrostWolf3D[];
   stalker: Stalker3D;
   interiorSlots: InteriorSlot3D[];
-  // Cutaway roof & near-wall toggle group (hidden when inside dollhouse view!)
-  trainCutawayGroup: THREE.Group;
+  // 4A / 4B Decoupled Exterior Fortress Train vs Enlarged Cutaway Interior Hall!
+  trainExteriorGroup: THREE.Group;
+  trainInteriorGroup: THREE.Group;
+  fireboxGlowMat: THREE.MeshStandardMaterial;
   interiorLights: THREE.PointLight[];
   // Manual stations (Rear Turret & Front Searchlight)
   turretYawGroup: THREE.Group;
@@ -249,19 +251,21 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
 
   const bounds = { minX: -23.5, maxX: 21.5, minZ: -9.5, maxZ: 20.5 };
   const trackZ = -4.6;
+  // 4B Decoupled Enlarged Interior Bounds:
+  // Width 5.8m (2.34x of 2.48m), Wall Height 3.7m (1.80x of 2.05m), Length 26.4m (1.36x of 19.4m)
   const interiorBounds = {
-    minX: -15.4,
-    maxX: 2.3,
-    minZ: trackZ - 0.92,
-    maxZ: trackZ + 0.92,
-    floorY: 1.08,
+    minX: -19.2,
+    maxX: 6.4,
+    minZ: trackZ - 2.35,
+    maxZ: trackZ + 2.35,
+    floorY: 1.15,
   };
   const poolCenter = { x: -2.6, z: -0.6 };
-  const boardingPoint = { x: -4.4, z: -0.8, radius: 7.4 };
-  const interiorDoorPoint = { x: -4.4, z: trackZ + 0.72, radius: 1.7 };
-  const chimneyTop = { x: 3.7, y: 4.1, z: trackZ };
-  const turretOrigin = { x: -12.9, y: 3.65, z: trackZ };
-  const searchlightOrigin = { x: 2.1, y: 3.65, z: trackZ };
+  const boardingPoint = { x: -4.4, z: -0.8, radius: 7.6 };
+  const interiorDoorPoint = { x: -4.4, z: trackZ + 2.15, radius: 2.1 };
+  const chimneyTop = { x: 3.65, y: 4.55, z: trackZ };
+  const turretOrigin = { x: -12.9, y: 3.92, z: trackZ };
+  const searchlightOrigin = { x: 1.9, y: 3.95, z: trackZ };
   const rearSiegeTarget = { x: -12.9, z: trackZ + 2.5 };
 
   scene.background = new THREE.Color(0x03060c);
@@ -298,28 +302,59 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   floorMesh.receiveShadow = true;
   scene.add(floorMesh);
 
-  const steelDarkMat = track(new THREE.MeshStandardMaterial({ color: 0x1e2936, roughness: 0.62, metalness: 0.62 }));
-  const steelHullMat = track(new THREE.MeshStandardMaterial({ color: 0x2d3b4d, roughness: 0.52, metalness: 0.52 }));
-  const interiorFloorMat = track(new THREE.MeshStandardMaterial({ color: 0x4b3b2e, roughness: 0.78, metalness: 0.14 }));
-  const interiorWallMat = track(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7, metalness: 0.28 }));
-  const trainAccentMat = track(new THREE.MeshStandardMaterial({ color: 0x9c4221, roughness: 0.54, metalness: 0.34 }));
+  const steelDarkMat = track(new THREE.MeshStandardMaterial({ color: 0x222f3f, roughness: 0.54, metalness: 0.62 }));
+  const steelHullMat = track(new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.46, metalness: 0.54 }));
+  const armorPlateMat = track(new THREE.MeshStandardMaterial({ color: 0x4b5f78, roughness: 0.42, metalness: 0.58 }));
+  const rivetSteelMat = track(new THREE.MeshStandardMaterial({ color: 0x94a8be, roughness: 0.34, metalness: 0.82 }));
+  const copperPipeMat = track(new THREE.MeshStandardMaterial({ color: 0xc97b42, roughness: 0.36, metalness: 0.74 }));
+  const bellowsMat = track(new THREE.MeshStandardMaterial({ color: 0x161d28, roughness: 0.86, metalness: 0.22 }));
+  const interiorFloorMat = track(new THREE.MeshStandardMaterial({ color: 0x46382c, roughness: 0.8, metalness: 0.14 }));
+  const catwalkMat = track(new THREE.MeshStandardMaterial({ color: 0x374759, roughness: 0.55, metalness: 0.62 }));
+  const interiorWallMat = track(new THREE.MeshStandardMaterial({ color: 0x2c3a4c, roughness: 0.66, metalness: 0.34 }));
+  const trainAccentMat = track(new THREE.MeshStandardMaterial({ color: 0xa63c22, roughness: 0.46, metalness: 0.38 }));
   const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0x3b4858, roughness: 0.88, metalness: 0.1 }));
   const sleeperMat = track(new THREE.MeshStandardMaterial({ color: 0x2b2420, roughness: 0.92, metalness: 0.08 }));
   const railMat = track(new THREE.MeshStandardMaterial({ color: 0x6b7f95, roughness: 0.36, metalness: 0.82 }));
   const snowBankMat = track(new THREE.MeshStandardMaterial({ color: 0x7e95ad, roughness: 0.94, metalness: 0.02 }));
+  const frostRimMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: new THREE.Color(0x38bdf8),
+      emissiveIntensity: 0.26,
+      roughness: 0.55,
+      metalness: 0.08,
+    }),
+  );
+  const iceCrustMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x93dcf9,
+      emissive: new THREE.Color(0x0ea5e9),
+      emissiveIntensity: 0.48,
+      roughness: 0.2,
+      metalness: 0.18,
+    }),
+  );
+  const fireboxGlowMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffa44d,
+      emissive: new THREE.Color(0xff5214),
+      emissiveIntensity: 3.8,
+      roughness: 0.2,
+    }),
+  );
   const warmWindowMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xffd280,
-      emissive: new THREE.Color(0xff8a24),
-      emissiveIntensity: 2.8,
-      roughness: 0.25,
+      color: 0xffe094,
+      emissive: new THREE.Color(0xff9426),
+      emissiveIntensity: 3.8,
+      roughness: 0.2,
     }),
   );
   const headlampMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xfff5d6,
       emissive: new THREE.Color(0xffc966),
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 3.8,
       roughness: 0.2,
     }),
   );
@@ -356,210 +391,593 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   scene.add(stripe);
 
   // =========================================================================
-  // 3. 3C Cutaway Snow Train (Front Loco + Mid Car + Rear Car + Dollhouse Interior!)
+  // 3A. 4A ARMORED FORTRESS SNOW TRAIN EXTERIOR (甲鐵城概念：純幾何裝甲要塞)
   // =========================================================================
   const trainGroup = new THREE.Group();
   scene.add(trainGroup);
 
-  // Everything inside `trainCutawayGroup` hides automatically when player enters Interior Dollhouse View!
-  const trainCutawayGroup = new THREE.Group();
-  trainGroup.add(trainCutawayGroup);
+  const trainExteriorGroup = new THREE.Group();
+  trainGroup.add(trainExteriorGroup);
 
-  const wheelGeo = track(new THREE.CylinderGeometry(0.42, 0.42, 0.22, 12));
-  const addWheels = (parent: THREE.Group, xs: number[]) => {
+  // Shared micro-detail geometries (zero runtime allocations, super low draw overhead!)
+  const wheelGeo = track(new THREE.CylinderGeometry(0.46, 0.46, 0.24, 12));
+  const hubGeo = track(new THREE.CylinderGeometry(0.18, 0.18, 0.28, 8));
+  const rivetGeo = track(new THREE.BoxGeometry(0.08, 0.08, 0.08));
+  const pipeFlangeGeo = track(new THREE.CylinderGeometry(0.13, 0.13, 0.12, 8));
+  const iceShardSmGeo = track(new THREE.ConeGeometry(0.22, 0.65, 5));
+  const iceShardMdGeo = track(new THREE.ConeGeometry(0.32, 0.95, 5));
+  const shutterBarGeo = track(new THREE.BoxGeometry(1.18, 0.07, 0.08));
+
+  const addFortressWheels = (parent: THREE.Group, xs: number[]) => {
     for (const wx of xs) {
-      for (const wz of [-0.95, 0.95]) {
+      for (const wz of [-1.02, 1.02]) {
         const w = new THREE.Mesh(wheelGeo, steelDarkMat);
         w.rotation.x = Math.PI / 2;
-        w.position.set(wx, 0.46, wz);
+        w.position.set(wx, 0.48, wz);
         w.castShadow = true;
         parent.add(w);
+        const hub = new THREE.Mesh(hubGeo, rivetSteelMat);
+        hub.rotation.x = Math.PI / 2;
+        hub.position.set(wx, 0.48, wz);
+        parent.add(hub);
+      }
+    }
+    // Connecting heavy drive rod on both sides
+    if (xs.length >= 2) {
+      const span = Math.abs(xs[xs.length - 1] - xs[0]);
+      const midX = (xs[0] + xs[xs.length - 1]) / 2;
+      const rodGeo = track(new THREE.BoxGeometry(span, 0.11, 0.08));
+      for (const rz of [-1.18, 1.18]) {
+        const rod = new THREE.Mesh(rodGeo, rivetSteelMat);
+        rod.position.set(midX, 0.48, rz);
+        parent.add(rod);
       }
     }
   };
 
-  // --- Continuous Interior Deck Floor & Back (-Z) Cutaway Wall across all 3 zones ---
-  const interiorDeck = new THREE.Mesh(track(new THREE.BoxGeometry(19.4, 0.16, 2.48)), interiorFloorMat);
-  interiorDeck.position.set(-6.5, 1.0, trackZ);
-  interiorDeck.receiveShadow = true;
-  trainGroup.add(interiorDeck);
-
-  // Zone floor accent strips (前 FRONT: orange-red | 中 MID: cyan | 後 REAR: emerald-gold)
-  const addZoneStrip = (cx: number, width: number, colorHex: number) => {
-    const strip = new THREE.Mesh(
-      track(new THREE.BoxGeometry(width, 0.02, 2.34)),
-      track(new THREE.MeshStandardMaterial({ color: colorHex, emissive: new THREE.Color(colorHex), emissiveIntensity: 0.25, roughness: 0.8 })),
-    );
-    strip.position.set(cx, 1.09, trackZ);
-    trainGroup.add(strip);
+  const addIceCluster = (parent: THREE.Group, x: number, y: number, z: number, scale = 1.0) => {
+    const cg = new THREE.Group();
+    cg.position.set(x, y, z);
+    cg.scale.setScalar(scale);
+    const c1 = new THREE.Mesh(iceShardMdGeo, iceCrustMat);
+    c1.rotation.set(0.28, 0.4, -0.35);
+    c1.position.set(0, 0.25, 0);
+    const c2 = new THREE.Mesh(iceShardSmGeo, iceCrustMat);
+    c2.rotation.set(-0.35, 1.1, 0.45);
+    c2.position.set(0.24, 0.15, 0.16);
+    const c3 = new THREE.Mesh(iceShardSmGeo, frostRimMat);
+    c3.rotation.set(0.42, -0.8, 0.28);
+    c3.position.set(-0.22, 0.12, -0.12);
+    cg.add(c1, c2, c3);
+    parent.add(cg);
   };
-  addZoneStrip(0.55, 3.6, 0x7c2d12);   // 前 FRONT
-  addZoneStrip(-5.6, 6.2, 0x0e4a6b);   // 中 MID
-  addZoneStrip(-12.9, 6.2, 0x14532d);  // 後 REAR
 
-  // Interior boarding mat right at Car 1 doorway
-  const doorMat = new THREE.Mesh(
-    track(new THREE.BoxGeometry(1.4, 0.03, 0.6)),
-    track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: new THREE.Color(0xd97706), emissiveIntensity: 0.65 })),
-  );
-  doorMat.position.set(interiorDoorPoint.x, 1.1, trackZ + 0.85);
-  trainGroup.add(doorMat);
-
-  // Back (-Z) permanent interior bulkhead wall (visible in 45° dollhouse cutaway!)
-  const backWall = new THREE.Mesh(track(new THREE.BoxGeometry(19.2, 2.05, 0.14)), interiorWallMat);
-  backWall.position.set(-6.5, 2.1, trackZ - 1.24);
-  backWall.receiveShadow = true;
-  trainGroup.add(backWall);
-
-  // Low lip along +Z edge so dollhouse floor looks cleanly framed when outer wall hides
-  const frontLip = new THREE.Mesh(track(new THREE.BoxGeometry(19.2, 0.34, 0.14)), steelDarkMat);
-  frontLip.position.set(-6.5, 1.24, trackZ + 1.24);
-  trainGroup.add(frontLip);
-
-  // Rear end bulkhead (-X)
-  const rearBulkhead = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 2.05, 2.55)), interiorWallMat);
-  rearBulkhead.position.set(-16.0, 2.1, trackZ);
-  trainGroup.add(rearBulkhead);
-
-  // --- Locomotive Nose (Boiler, Smokestack, Snowplow, Chassis — Always Visible!) ---
+  // --- Armored Fortress Locomotive (車頭: X = -1.6 .. +6.6) ---
   const loco = new THREE.Group();
   loco.position.set(1.8, 0, trackZ);
 
-  const locoFrame = new THREE.Mesh(track(new THREE.BoxGeometry(6.8, 0.56, 2.6)), steelDarkMat);
-  locoFrame.position.set(0, 0.8, 0);
+  // Heavy lower armored frame + sloped side skirt guards
+  const locoFrame = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, 0.68, 2.86)), steelDarkMat);
+  locoFrame.position.set(0.1, 0.84, 0);
   locoFrame.castShadow = true;
   locoFrame.receiveShadow = true;
   loco.add(locoFrame);
 
-  const boiler = new THREE.Mesh(track(new THREE.CylinderGeometry(0.95, 1.0, 3.5, 14)), steelHullMat);
+  const skirtGeo = track(new THREE.BoxGeometry(6.8, 0.64, 0.16));
+  for (const side of [-1, 1]) {
+    const sk = new THREE.Mesh(skirtGeo, armorPlateMat);
+    sk.position.set(0.1, 0.82, side * 1.48);
+    sk.rotation.x = side * 0.22;
+    sk.castShadow = true;
+    loco.add(sk);
+    // Frosted snow edge along lower skirt
+    const skFrost = new THREE.Mesh(track(new THREE.BoxGeometry(6.5, 0.1, 0.14)), frostRimMat);
+    skFrost.position.set(0.1, 1.12, side * 1.46);
+    loco.add(skFrost);
+  }
+
+  // Massive Cylindrical Iron Boiler + 4 Riveted Steel Hoops!
+  const boiler = new THREE.Mesh(track(new THREE.CylinderGeometry(1.06, 1.12, 4.1, 16)), steelHullMat);
   boiler.rotation.z = Math.PI / 2;
-  boiler.position.set(1.25, 2.05, 0);
+  boiler.position.set(1.35, 2.18, 0);
   boiler.castShadow = true;
   boiler.receiveShadow = true;
   loco.add(boiler);
 
-  const bandGeo = track(new THREE.CylinderGeometry(1.03, 1.03, 0.16, 14));
-  for (const bx of [0.1, 1.2, 2.3]) {
-    const band = new THREE.Mesh(bandGeo, trainAccentMat);
-    band.rotation.z = Math.PI / 2;
-    band.position.set(bx, 2.05, 0);
-    loco.add(band);
+  // Nose boiler armored cap + central star plate
+  const boilerCap = new THREE.Mesh(track(new THREE.CylinderGeometry(0.86, 1.06, 0.42, 16)), steelDarkMat);
+  boilerCap.rotation.z = -Math.PI / 2;
+  boilerCap.position.set(3.55, 2.18, 0);
+  loco.add(boilerCap);
+
+  const ringGeo = track(new THREE.CylinderGeometry(1.16, 1.16, 0.2, 16));
+  for (const rx of [-0.15, 0.9, 1.95, 2.95]) {
+    const ring = new THREE.Mesh(ringGeo, trainAccentMat);
+    ring.rotation.z = Math.PI / 2;
+    ring.position.set(rx, 2.18, 0);
+    loco.add(ring);
+    // 8 metallic rivets studded around each steel boiler hoop!
+    for (let r = 0; r < 8; r++) {
+      const ang = (r / 8) * Math.PI * 2;
+      const stud = new THREE.Mesh(rivetGeo, rivetSteelMat);
+      stud.position.set(rx, 2.18 + Math.sin(ang) * 1.18, Math.cos(ang) * 1.18);
+      loco.add(stud);
+    }
   }
 
-  const stack = new THREE.Mesh(track(new THREE.CylinderGeometry(0.36, 0.28, 1.25, 12)), steelDarkMat);
-  stack.position.set(1.9, 3.25, 0);
-  stack.castShadow = true;
-  loco.add(stack);
+  // Boiler pressure dome + brass safety steam pipes on both flanks
+  const dome = new THREE.Mesh(track(new THREE.CylinderGeometry(0.42, 0.48, 0.52, 12)), armorPlateMat);
+  dome.position.set(0.45, 3.25, 0);
+  dome.castShadow = true;
+  loco.add(dome);
 
-  const stackRim = new THREE.Mesh(track(new THREE.CylinderGeometry(0.44, 0.36, 0.18, 12)), trainAccentMat);
-  stackRim.position.set(1.9, 3.88, 0);
-  loco.add(stackRim);
+  const locoPipeGeo = track(new THREE.CylinderGeometry(0.085, 0.085, 4.4, 8));
+  for (const side of [-1, 1]) {
+    const pipe = new THREE.Mesh(locoPipeGeo, copperPipeMat);
+    pipe.rotation.z = Math.PI / 2;
+    pipe.position.set(1.2, 1.88, side * 1.24);
+    loco.add(pipe);
+    for (const fx of [0.0, 1.4, 2.7]) {
+      const fl = new THREE.Mesh(pipeFlangeGeo, steelDarkMat);
+      fl.rotation.z = Math.PI / 2;
+      fl.position.set(fx, 1.88, side * 1.24);
+      loco.add(fl);
+    }
+  }
 
-  const plow = new THREE.Mesh(track(new THREE.ConeGeometry(1.48, 1.85, 4)), trainAccentMat);
-  plow.rotation.z = -Math.PI / 2;
-  plow.rotation.x = Math.PI / 4;
-  plow.position.set(3.95, 1.05, 0);
-  plow.castShadow = true;
-  loco.add(plow);
+  // Glowing Firebox Louver Vents (爐火通風口發光 — clearly visible on BOTH sides!)
+  const louverFrameGeo = track(new THREE.BoxGeometry(0.44, 0.56, 0.16));
+  const louverGlowGeo = track(new THREE.BoxGeometry(0.32, 0.42, 0.18));
+  for (const side of [-1, 1]) {
+    for (const vx of [-0.55, 0.05, 0.65, 1.25]) {
+      const frame = new THREE.Mesh(louverFrameGeo, steelDarkMat);
+      frame.position.set(vx, 1.48, side * 1.42);
+      const glow = new THREE.Mesh(louverGlowGeo, fireboxGlowMat);
+      glow.position.set(vx, 1.48, side * 1.46);
+      loco.add(frame, glow);
+    }
+  }
 
-  const lampHousing = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.36, 0.45, 12)), steelDarkMat);
+  // Flared Horn Smokestack (喇叭煙囪!)
+  const stackBase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.44, 0.55, 12)), steelDarkMat);
+  stackBase.position.set(1.85, 3.22, 0);
+  const stackNeck = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.32, 0.58, 12)), armorPlateMat);
+  stackNeck.position.set(1.85, 3.72, 0);
+  stackNeck.castShadow = true;
+  const stackBell = new THREE.Mesh(track(new THREE.CylinderGeometry(0.58, 0.3, 0.54, 14)), trainAccentMat);
+  stackBell.position.set(1.85, 4.18, 0);
+  stackBell.castShadow = true;
+  const stackRim = new THREE.Mesh(track(new THREE.CylinderGeometry(0.62, 0.58, 0.12, 14)), copperPipeMat);
+  stackRim.position.set(1.85, 4.46, 0);
+  loco.add(stackBase, stackNeck, stackBell, stackRim);
+
+  // Sloped Armored Ramming Plow / Snow-Cutter Prow (斜面衝角＋排雪鏟!)
+  const prowGroup = new THREE.Group();
+  prowGroup.position.set(3.85, 0, 0);
+  const mainWedge = new THREE.Mesh(track(new THREE.ConeGeometry(1.72, 2.35, 4)), trainAccentMat);
+  mainWedge.rotation.z = -Math.PI / 2;
+  mainWedge.rotation.x = Math.PI / 4;
+  mainWedge.position.set(0.45, 1.12, 0);
+  mainWedge.castShadow = true;
+  prowGroup.add(mainWedge);
+
+  // Heavy angled steel cheek ram blades + serrated central ram horn!
+  const cheekGeo = track(new THREE.BoxGeometry(1.75, 1.28, 0.2));
+  for (const side of [-1, 1]) {
+    const cheek = new THREE.Mesh(cheekGeo, armorPlateMat);
+    cheek.position.set(0.18, 1.08, side * 0.92);
+    cheek.rotation.y = side * -0.44;
+    cheek.rotation.x = side * 0.18;
+    cheek.castShadow = true;
+    prowGroup.add(cheek);
+  }
+  const ramSpine = new THREE.Mesh(track(new THREE.BoxGeometry(2.15, 0.36, 0.26)), rivetSteelMat);
+  ramSpine.position.set(0.65, 1.06, 0);
+  ramSpine.rotation.z = -0.22;
+  ramSpine.castShadow = true;
+  prowGroup.add(ramSpine);
+
+  const upperRamShield = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 1.18, 2.3)), steelDarkMat);
+  upperRamShield.position.set(-0.35, 1.68, 0);
+  upperRamShield.rotation.z = 0.36;
+  prowGroup.add(upperRamShield);
+  loco.add(prowGroup);
+
+  // Prow Heavy Armored Headlamp + Side Floodlights
+  const lampHousing = new THREE.Mesh(track(new THREE.CylinderGeometry(0.38, 0.42, 0.56, 12)), steelDarkMat);
   lampHousing.rotation.z = Math.PI / 2;
-  lampHousing.position.set(2.95, 2.22, 0);
-  loco.add(lampHousing);
-
-  const lampLens = new THREE.Mesh(track(new THREE.CylinderGeometry(0.26, 0.26, 0.08, 12)), headlampMat);
+  lampHousing.position.set(3.45, 2.42, 0);
+  const lampLens = new THREE.Mesh(track(new THREE.CylinderGeometry(0.3, 0.3, 0.08, 12)), headlampMat);
   lampLens.rotation.z = Math.PI / 2;
-  lampLens.position.set(3.18, 2.22, 0);
-  loco.add(lampLens);
+  lampLens.position.set(3.75, 2.42, 0);
+  loco.add(lampHousing, lampLens);
 
-  addWheels(loco, [-2.4, -1.1, 0.4, 1.8]);
-  trainGroup.add(loco);
+  // Armored Cab (Rear of Locomotive) with Upward Arched Roof & Glowing Slotted Visor Windows
+  const cabBody = new THREE.Mesh(track(new THREE.BoxGeometry(3.25, 2.22, 2.86)), steelHullMat);
+  cabBody.position.set(-2.0, 2.22, 0);
+  cabBody.castShadow = true;
+  cabBody.receiveShadow = true;
+  loco.add(cabBody);
 
-  // Locomotive Cab Roof & Near Wall (inside trainCutawayGroup so hidden indoors!)
-  const cabRoof = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.24, 2.95)), trainAccentMat);
-  cabRoof.position.set(-0.2, 3.45, trackZ);
-  cabRoof.castShadow = true;
-  trainCutawayGroup.add(cabRoof);
+  const cabArchRoof = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(1.52, 1.52, 3.42, 14, 1, false, 0, Math.PI)),
+    trainAccentMat,
+  );
+  cabArchRoof.rotation.z = Math.PI / 2;
+  cabArchRoof.scale.set(0.46, 1, 1);
+  cabArchRoof.position.set(-2.0, 3.28, 0);
+  cabArchRoof.castShadow = true;
+  loco.add(cabArchRoof);
 
-  const cabFrontWall = new THREE.Mesh(track(new THREE.BoxGeometry(3.1, 2.1, 0.14)), steelHullMat);
-  cabFrontWall.position.set(-0.2, 2.25, trackZ + 1.32);
-  trainCutawayGroup.add(cabFrontWall);
-  const cabWin = new THREE.Mesh(track(new THREE.BoxGeometry(1.3, 0.72, 0.08)), warmWindowMat);
-  cabWin.position.set(-0.2, 2.45, trackZ + 1.4);
-  trainCutawayGroup.add(cabWin);
+  // Cab armored visor windows with horizontal shutter bar!
+  for (const side of [-1, 1]) {
+    const cabWin = new THREE.Mesh(track(new THREE.BoxGeometry(1.42, 0.54, 0.1)), warmWindowMat);
+    cabWin.position.set(-2.0, 2.52, side * 1.46);
+    const bar = new THREE.Mesh(shutterBarGeo, steelDarkMat);
+    bar.position.set(-2.0, 2.52, side * 1.52);
+    const visor = new THREE.Mesh(track(new THREE.BoxGeometry(1.58, 0.14, 0.28)), armorPlateMat);
+    visor.position.set(-2.0, 2.86, side * 1.52);
+    loco.add(cabWin, bar, visor);
+  }
 
-  // --- Chassis + Wheels + Cutaway Roof & Near Walls for Car 1 (Mid) & Car 2 (Rear) ---
+  // Hull Ice Crystals & Frost Encrustation on Locomotive!
+  addIceCluster(loco, 3.45, 0.55, 1.35, 1.15);
+  addIceCluster(loco, 3.45, 0.55, -1.35, 1.0);
+  addIceCluster(loco, 0.9, 3.15, 1.05, 0.82);
+  addIceCluster(loco, -2.9, 3.48, 1.28, 0.78);
+
+  addFortressWheels(loco, [-2.7, -1.35, 0.35, 1.75]);
+  trainExteriorGroup.add(loco);
+
+  // --- Accordion Bellows Couplers (風琴連接處 between Loco<->Mid and Mid<->Rear!) ---
+  const bellowsRibGeo = track(new THREE.BoxGeometry(0.16, 2.35, 2.48));
+  const bellowsCoreGeo = track(new THREE.BoxGeometry(1.05, 2.15, 2.25));
+  for (const bx of [-2.05, -9.25]) {
+    const bg = new THREE.Group();
+    bg.position.set(bx, 2.15, trackZ);
+    bg.add(new THREE.Mesh(bellowsCoreGeo, bellowsMat));
+    for (let r = -2; r <= 2; r++) {
+      const rib = new THREE.Mesh(bellowsRibGeo, r % 2 === 0 ? steelDarkMat : bellowsMat);
+      rib.position.x = r * 0.21;
+      rib.castShadow = true;
+      bg.add(rib);
+    }
+    addIceCluster(bg, 0, -1.15, 1.22, 0.75);
+    trainExteriorGroup.add(bg);
+  }
+
+  // --- Armored Fortress Carriages (中車廂 X=-5.6 & 後車廂 X=-12.9) ---
+  const carArchRoofGeo = track(new THREE.CylinderGeometry(1.5, 1.5, 6.56, 14, 1, false, 0, Math.PI));
+  const carSpineGeo = track(new THREE.BoxGeometry(6.48, 0.2, 0.44));
+  const carPilasterGeo = track(new THREE.BoxGeometry(0.24, 2.32, 3.02));
+  const carSteamPipeGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 6.1, 8));
+  const carSlitWinGeo = track(new THREE.BoxGeometry(1.16, 0.42, 0.1));
+  const carFrostEaveGeo = track(new THREE.BoxGeometry(6.55, 0.11, 0.22));
+  const carArmorSkirtGeo = track(new THREE.BoxGeometry(6.52, 0.68, 0.18));
+
   for (const [cx, isBoardingCar] of [[-5.6, true], [-12.9, false]] as Array<[number, boolean]>) {
-    const carBase = new THREE.Group();
-    carBase.position.set(cx, 0, trackZ);
-    const chassis = new THREE.Mesh(track(new THREE.BoxGeometry(6.5, 0.48, 2.55)), steelDarkMat);
-    chassis.position.set(0, 0.76, 0);
+    const car = new THREE.Group();
+    car.position.set(cx, 0, trackZ);
+
+    // Armored undercarriage chassis + sloped lower skirts
+    const chassis = new THREE.Mesh(track(new THREE.BoxGeometry(6.6, 0.56, 2.74)), steelDarkMat);
+    chassis.position.set(0, 0.78, 0);
     chassis.castShadow = true;
     chassis.receiveShadow = true;
-    carBase.add(chassis);
-    addWheels(carBase, [-2.2, -1.2, 1.2, 2.2]);
-    trainGroup.add(carBase);
+    car.add(chassis);
 
-    // Roof + Near (+Z) wall go into trainCutawayGroup so entering the train hides them cleanly!
-    const roof = new THREE.Mesh(track(new THREE.BoxGeometry(6.4, 0.24, 2.86)), trainAccentMat);
-    roof.position.set(cx, 3.22, trackZ);
-    roof.castShadow = true;
-    trainCutawayGroup.add(roof);
+    // Main armored fortress hull
+    const hull = new THREE.Mesh(track(new THREE.BoxGeometry(6.44, 2.15, 2.8)), steelHullMat);
+    hull.position.set(0, 2.14, 0);
+    hull.castShadow = true;
+    hull.receiveShadow = true;
+    car.add(hull);
 
-    const nearWall = new THREE.Mesh(track(new THREE.BoxGeometry(6.3, 1.98, 0.14)), steelHullMat);
-    nearWall.position.set(cx, 2.12, trackZ + 1.32);
-    nearWall.castShadow = true;
-    trainCutawayGroup.add(nearWall);
+    // Curved Arched Fortress Roof (弧形車頂 facing straight UP +Y!) + raised spine + frost eaves!
+    const archRoof = new THREE.Mesh(carArchRoofGeo, trainAccentMat);
+    archRoof.rotation.z = Math.PI / 2;
+    archRoof.scale.set(0.46, 1, 1);
+    archRoof.position.set(0, 3.2, 0);
+    archRoof.castShadow = true;
+    car.add(archRoof);
 
-    for (const wx of [-1.9, 0, 1.9]) {
-      const win = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 0.68, 0.08)), warmWindowMat);
-      win.position.set(cx + wx, 2.28, trackZ + 1.4);
-      trainCutawayGroup.add(win);
+    const roofSpine = new THREE.Mesh(carSpineGeo, steelDarkMat);
+    roofSpine.position.set(0, 3.9, 0);
+    car.add(roofSpine);
+
+    // Vertical armored rib pilasters + rivets along both flanks
+    for (const px of [-2.85, -1.0, 1.0, 2.85]) {
+      const pilaster = new THREE.Mesh(carPilasterGeo, armorPlateMat);
+      pilaster.position.set(px, 2.14, 0);
+      pilaster.castShadow = true;
+      car.add(pilaster);
+      for (const side of [-1, 1]) {
+        for (const ry of [1.35, 2.15, 2.95]) {
+          const rv = new THREE.Mesh(rivetGeo, rivetSteelMat);
+          rv.position.set(px, ry, side * 1.54);
+          car.add(rv);
+        }
+      }
+    }
+
+    // Sloped side armor skirts + exposed copper steam pipes + frost eaves!
+    for (const side of [-1, 1]) {
+      const sk = new THREE.Mesh(carArmorSkirtGeo, armorPlateMat);
+      sk.position.set(0, 0.94, side * 1.46);
+      sk.rotation.x = side * 0.18;
+      sk.castShadow = true;
+      car.add(sk);
+
+      const pipe = new THREE.Mesh(carSteamPipeGeo, copperPipeMat);
+      pipe.rotation.z = Math.PI / 2;
+      pipe.position.set(0, 1.42, side * 1.52);
+      car.add(pipe);
+
+      const frostEave = new THREE.Mesh(carFrostEaveGeo, frostRimMat);
+      frostEave.position.set(0, 3.24, side * 1.46);
+      car.add(frostEave);
+
+      // Recessed Armored Window Slits with Warm Molten Glow (裝甲窗縫暖光!)
+      for (const wx of [-1.92, 0, 1.92]) {
+        const slit = new THREE.Mesh(carSlitWinGeo, warmWindowMat);
+        slit.position.set(wx, 2.42, side * 1.46);
+        const bar = new THREE.Mesh(shutterBarGeo, steelDarkMat);
+        bar.position.set(wx, 2.42, side * 1.52);
+        const hood = new THREE.Mesh(track(new THREE.BoxGeometry(1.26, 0.12, 0.24)), armorPlateMat);
+        hood.position.set(wx, 2.68, side * 1.5);
+        car.add(slit, bar, hood);
+      }
     }
 
     if (isBoardingCar) {
-      const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(1.32, 1.65, 0.14)), steelDarkMat);
-      doorFrame.position.set(cx + 1.2, 1.72, trackZ + 1.38);
-      trainCutawayGroup.add(doorFrame);
-      const doorLight = new THREE.Mesh(track(new THREE.BoxGeometry(1.0, 1.4, 0.08)), warmWindowMat);
-      doorLight.position.set(cx + 1.2, 1.72, trackZ + 1.44);
-      trainCutawayGroup.add(doorLight);
+      const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(1.42, 1.78, 0.2)), steelDarkMat);
+      doorFrame.position.set(1.2, 1.78, 1.45);
+      const doorLight = new THREE.Mesh(track(new THREE.BoxGeometry(1.06, 1.45, 0.1)), warmWindowMat);
+      doorLight.position.set(1.2, 1.78, 1.52);
+      car.add(doorFrame, doorLight);
+    }
+
+    // Ice crystal clusters clinging to armored carriage hull!
+    addIceCluster(car, -2.5, 0.65, 1.48, 0.95);
+    addIceCluster(car, 2.3, 3.28, 1.38, 0.78);
+    addIceCluster(car, -0.4, 3.32, -1.36, 0.85);
+
+    addFortressWheels(car, [-2.25, -1.25, 1.25, 2.25]);
+    trainExteriorGroup.add(car);
+  }
+
+  // --- Rear Car Manual Twin-Barrel Armored Turret (on trainExteriorGroup!) ---
+  const turretLedMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x22c55e,
+      emissive: new THREE.Color(0x16a34a),
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    }),
+  );
+  const turretMount = new THREE.Group();
+  turretMount.position.set(turretOrigin.x, 3.72, trackZ);
+  const turretPedestal = new THREE.Mesh(track(new THREE.CylinderGeometry(0.68, 0.84, 0.44, 12)), steelDarkMat);
+  turretPedestal.position.y = 0.22;
+  turretMount.add(turretPedestal);
+
+  const turretYawGroup = new THREE.Group();
+  turretYawGroup.position.y = 0.56;
+  const turretHead = new THREE.Mesh(track(new THREE.BoxGeometry(1.02, 0.58, 1.04)), armorPlateMat);
+  turretHead.castShadow = true;
+  turretYawGroup.add(turretHead);
+  const barrelGeo = track(new THREE.CylinderGeometry(0.08, 0.095, 1.48, 8));
+  for (const bx of [-0.24, 0.24]) {
+    const barrel = new THREE.Mesh(barrelGeo, steelDarkMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(bx, 0.05, 0.94);
+    turretYawGroup.add(barrel);
+  }
+  const turretLed = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 10, 8)), turretLedMat);
+  turretLed.position.set(0, 0.38, -0.15);
+  turretYawGroup.add(turretLed);
+
+  const turretMuzzleMesh = new THREE.Mesh(
+    track(new THREE.SphereGeometry(0.26, 8, 8)),
+    track(new THREE.MeshBasicMaterial({ color: 0xfef08a })),
+  );
+  turretMuzzleMesh.position.set(0, 0.05, 1.72);
+  turretMuzzleMesh.visible = false;
+  turretYawGroup.add(turretMuzzleMesh);
+  turretMount.add(turretYawGroup);
+  trainExteriorGroup.add(turretMount);
+
+  // --- Front Locomotive Manual Armored Searchlight (on trainExteriorGroup!) ---
+  const searchlightYawGroup = new THREE.Group();
+  searchlightYawGroup.position.set(searchlightOrigin.x, searchlightOrigin.y, trackZ);
+  const slBase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.42, 0.3, 10)), steelDarkMat);
+  slBase.position.y = -0.22;
+  const slHousing = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.38, 0.72, 10)), armorPlateMat);
+  slHousing.rotation.x = Math.PI / 2;
+  const slLens = new THREE.Mesh(track(new THREE.CylinderGeometry(0.27, 0.27, 0.08, 10)), headlampMat);
+  slLens.rotation.x = Math.PI / 2;
+  slLens.position.z = 0.38;
+  searchlightYawGroup.add(slBase, slHousing, slLens);
+  trainExteriorGroup.add(searchlightYawGroup);
+
+  const searchlightSpot = new THREE.SpotLight(0xfff4d6, 0, cfg.searchlightDistance, Math.PI / 6.5, 0.42, 1.2);
+  searchlightSpot.position.set(searchlightOrigin.x, searchlightOrigin.y, trackZ);
+  searchlightSpot.target.position.set(searchlightOrigin.x, 0, trackZ + 12);
+  searchlightSpot.castShadow = false;
+  scene.add(searchlightSpot);
+  scene.add(searchlightSpot.target);
+
+  colliders.push({
+    id: 'snow_train',
+    minX: -16.4,
+    maxX: 6.5,
+    minZ: trackZ - 1.65,
+    maxZ: trackZ + 1.65,
+    blocksBullets: true,
+  });
+
+  // =========================================================================
+  // 3B. 4B DECOUPLED ENLARGED CUTAWAY INTERIOR HALL (2.34x W · 1.8x H · 1.36x L!)
+  // =========================================================================
+  const trainInteriorGroup = new THREE.Group();
+  trainInteriorGroup.visible = false; // Decoupled: shown ONLY when inside interior cutaway!
+  scene.add(trainInteriorGroup);
+
+  const intLen = 26.8;
+  const intW = 5.8;
+  const intH = 3.7;
+  const intCenterX = -6.4;
+
+  // Heavy armored plinth foundation beneath enlarged cabin deck
+  const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(intLen + 0.6, 0.88, intW + 0.4)), steelDarkMat);
+  plinth.position.set(intCenterX, 0.66, trackZ);
+  plinth.receiveShadow = true;
+  trainInteriorGroup.add(plinth);
+
+  // Spacious timber + riveted steel floor deck (5.8m wide!)
+  const interiorDeck = new THREE.Mesh(track(new THREE.BoxGeometry(intLen, 0.16, intW)), interiorFloorMat);
+  interiorDeck.position.set(intCenterX, interiorBounds.floorY - 0.08, trackZ);
+  interiorDeck.receiveShadow = true;
+  trainInteriorGroup.add(interiorDeck);
+
+  // Wide central double-lane steel-grate aisle (2.1m clear walkway for 2+ people side-by-side!)
+  const centralAisle = new THREE.Mesh(track(new THREE.BoxGeometry(intLen - 1.0, 0.025, 2.05)), catwalkMat);
+  centralAisle.position.set(intCenterX, interiorBounds.floorY + 0.015, trackZ);
+  centralAisle.receiveShadow = true;
+  trainInteriorGroup.add(centralAisle);
+
+  // Yellow safety border rails framing the wide double-lane aisle
+  const aisleLineGeo = track(new THREE.BoxGeometry(intLen - 1.2, 0.03, 0.09));
+  for (const side of [-1, 1]) {
+    const line = new THREE.Mesh(aisleLineGeo, stripeMat);
+    line.position.set(intCenterX, interiorBounds.floorY + 0.022, trackZ + side * 1.02);
+    trainInteriorGroup.add(line);
+  }
+
+  // Front / Mid / Rear colored floor zone carpets on North & South equipment bays!
+  const addEnlargedZoneStrip = (cx: number, width: number, colorHex: number) => {
+    const zMat = track(
+      new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: new THREE.Color(colorHex),
+        emissiveIntensity: 0.24,
+        roughness: 0.82,
+      }),
+    );
+    for (const side of [-1, 1]) {
+      const bay = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.02, 1.65)), zMat);
+      bay.position.set(cx, interiorBounds.floorY + 0.012, trackZ + side * 1.92);
+      trainInteriorGroup.add(bay);
+    }
+  };
+  addEnlargedZoneStrip(3.6, 5.8, 0x9a3412);    // 前 FRONT
+  addEnlargedZoneStrip(-4.4, 9.6, 0x0e4a6b);   // 中 MID
+  addEnlargedZoneStrip(-14.6, 10.0, 0x14532d); // 後 REAR
+
+  // Airlock boarding mat on South (+Z) Mid Car doorway
+  const doorMat = new THREE.Mesh(
+    track(new THREE.BoxGeometry(2.1, 0.04, 0.85)),
+    track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: new THREE.Color(0xd97706), emissiveIntensity: 0.72 })),
+  );
+  doorMat.position.set(interiorDoorPoint.x, interiorBounds.floorY + 0.02, trackZ + 2.38);
+  trainInteriorGroup.add(doorMat);
+
+  // Tall 3.7m Back (-Z) Armored Cutaway Wall + Rib Arches + Exposed Interior Steam Pipes + Wall Lamps!
+  const backWall = new THREE.Mesh(track(new THREE.BoxGeometry(intLen, intH, 0.24)), interiorWallMat);
+  backWall.position.set(intCenterX, interiorBounds.floorY + intH / 2, trackZ - intW / 2 - 0.1);
+  backWall.receiveShadow = true;
+  trainInteriorGroup.add(backWall);
+
+  // Heavy structural cutaway ceiling ribs arcing forward from the tall back wall
+  const ribVGeo = track(new THREE.BoxGeometry(0.32, intH, 0.34));
+  const ribTopGeo = track(new THREE.BoxGeometry(0.32, 0.28, 1.55));
+  const wallLampGeo = track(new THREE.BoxGeometry(0.7, 0.24, 0.16));
+  for (let rx = -18.8; rx <= 6.2; rx += 4.2) {
+    const rv = new THREE.Mesh(ribVGeo, armorPlateMat);
+    rv.position.set(rx, interiorBounds.floorY + intH / 2, trackZ - intW / 2 + 0.08);
+    const rt = new THREE.Mesh(ribTopGeo, trainAccentMat);
+    rt.position.set(rx, interiorBounds.floorY + intH - 0.12, trackZ - intW / 2 + 0.75);
+    trainInteriorGroup.add(rv, rt);
+
+    // Glowing armored sconce between ribs
+    if (rx < 5) {
+      const lamp = new THREE.Mesh(wallLampGeo, warmWindowMat);
+      lamp.position.set(rx + 2.1, interiorBounds.floorY + intH - 0.75, trackZ - intW / 2 + 0.08);
+      trainInteriorGroup.add(lamp);
     }
   }
 
-  // --- Automatic Interior Lights (Warm Yellow normally, Pulsing Red Alarm during Siege!) ---
-  for (const ix of [0.2, -5.6, -12.9]) {
-    const il = new THREE.PointLight(0xffcf7a, 14, 9.5, 1.6);
-    il.position.set(ix, 2.85, trackZ);
+  // Interior overhead brass steam conduit running full length along back wall
+  const intPipe = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.11, intLen - 0.8, 8)), copperPipeMat);
+  intPipe.rotation.z = Math.PI / 2;
+  intPipe.position.set(intCenterX, interiorBounds.floorY + intH - 0.35, trackZ - intW / 2 + 0.22);
+  trainInteriorGroup.add(intPipe);
+
+  // Open archway zone bulkheads (between Front/Mid at X=+0.5 and Mid/Rear at X=-9.5) leaving wide 2.4m central doorway!
+  const sideBulkGeo = track(new THREE.BoxGeometry(0.28, intH, 1.68));
+  const lintelGeo = track(new THREE.BoxGeometry(0.32, 0.65, intW));
+  for (const bx of [0.5, -9.5]) {
+    for (const side of [-1, 1]) {
+      const sb = new THREE.Mesh(sideBulkGeo, armorPlateMat);
+      sb.position.set(bx, interiorBounds.floorY + intH / 2, trackZ + side * (intW / 2 - 0.84));
+      trainInteriorGroup.add(sb);
+    }
+    const lintel = new THREE.Mesh(lintelGeo, trainAccentMat);
+    lintel.position.set(bx, interiorBounds.floorY + intH - 0.32, trackZ);
+    trainInteriorGroup.add(lintel);
+  }
+
+  // Front (+X) Locomotive Furnace Bulkhead with Glowing Firebox Boiler Core + Rear (-X) End Wall!
+  const frontBulkhead = new THREE.Mesh(track(new THREE.BoxGeometry(0.3, intH, intW)), armorPlateMat);
+  frontBulkhead.position.set(intCenterX + intLen / 2, interiorBounds.floorY + intH / 2, trackZ);
+  trainInteriorGroup.add(frontBulkhead);
+  const indoorFurnaceCore = new THREE.Mesh(track(new THREE.CylinderGeometry(0.95, 1.05, 0.7, 14)), fireboxGlowMat);
+  indoorFurnaceCore.rotation.z = Math.PI / 2;
+  indoorFurnaceCore.position.set(intCenterX + intLen / 2 - 0.32, interiorBounds.floorY + 1.45, trackZ);
+  trainInteriorGroup.add(indoorFurnaceCore);
+
+  const rearBulkhead = new THREE.Mesh(track(new THREE.BoxGeometry(0.3, intH, intW)), interiorWallMat);
+  rearBulkhead.position.set(intCenterX - intLen / 2, interiorBounds.floorY + intH / 2, trackZ);
+  trainInteriorGroup.add(rearBulkhead);
+
+  // Low cutaway lip along +Z edge so 45° dollhouse view is unobstructed
+  const frontLip = new THREE.Mesh(track(new THREE.BoxGeometry(intLen, 0.42, 0.2)), steelDarkMat);
+  frontLip.position.set(intCenterX, interiorBounds.floorY + 0.21, trackZ + intW / 2 + 0.06);
+  trainInteriorGroup.add(frontLip);
+
+  // Automatic Interior Lights (Warm Yellow normally, Pulsing Red Alarm during Siege!)
+  for (const ix of [3.5, -4.4, -14.5]) {
+    const il = new THREE.PointLight(0xffcf7a, 24, 15.5, 1.5);
+    il.position.set(ix, interiorBounds.floorY + 3.25, trackZ);
     il.castShadow = false;
-    trainGroup.add(il);
+    trainInteriorGroup.add(il);
     interiorLights.push(il);
   }
 
   // =========================================================================
-  // 3B/3C. Five Interior Equipment Slots across Front(1) / Mid(2) / Rear(2)
+  // 3C. Five Staggered Interior Equipment Slots (錯位擺放 across North/South Bays!)
   // =========================================================================
   const slotSpecs: Array<{ id: string; zone: CarriageZone; x: number; z: number; defaultDevice: InteriorDeviceType }> = [
-    { id: 'slot_front', zone: 'front', x: 0.4, z: trackZ - 0.55, defaultDevice: 'searchlight' },
-    { id: 'slot_mid_1', zone: 'mid', x: -4.2, z: trackZ - 0.55, defaultDevice: 'thaw' },
-    { id: 'slot_mid_2', zone: 'mid', x: -7.1, z: trackZ - 0.55, defaultDevice: 'processor' },
-    { id: 'slot_rear_1', zone: 'rear', x: -11.6, z: trackZ - 0.55, defaultDevice: 'turret' },
-    { id: 'slot_rear_2', zone: 'rear', x: -14.3, z: trackZ - 0.55, defaultDevice: 'empty' },
+    { id: 'slot_front', zone: 'front', x: 3.6, z: trackZ - 1.68, defaultDevice: 'searchlight' },
+    { id: 'slot_mid_1', zone: 'mid', x: -2.0, z: trackZ - 1.68, defaultDevice: 'thaw' },
+    { id: 'slot_mid_2', zone: 'mid', x: -6.8, z: trackZ + 1.65, defaultDevice: 'processor' },
+    { id: 'slot_rear_1', zone: 'rear', x: -12.4, z: trackZ - 1.68, defaultDevice: 'turret' },
+    { id: 'slot_rear_2', zone: 'rear', x: -16.8, z: trackZ + 1.65, defaultDevice: 'empty' },
   ];
 
-  // Shared slot device geometries (ZERO dynamic new Geometry when switching installed devices!)
-  const padGeo = track(new THREE.BoxGeometry(1.5, 0.08, 1.05));
-  const ledGeo = track(new THREE.SphereGeometry(0.14, 10, 8));
-  const boxMdGeo = track(new THREE.BoxGeometry(1.05, 0.9, 0.78));
-  const cylMdGeo = track(new THREE.CylinderGeometry(0.36, 0.42, 0.95, 10));
-  const medCrossHGeo = track(new THREE.BoxGeometry(0.45, 0.14, 0.08));
-  const medCrossVGeo = track(new THREE.BoxGeometry(0.14, 0.45, 0.08));
+  // Enlarged 1.45x shared slot device geometries (ZERO dynamic new Geometry when switching!)
+  const padGeo = track(new THREE.BoxGeometry(2.35, 0.1, 1.52));
+  const ledGeo = track(new THREE.SphereGeometry(0.18, 10, 8));
+  const boxMdGeo = track(new THREE.BoxGeometry(1.52, 1.32, 1.12));
+  const cylMdGeo = track(new THREE.CylinderGeometry(0.54, 0.62, 1.42, 12));
+  const medCrossHGeo = track(new THREE.BoxGeometry(0.64, 0.18, 0.1));
+  const medCrossVGeo = track(new THREE.BoxGeometry(0.18, 0.64, 0.1));
 
-  const matCyan = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: new THREE.Color(0x0369a1), emissiveIntensity: 0.6 }));
-  const matAmber = track(new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: new THREE.Color(0xb45309), emissiveIntensity: 0.55 }));
-  const matMed = track(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: new THREE.Color(0x059669), emissiveIntensity: 0.6 }));
-  const matHeat = track(new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: new THREE.Color(0xea580c), emissiveIntensity: 1.2 }));
-  const matStore = track(new THREE.MeshStandardMaterial({ color: 0x8b5cf6, emissive: new THREE.Color(0x6d28d9), emissiveIntensity: 0.5 }));
+  const matCyan = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: new THREE.Color(0x0369a1), emissiveIntensity: 0.65 }));
+  const matAmber = track(new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: new THREE.Color(0xb45309), emissiveIntensity: 0.6 }));
+  const matMed = track(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: new THREE.Color(0x059669), emissiveIntensity: 0.65 }));
+  const matHeat = track(new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: new THREE.Color(0xea580c), emissiveIntensity: 1.3 }));
+  const matStore = track(new THREE.MeshStandardMaterial({ color: 0x8b5cf6, emissive: new THREE.Color(0x6d28d9), emissiveIntensity: 0.6 }));
 
   for (const sp of slotSpecs) {
     const sg = new THREE.Group();
@@ -568,67 +986,74 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     const padMat = track(
       new THREE.MeshStandardMaterial({
         color: sp.zone === 'front' ? 0x9a3412 : sp.zone === 'mid' ? 0x075985 : 0x166534,
-        roughness: 0.65,
-        metalness: 0.35,
+        roughness: 0.6,
+        metalness: 0.4,
       }),
     );
     const pad = new THREE.Mesh(padGeo, padMat);
-    pad.position.y = 0.04;
+    pad.position.y = 0.05;
     sg.add(pad);
 
     const ledMat = track(
       new THREE.MeshStandardMaterial({
         color: 0x22c55e,
         emissive: new THREE.Color(0x22c55e),
-        emissiveIntensity: 1.5,
+        emissiveIntensity: 1.6,
       }),
     );
     const led = new THREE.Mesh(ledGeo, ledMat);
-    led.position.set(0.55, 1.15, 0.35);
+    led.position.set(0.88, 1.65, 0.45);
     sg.add(led);
 
-    // Pre-build one miniature procedural 3D model per device type inside each slot (toggle .visible!)
     const makeDevGroup = (type: Exclude<InteriorDeviceType, 'empty'>): THREE.Group => {
       const g = new THREE.Group();
       if (type === 'thaw') {
         const tank = new THREE.Mesh(cylMdGeo, matCyan);
-        tank.position.y = 0.54;
-        g.add(tank);
+        tank.position.y = 0.78;
+        const cap = new THREE.Mesh(track(new THREE.CylinderGeometry(0.66, 0.66, 0.16, 12)), steelDarkMat);
+        cap.position.y = 1.5;
+        g.add(tank, cap);
       } else if (type === 'processor') {
         const press = new THREE.Mesh(boxMdGeo, matAmber);
-        press.position.y = 0.52;
-        g.add(press);
+        press.position.y = 0.74;
+        const pipe = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.14, 1.5, 8)), copperPipeMat);
+        pipe.position.set(0.55, 0.9, -0.3);
+        g.add(press, pipe);
       } else if (type === 'turret') {
         const consoleBox = new THREE.Mesh(boxMdGeo, steelDarkMat);
-        consoleBox.position.y = 0.48;
+        consoleBox.position.y = 0.68;
         const barrelMini = new THREE.Mesh(cylMdGeo, trainAccentMat);
         barrelMini.rotation.x = Math.PI / 2;
         barrelMini.scale.set(0.45, 0.85, 0.45);
-        barrelMini.position.set(0, 0.92, 0.2);
+        barrelMini.position.set(0, 1.38, 0.25);
         g.add(consoleBox, barrelMini);
       } else if (type === 'medbay') {
         const bed = new THREE.Mesh(boxMdGeo, matMed);
-        bed.position.y = 0.45;
+        bed.position.y = 0.64;
         const ch = new THREE.Mesh(medCrossHGeo, headlampMat);
-        ch.position.set(0, 0.56, 0.42);
+        ch.position.set(0, 0.82, 0.58);
         const cv = new THREE.Mesh(medCrossVGeo, headlampMat);
-        cv.position.set(0, 0.56, 0.42);
+        cv.position.set(0, 0.82, 0.58);
         g.add(bed, ch, cv);
       } else if (type === 'searchlight') {
-        const desk = new THREE.Mesh(boxMdGeo, steelHullMat);
-        desk.position.y = 0.46;
+        const desk = new THREE.Mesh(boxMdGeo, armorPlateMat);
+        desk.position.y = 0.66;
         const lamp = new THREE.Mesh(cylMdGeo, headlampMat);
-        lamp.scale.set(0.6, 0.5, 0.6);
-        lamp.position.y = 0.98;
+        lamp.scale.set(0.62, 0.5, 0.62);
+        lamp.position.y = 1.44;
         g.add(desk, lamp);
       } else if (type === 'storage') {
         const rack = new THREE.Mesh(boxMdGeo, matStore);
-        rack.position.y = 0.56;
-        g.add(rack);
+        rack.position.y = 0.78;
+        const frame = new THREE.Mesh(track(new THREE.BoxGeometry(1.62, 0.16, 1.2)), rivetSteelMat);
+        frame.position.y = 1.46;
+        g.add(rack, frame);
       } else if (type === 'heater') {
         const stove = new THREE.Mesh(cylMdGeo, matHeat);
-        stove.position.y = 0.56;
-        g.add(stove);
+        stove.position.y = 0.78;
+        const flue = new THREE.Mesh(track(new THREE.CylinderGeometry(0.22, 0.24, 1.4, 8)), copperPipeMat);
+        flue.position.y = 1.95;
+        g.add(stove, flue);
       }
       g.visible = sp.defaultDevice === type;
       sg.add(g);
@@ -645,7 +1070,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
       heater: makeDevGroup('heater'),
     };
 
-    trainGroup.add(sg);
+    trainInteriorGroup.add(sg);
     interiorSlots.push({
       id: sp.id,
       zone: sp.zone,
@@ -658,74 +1083,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
       modelGroups,
     });
   }
-
-  // --- Rear Car Manual Twin-Barrel Turret (X = -12.9, Y = 3.3, Z = trackZ) ---
-  const turretLedMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      emissive: new THREE.Color(0x16a34a),
-      emissiveIntensity: 1.4,
-      roughness: 0.25,
-    }),
-  );
-  const turretMount = new THREE.Group();
-  turretMount.position.set(turretOrigin.x, 3.28, trackZ);
-  const turretPedestal = new THREE.Mesh(track(new THREE.CylinderGeometry(0.62, 0.78, 0.42, 12)), steelDarkMat);
-  turretPedestal.position.y = 0.21;
-  turretMount.add(turretPedestal);
-
-  const turretYawGroup = new THREE.Group();
-  turretYawGroup.position.y = 0.56;
-  const turretHead = new THREE.Mesh(track(new THREE.BoxGeometry(0.92, 0.52, 0.96)), steelHullMat);
-  turretHead.castShadow = true;
-  turretYawGroup.add(turretHead);
-  const barrelGeo = track(new THREE.CylinderGeometry(0.075, 0.085, 1.35, 8));
-  for (const bx of [-0.22, 0.22]) {
-    const barrel = new THREE.Mesh(barrelGeo, steelDarkMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(bx, 0.04, 0.88);
-    turretYawGroup.add(barrel);
-  }
-  const turretLed = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 10, 8)), turretLedMat);
-  turretLed.position.set(0, 0.36, -0.15);
-  turretYawGroup.add(turretLed);
-
-  const turretMuzzleMesh = new THREE.Mesh(
-    track(new THREE.SphereGeometry(0.24, 8, 8)),
-    track(new THREE.MeshBasicMaterial({ color: 0xfef08a })),
-  );
-  turretMuzzleMesh.position.set(0, 0.04, 1.62);
-  turretMuzzleMesh.visible = false;
-  turretYawGroup.add(turretMuzzleMesh);
-  turretMount.add(turretYawGroup);
-  trainGroup.add(turretMount);
-
-  // --- Front Locomotive Manual Searchlight Station (X = +2.1, Y = 3.55, Z = trackZ) ---
-  const searchlightYawGroup = new THREE.Group();
-  searchlightYawGroup.position.set(searchlightOrigin.x, searchlightOrigin.y, trackZ);
-  const slHousing = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.34, 0.65, 10)), steelDarkMat);
-  slHousing.rotation.x = Math.PI / 2;
-  const slLens = new THREE.Mesh(track(new THREE.CylinderGeometry(0.24, 0.24, 0.08, 10)), headlampMat);
-  slLens.rotation.x = Math.PI / 2;
-  slLens.position.z = 0.34;
-  searchlightYawGroup.add(slHousing, slLens);
-  trainGroup.add(searchlightYawGroup);
-
-  const searchlightSpot = new THREE.SpotLight(0xfff4d6, 0, cfg.searchlightDistance, Math.PI / 6.5, 0.42, 1.2);
-  searchlightSpot.position.set(searchlightOrigin.x, searchlightOrigin.y, trackZ);
-  searchlightSpot.target.position.set(searchlightOrigin.x, 0, trackZ + 12);
-  searchlightSpot.castShadow = false;
-  scene.add(searchlightSpot);
-  scene.add(searchlightSpot.target);
-
-  colliders.push({
-    id: 'snow_train',
-    minX: -16.4,
-    maxX: 6.4,
-    minZ: trackZ - 1.55,
-    maxZ: trackZ + 1.55,
-    blocksBullets: true,
-  });
 
   // =========================================================================
   // 4. Warm Orange Light Pool + Train Headlight
@@ -1274,7 +1631,9 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     wolves,
     stalker,
     interiorSlots,
-    trainCutawayGroup,
+    trainExteriorGroup,
+    trainInteriorGroup,
+    fireboxGlowMat,
     interiorLights,
     turretYawGroup,
     turretMuzzleMesh,
