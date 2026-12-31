@@ -1,4 +1,4 @@
-/* Strictly isolated styles for ?mode=3d Snow Train Prototype Pack #1 */
+/* Strictly isolated styles for ?mode=3d Snow Train Pack #3 (3A Icon HUD + 3B Ecology + 3C Cutaway Interior) */
 
 .p3d-root {
   position: relative;
@@ -29,13 +29,70 @@
   height: 100%;
 }
 
-/* World-projected floating damage popups & beast alert bubbles */
+/* 3A Diegetic Frost Border (Body Temperature = Screen Edge Frosting!) */
+.p3d-frost-border {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+  opacity: 0;
+  box-shadow:
+    inset 0 0 90px rgba(125, 211, 252, 0.88),
+    inset 0 0 22px rgba(224, 242, 254, 0.95);
+  background:
+    radial-gradient(ellipse at center, transparent 54%, rgba(14, 60, 102, 0.45) 86%, rgba(186, 230, 253, 0.62) 100%);
+  transition: opacity 0.16s linear;
+}
+
+/* 3B Moth Swarm Vision Occlusion Overlay (0 damage, scatters when light OFF!) */
+.p3d-moth-veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 48%, rgba(20, 28, 38, 0.72) 0%, rgba(12, 18, 28, 0.45) 48%, rgba(6, 10, 18, 0.18) 100%);
+  transition: opacity 0.14s linear;
+  overflow: hidden;
+}
+
+.p3d-moth-veil svg {
+  width: 100%;
+  height: 100%;
+}
+
+@keyframes p3d-moth-flutter {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(8px, -6px) scale(1.06); }
+}
+
+.p3d-moth-cluster {
+  animation: p3d-moth-flutter 0.32s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* Hit vignette */
+.p3d-hit-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+  opacity: 0;
+  box-shadow: inset 0 0 90px rgba(220, 38, 38, 0.88);
+  transition: opacity 0.14s ease-out;
+}
+
+.p3d-hit-vignette.is-hit {
+  opacity: 1;
+}
+
+/* World-projected floating numbers & creature icon badges */
 .p3d-world-fx {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  z-index: 6;
+  z-index: 10;
 }
 
 .p3d-dmg-pop {
@@ -44,356 +101,381 @@
   font-weight: 800;
   font-size: 15px;
   color: #fde047;
-  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.92), 0 0 8px rgba(239, 68, 68, 0.65);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.92);
   white-space: nowrap;
-  will-change: transform, opacity;
 }
 
 .p3d-dmg-pop.is-weakspot {
   font-size: 17px;
   color: #ff6b6b;
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95), 0 0 12px rgba(255, 45, 65, 0.9);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95), 0 0 10px rgba(255, 45, 65, 0.9);
 }
 
 .p3d-dmg-pop.is-ricochet {
   font-size: 13px;
   color: #bae6fd;
-  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.9);
 }
 
 .p3d-alert-bubble {
   position: absolute;
   transform: translate(-50%, -100%);
-  min-width: 30px;
-  height: 30px;
-  padding: 0 6px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
   border-radius: 99px;
   background: #ef4444;
   border: 2px solid #fef2f2;
   color: #ffffff;
   font-weight: 900;
-  font-size: 15px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   white-space: nowrap;
-  box-shadow: 0 0 16px rgba(239, 68, 68, 0.92);
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.92);
 }
 
 .p3d-alert-bubble.is-charging {
   background: #f97316;
   border-color: #fef08a;
-  box-shadow: 0 0 20px rgba(249, 115, 22, 0.95);
 }
 
 .p3d-alert-bubble.is-stunned {
   background: linear-gradient(90deg, #b91c1c, #ea580c);
   border-color: #fde047;
   color: #fef9c3;
-  font-size: 12px;
-  padding: 0 10px;
-  box-shadow: 0 0 24px rgba(251, 146, 60, 0.98);
+}
+
+.p3d-alert-bubble.is-frozen-stalker {
+  background: rgba(14, 116, 144, 0.92);
+  border-color: #bae6fd;
+  color: #e0f2fe;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.95);
 }
 
 .p3d-alert-bubble.hidden {
   display: none;
 }
 
-.p3d-hit-vignette {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9;
-  opacity: 0;
-  box-shadow: inset 0 0 90px rgba(220, 38, 38, 0.85);
-  transition: opacity 0.14s ease-out;
-}
-
-.p3d-hit-vignette.is-hit {
-  opacity: 1;
-}
-
-/* Top-left compact stats & objective HUD */
+/* =========================================================================
+   3A Minimalist Zero-Sentence Icon + Number HUD
+   ========================================================================= */
 .p3d-top-left {
   position: absolute;
   top: 10px;
   left: 12px;
-  z-index: 12;
+  z-index: 14;
   display: flex;
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
-  max-width: 356px;
 }
 
 .p3d-stats-pill {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 10px;
+  gap: 8px;
+  padding: 4px 9px;
   border-radius: 8px;
   background: rgba(8, 13, 23, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  font-size: 12px;
-  color: #cbd5e1;
-  backdrop-filter: blur(6px);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 11px;
+  color: #94a3b8;
   width: fit-content;
+  font-variant-numeric: tabular-nums;
 }
 
 .p3d-stats-pill strong {
   color: #7dd3fc;
-  font-variant-numeric: tabular-nums;
 }
 
-.p3d-status-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 11px;
-  border-radius: 10px;
-  background: rgba(8, 13, 23, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  backdrop-filter: blur(8px);
-  font-size: 12px;
-}
-
-.p3d-meter-row {
+.p3d-hud-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  pointer-events: auto;
 }
 
-.p3d-meter-label {
-  min-width: 54px;
-  color: #94a3b8;
-  font-size: 11px;
+.p3d-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: rgba(8, 13, 23, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  backdrop-filter: blur(6px);
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
 }
 
-.p3d-meter-track {
-  flex: 1;
-  height: 8px;
+.p3d-mini-bar {
+  width: 48px;
+  height: 6px;
   border-radius: 99px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.95);
   overflow: hidden;
 }
 
-.p3d-meter-fill {
+.p3d-mini-bar > div {
   height: 100%;
   transition: width 0.12s linear;
 }
 
-.p3d-meter-fill.is-hp {
+.p3d-mini-bar.is-hp > div {
   background: linear-gradient(90deg, #ef4444, #22c55e);
 }
 
-.p3d-meter-fill.is-temp {
+.p3d-mini-bar.is-temp > div {
   background: linear-gradient(90deg, #38bdf8, #fb923c);
 }
 
-.p3d-meter-val {
-  min-width: 44px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  font-size: 11px;
-  color: #e2e8f0;
-}
-
-.p3d-zone-badge {
-  display: flex;
+/* Compact Thermal Needle Gauge Pill */
+.p3d-thermal-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  padding-top: 2px;
-  color: #cbd5e1;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: rgba(8, 13, 23, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  width: fit-content;
+  pointer-events: auto;
 }
 
-.p3d-zone-tag {
-  padding: 2px 7px;
-  border-radius: 99px;
-  font-weight: 700;
-  font-size: 11px;
+.p3d-thermal-pill.is-warn {
+  border-color: rgba(251, 191, 36, 0.82);
 }
 
-.p3d-zone-tag.is-warm {
-  background: rgba(249, 115, 22, 0.24);
-  border: 1px solid rgba(251, 146, 60, 0.65);
-  color: #fdba74;
+.p3d-thermal-pill.is-danger {
+  border-color: rgba(239, 68, 68, 0.95);
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.45);
 }
 
-.p3d-zone-tag.is-cold {
-  background: rgba(56, 189, 248, 0.18);
-  border: 1px solid rgba(56, 189, 248, 0.55);
-  color: #7dd3fc;
+.p3d-gauge-svg {
+  width: 54px;
+  height: 32px;
+  flex-shrink: 0;
 }
 
-.p3d-light-tag {
-  font-size: 11px;
-  font-weight: 700;
-  color: #fde68a;
+.p3d-led {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
 }
 
-.p3d-light-tag.is-off {
-  color: #94a3b8;
+.p3d-led.is-green {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.9);
 }
 
-/* Top-center Storm Countdown Banner */
+.p3d-led.is-amber {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.9);
+}
+
+.p3d-led.is-red {
+  background: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.95);
+}
+
+/* Top-center Storm + Melt Icon Pill */
 .p3d-storm-banner {
   position: absolute;
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 12;
+  z-index: 14;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 7px 14px;
+  gap: 10px;
+  padding: 6px 13px;
   border-radius: 10px;
-  background: rgba(8, 13, 23, 0.84);
+  background: rgba(8, 13, 23, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.28);
-  backdrop-filter: blur(8px);
   pointer-events: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .p3d-storm-banner.is-warn {
-  border-color: rgba(251, 191, 36, 0.72);
+  border-color: rgba(251, 191, 36, 0.8);
 }
 
 .p3d-storm-banner.is-danger {
-  border-color: rgba(239, 68, 68, 0.88);
-  box-shadow: 0 0 18px rgba(239, 68, 68, 0.35);
+  border-color: rgba(239, 68, 68, 0.95);
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.4);
 }
 
 .p3d-storm-time {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 800;
-  font-variant-numeric: tabular-nums;
   color: #f8fafc;
-  letter-spacing: 0.04em;
-}
-
-.p3d-storm-banner.is-danger .p3d-storm-time {
-  color: #fca5a5;
 }
 
 .p3d-melt-pill {
-  font-size: 12px;
-  font-weight: 700;
-  padding: 3px 9px;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 2px 8px;
   border-radius: 99px;
   background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.45);
+  border: 1px solid rgba(56, 189, 248, 0.48);
   color: #bae6fd;
-  white-space: nowrap;
 }
 
 .p3d-melt-pill.is-ready {
-  background: rgba(249, 115, 22, 0.28);
-  border-color: rgba(251, 146, 60, 0.85);
+  background: rgba(249, 115, 22, 0.3);
+  border-color: rgba(251, 146, 60, 0.9);
   color: #fed7aa;
 }
 
-/* Top-right controls */
+/* 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink) */
+.p3d-warn-tray {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+@keyframes p3d-warn-blink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.95); }
+}
+
+.p3d-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  animation: p3d-warn-blink 0.65s ease-in-out infinite;
+}
+
+.p3d-warn-badge.is-red {
+  background: rgba(153, 27, 27, 0.92);
+  border: 2px solid #f87171;
+  color: #fee2e2;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.75);
+}
+
+.p3d-warn-badge.is-amber {
+  background: rgba(146, 64, 14, 0.92);
+  border: 2px solid #fbbf24;
+  color: #fef3c7;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.7);
+}
+
+.p3d-warn-badge.is-cyan {
+  background: rgba(12, 74, 110, 0.92);
+  border: 2px solid #38bdf8;
+  color: #e0f2fe;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.7);
+}
+
+/* Top-right Icon Controls (>= 44x44px) */
 .p3d-topbar-right {
   position: absolute;
   top: 10px;
   right: 12px;
-  z-index: 14;
+  z-index: 15;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
 .p3d-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   min-height: 44px;
   min-width: 44px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.28);
-  background: rgba(11, 18, 32, 0.84);
+  background: rgba(11, 18, 32, 0.86);
   color: #e2e8f0;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 800;
   cursor: pointer;
   text-decoration: none;
-  backdrop-filter: blur(6px);
+  overflow: hidden;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
-.p3d-btn:hover {
-  background: rgba(28, 42, 66, 0.92);
-  border-color: rgba(125, 211, 252, 0.55);
+.p3d-btn:hover:not(:disabled) {
+  background: rgba(28, 42, 66, 0.94);
+  border-color: rgba(125, 211, 252, 0.65);
+}
+
+.p3d-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .p3d-btn.is-warm {
-  border-color: rgba(251, 146, 60, 0.65);
+  border-color: rgba(251, 146, 60, 0.78);
   color: #fed7aa;
 }
 
 .p3d-btn.is-accent {
-  border-color: rgba(56, 189, 248, 0.55);
+  border-color: rgba(56, 189, 248, 0.68);
   color: #bae6fd;
 }
 
-/* Toast notification (ambush warning / fuel burn / loot / frozen block) */
-.p3d-toast {
-  position: absolute;
-  top: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 15;
-  padding: 7px 14px;
-  border-radius: 8px;
-  background: rgba(10, 16, 28, 0.9);
-  border: 1px solid rgba(125, 211, 252, 0.45);
-  color: #f8fafc;
-  font-size: 13px;
-  font-weight: 700;
-  pointer-events: none;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
-  transition: opacity 0.2s ease;
-}
-
-.p3d-toast.is-danger {
+.p3d-btn.is-danger {
   border-color: rgba(239, 68, 68, 0.85);
   color: #fecaca;
 }
 
-.p3d-toast.is-warm {
-  border-color: rgba(251, 146, 60, 0.8);
-  color: #fed7aa;
+/* 3A 0.5s Hold-to-Act Fill Overlay */
+.p3d-hold-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0%;
+  background: rgba(251, 146, 60, 0.38);
+  pointer-events: none;
 }
 
-.p3d-toast.hidden {
-  display: none;
+.p3d-btn > span {
+  position: relative;
+  z-index: 1;
 }
 
-/* Context interact prompt chip [E] */
+/* Contextual Key Hint Chip (Auto-hides after 3 proficient uses!) */
 .p3d-prompt-chip {
   position: absolute;
-  bottom: 98px;
+  bottom: 84px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 14;
+  z-index: 15;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-height: 44px;
-  padding: 0 16px;
+  padding: 0 14px;
   border-radius: 99px;
   background: rgba(10, 18, 32, 0.9);
-  border: 1px solid rgba(251, 146, 60, 0.72);
+  border: 1px solid rgba(251, 146, 60, 0.78);
   color: #f8fafc;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 800;
   cursor: pointer;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
 }
 
 .p3d-prompt-chip.hidden {
@@ -406,32 +488,153 @@
   justify-content: center;
   min-width: 24px;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 6px;
   background: rgba(249, 115, 22, 0.28);
-  border: 1px solid rgba(251, 146, 60, 0.85);
+  border: 1px solid rgba(251, 146, 60, 0.88);
   color: #fed7aa;
+  font-weight: 900;
+}
+
+/* 3C Interior Dollhouse Cutaway Dock (3A Icon + Progress Ring + Tri-Color LED + 0.5s Hold!) */
+.p3d-interior-dock {
+  position: absolute;
+  right: 12px;
+  bottom: 78px;
+  z-index: 16;
+  width: min(410px, calc(100vw - 24px));
+  border-radius: 12px;
+  background: rgba(9, 15, 27, 0.92);
+  border: 1px solid rgba(251, 146, 60, 0.55);
+  backdrop-filter: blur(8px);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+}
+
+.p3d-interior-dock.hidden {
+  display: none;
+}
+
+.p3d-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
   font-weight: 800;
 }
 
-/* Bottom-center 8-slot Backpack Strip (freezes from slot 8 back to slot 1) */
-.p3d-bottom-hud {
-  position: absolute;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 13;
+.p3d-zone-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.p3d-slot-tab {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 58px;
+  padding: 4px 2px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.p3d-slot-tab.is-selected {
+  border-color: #fb923c;
+  background: rgba(52, 30, 16, 0.82);
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.35);
+}
+
+.p3d-slot-ring-wrap {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.p3d-slot-ring-wrap svg {
+  position: absolute;
+  inset: 0;
+  width: 34px;
+  height: 34px;
+}
+
+.p3d-slot-ring-icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.p3d-slot-led-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.p3d-zone-bonus {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.p3d-zone-bonus.is-good {
+  background: rgba(22, 163, 74, 0.24);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.55);
+}
+
+.p3d-zone-bonus.is-bad {
+  background: rgba(217, 119, 6, 0.24);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+}
+
+.p3d-dock-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 5px;
+}
+
+.p3d-dock-actions .p3d-btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+/* Bottom-center 8-slot Backpack Strip */
+.p3d-bottom-hud {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: flex;
+  align-items: center;
 }
 
 .p3d-backpack-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 9px;
+  padding: 6px 8px;
   border-radius: 12px;
   background: rgba(8, 13, 23, 0.86);
   border: 1px solid rgba(148, 163, 184, 0.26);
@@ -440,8 +643,8 @@
 
 .p3d-slot {
   position: relative;
-  width: 54px;
-  height: 54px;
+  width: 50px;
+  height: 50px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.88);
   border: 1px solid rgba(148, 163, 184, 0.28);
@@ -449,8 +652,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  font-size: 10px;
   color: #cbd5e1;
   cursor: pointer;
   overflow: hidden;
@@ -467,196 +668,20 @@
 }
 
 .p3d-slot-icon {
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1;
 }
 
-.p3d-slot-name {
-  font-size: 9px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.p3d-slot.has-melt {
-  border-color: rgba(56, 189, 248, 0.65);
-  background: rgba(14, 46, 72, 0.72);
-  color: #bae6fd;
-}
-
-.p3d-slot.has-fuel {
-  border-color: rgba(251, 146, 60, 0.68);
-  background: rgba(66, 32, 12, 0.72);
-  color: #fed7aa;
-}
-
-.p3d-slot.has-ammo {
-  border-color: rgba(163, 230, 53, 0.55);
-  background: rgba(28, 48, 18, 0.7);
-  color: #d9f99d;
-}
-
-.p3d-slot.has-raw {
-  border-color: rgba(167, 139, 250, 0.65);
-  background: rgba(46, 26, 78, 0.72);
-  color: #ddd6fe;
-}
-
-.p3d-slot.has-organ {
-  border-color: rgba(244, 63, 94, 0.85);
-  background: linear-gradient(135deg, rgba(88, 16, 36, 0.86), rgba(14, 52, 82, 0.72));
-  color: #fecdd3;
-  box-shadow: inset 0 0 10px rgba(244, 63, 94, 0.45);
-}
-
-/* 2B Thermal Pool Dashboard Gauge (Needle + Safe/Warn/Danger) */
-.p3d-thermal-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: rgba(8, 13, 23, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  backdrop-filter: blur(8px);
-  pointer-events: auto;
-}
-
-.p3d-thermal-card.is-warn {
-  border-color: rgba(251, 191, 36, 0.78);
-}
-
-.p3d-thermal-card.is-danger {
-  border-color: rgba(239, 68, 68, 0.92);
-  box-shadow: 0 0 18px rgba(239, 68, 68, 0.4);
-}
-
-.p3d-gauge-svg {
-  width: 68px;
-  height: 40px;
-  flex-shrink: 0;
-}
-
-.p3d-thermal-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-}
-
-.p3d-thermal-zone {
-  font-weight: 800;
-  font-size: 12px;
-}
-
-.p3d-thermal-zone.is-safe {
-  color: #4ade80;
-}
-
-.p3d-thermal-zone.is-warn {
-  color: #fbbf24;
-}
-
-.p3d-thermal-zone.is-danger {
-  color: #f87171;
-}
-
-/* 2B Carriage Production Modal */
-.p3d-carriage-card {
-  width: min(780px, 100%);
-  max-height: 88vh;
-  border-radius: 14px;
-  background: rgba(10, 17, 31, 0.95);
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.p3d-carriage-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  padding: 12px 14px;
-  overflow-y: auto;
-}
-
-.p3d-mod-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-}
-
-.p3d-mod-box.is-active {
-  border-color: rgba(251, 146, 60, 0.75);
-}
-
-.p3d-mod-box h4 {
-  margin: 0;
-  font-size: 14px;
-  color: #f8fafc;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.p3d-mod-desc {
-  margin: 0;
-  font-size: 11px;
-  color: #94a3b8;
-  line-height: 1.45;
-}
-
-.p3d-mod-progress {
-  height: 10px;
-  border-radius: 99px;
-  background: #060b14;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  overflow: hidden;
-}
-
-.p3d-mod-progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #38bdf8, #fb923c);
-  transition: width 0.12s linear;
-}
-
-.p3d-mod-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: auto;
-}
-
-.p3d-carriage-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(6, 11, 20, 0.72);
-  font-size: 12px;
-}
-
-.p3d-ammo-box.is-flame {
-  border-color: rgba(251, 146, 60, 0.85);
-  box-shadow: 0 0 14px rgba(249, 115, 22, 0.35);
-}
-
-.p3d-ammo-box.is-flame span:first-child {
-  color: #fdba74;
-  font-weight: 800;
-}
+.p3d-slot.has-melt { border-color: rgba(56, 189, 248, 0.7); background: rgba(14, 46, 72, 0.74); }
+.p3d-slot.has-fuel { border-color: rgba(251, 146, 60, 0.72); background: rgba(66, 32, 12, 0.74); }
+.p3d-slot.has-ammo { border-color: rgba(163, 230, 53, 0.6); background: rgba(28, 48, 18, 0.72); }
+.p3d-slot.has-raw { border-color: rgba(167, 139, 250, 0.68); background: rgba(46, 26, 78, 0.74); }
+.p3d-slot.has-organ { border-color: rgba(244, 63, 94, 0.85); background: rgba(88, 16, 36, 0.84); }
+.p3d-slot.has-scent { border-color: rgba(45, 212, 191, 0.8); background: rgba(17, 72, 68, 0.8); }
 
 .p3d-slot.is-frozen {
-  border-color: rgba(125, 211, 252, 0.9);
-  background: linear-gradient(135deg, rgba(18, 52, 84, 0.92), rgba(56, 189, 248, 0.32));
-  box-shadow: inset 0 0 12px rgba(186, 230, 253, 0.45);
+  border-color: rgba(125, 211, 252, 0.95);
+  background: linear-gradient(135deg, rgba(18, 52, 84, 0.94), rgba(56, 189, 248, 0.36));
 }
 
 .p3d-slot-frost {
@@ -667,37 +692,27 @@
   justify-content: center;
   background: rgba(12, 42, 72, 0.56);
   color: #e0f2fe;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
 }
 
-.p3d-controls-hint {
-  font-size: 11px;
-  color: #94a3b8;
-  background: rgba(8, 13, 23, 0.72);
-  padding: 3px 10px;
-  border-radius: 99px;
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  white-space: nowrap;
-}
-
-/* Bottom-right weapon ammo indicator */
+/* Bottom-right Weapon / Manual Station Ammo Box */
 .p3d-ammo-box {
   position: absolute;
-  bottom: 14px;
-  right: 14px;
-  z-index: 12;
+  bottom: 12px;
+  right: 12px;
+  z-index: 14;
   padding: 7px 12px;
   border-radius: 10px;
-  background: rgba(8, 13, 23, 0.84);
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  font-size: 12px;
+  background: rgba(8, 13, 23, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  font-size: 13px;
   color: #cbd5e1;
   display: flex;
   align-items: baseline;
   gap: 6px;
   font-variant-numeric: tabular-nums;
+  font-weight: 800;
 }
 
 .p3d-ammo-box strong {
@@ -705,7 +720,12 @@
   color: #f8fafc;
 }
 
-/* Custom mouse reticle with ammo pill & SVG reload ring */
+.p3d-ammo-box.is-flame {
+  border-color: rgba(251, 146, 60, 0.9);
+  box-shadow: 0 0 14px rgba(249, 115, 22, 0.4);
+}
+
+/* Custom Mouse Reticle with Ammo Pill & Reload Ring */
 .p3d-reticle {
   position: fixed;
   left: -100px;
@@ -739,17 +759,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.p3d-reticle-ammo.is-low {
-  color: #fbbf24;
-  border-color: rgba(251, 191, 36, 0.7);
-}
+.p3d-reticle-ammo.is-low { color: #fbbf24; border-color: rgba(251, 191, 36, 0.7); }
+.p3d-reticle-ammo.is-empty { color: #fca5a5; border-color: rgba(239, 68, 68, 0.8); }
 
-.p3d-reticle-ammo.is-empty {
-  color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.8);
-}
-
-/* Launch fade-to-black curtain (1.5s) */
+/* Fade curtain & Modals */
 .p3d-fade-curtain {
   position: absolute;
   inset: 0;
@@ -764,7 +777,6 @@
   opacity: 1;
 }
 
-/* Settlement screen & Parameter Table modal */
 .p3d-modal {
   position: absolute;
   inset: 0;
@@ -782,12 +794,11 @@
 }
 
 .p3d-modal-card {
-  width: min(580px, 100%);
+  width: min(560px, 100%);
   max-height: 86vh;
   border-radius: 14px;
   background: #0c1424;
   border: 1px solid rgba(148, 163, 184, 0.32);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -803,7 +814,7 @@
 
 .p3d-modal-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   color: #f8fafc;
 }
 
@@ -812,7 +823,7 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .p3d-modal-foot {
@@ -827,7 +838,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 6px 8px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.65);
@@ -842,7 +853,7 @@
 
 .p3d-param-info small {
   color: #94a3b8;
-  font-size: 11px;
+  font-size: 10px;
 }
 
 .p3d-param-ctrl {
@@ -853,7 +864,7 @@
 
 .p3d-param-ctrl input[type='number'],
 .p3d-param-ctrl select {
-  width: 76px;
+  width: 72px;
   padding: 4px 6px;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.35);
@@ -862,13 +873,11 @@
   font-size: 12px;
 }
 
-/* Settlement Summary Card */
 .p3d-settle-card {
   width: min(460px, 100%);
   border-radius: 16px;
   background: linear-gradient(180deg, #101b30, #0a111f);
   border: 1px solid rgba(251, 146, 60, 0.55);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
@@ -889,12 +898,6 @@
   color: #fca5a5;
 }
 
-.p3d-settle-sub {
-  margin: 0;
-  font-size: 13px;
-  color: #94a3b8;
-}
-
 .p3d-settle-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -912,16 +915,8 @@
   gap: 4px;
 }
 
-.p3d-settle-stat span {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-.p3d-settle-stat strong {
-  font-size: 20px;
-  color: #f8fafc;
-  font-variant-numeric: tabular-nums;
-}
+.p3d-settle-stat span { font-size: 11px; color: #94a3b8; }
+.p3d-settle-stat strong { font-size: 20px; color: #f8fafc; font-variant-numeric: tabular-nums; }
 
 .p3d-settle-detail {
   font-size: 12px;
@@ -932,102 +927,25 @@
   line-height: 1.5;
 }
 
-/* Mobile landscape (844x390) view-only responsive protection: zero overflow & >= 44px controls */
+/* Mobile landscape (844x390) view-only protection: zero overflow & >= 44x44 controls */
 @media (max-width: 900px), (max-height: 460px) {
-  .p3d-top-left {
-    top: 6px;
-    left: 6px;
-    gap: 4px;
-    max-width: 215px;
-  }
-  .p3d-stats-pill {
-    font-size: 10px;
-    gap: 5px;
-    padding: 3px 6px;
-  }
-  .p3d-status-card {
-    padding: 5px 7px;
-    gap: 3px;
-    font-size: 10px;
-  }
-  .p3d-zone-badge {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-  .p3d-storm-banner {
-    top: 6px;
-    left: 44%;
-    padding: 4px 8px;
-    gap: 6px;
-  }
-  .p3d-storm-time {
-    font-size: 14px;
-  }
-  .p3d-melt-pill {
-    font-size: 10px;
-    padding: 2px 6px;
-  }
-  .p3d-toast {
-    top: 52px;
-    font-size: 11px;
-    padding: 5px 10px;
-  }
-  .p3d-topbar-right {
-    top: 6px;
-    right: 6px;
-    gap: 4px;
-  }
-  .p3d-btn {
-    padding: 0 7px;
-    font-size: 11px;
-  }
-  .p3d-bottom-hud {
-    bottom: 6px;
-  }
-  .p3d-backpack-bar {
-    gap: 4px;
-    padding: 4px 6px;
-  }
-  .p3d-slot {
-    width: 44px;
-    height: 44px;
-  }
-  .p3d-slot-icon {
-    font-size: 15px;
-  }
-  .p3d-slot-name {
-    font-size: 8px;
-  }
-  .p3d-controls-hint {
-    display: none;
-  }
-  .p3d-ammo-box {
-    bottom: 8px;
-    right: 8px;
-    padding: 4px 8px;
-    font-size: 10px;
-  }
-  .p3d-ammo-box strong {
-    font-size: 15px;
-  }
-  .p3d-prompt-chip {
-    bottom: 64px;
-  }
-  .p3d-thermal-card {
-    padding: 4px 7px;
-    gap: 6px;
-  }
-  .p3d-gauge-svg {
-    width: 50px;
-    height: 30px;
-  }
-  .p3d-thermal-info {
-    font-size: 9px;
-  }
-  .p3d-carriage-grid {
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
-    padding: 8px;
-  }
+  .p3d-top-left { top: 6px; left: 6px; gap: 4px; }
+  .p3d-stats-pill { font-size: 10px; padding: 3px 6px; gap: 5px; }
+  .p3d-metric-pill { font-size: 11px; padding: 3px 7px; gap: 4px; }
+  .p3d-mini-bar { width: 32px; }
+  .p3d-thermal-pill { padding: 3px 6px; gap: 5px; }
+  .p3d-gauge-svg { width: 42px; height: 24px; }
+  .p3d-storm-banner { top: 6px; left: 43%; padding: 4px 8px; gap: 6px; }
+  .p3d-storm-time { font-size: 14px; }
+  .p3d-melt-pill { font-size: 11px; padding: 1px 6px; }
+  .p3d-topbar-right { top: 6px; right: 6px; gap: 4px; }
+  .p3d-btn { padding: 0 7px; font-size: 11px; }
+  .p3d-bottom-hud { bottom: 6px; }
+  .p3d-backpack-bar { gap: 4px; padding: 4px 6px; }
+  .p3d-slot { width: 44px; height: 44px; }
+  .p3d-slot-icon { font-size: 16px; }
+  .p3d-ammo-box { bottom: 6px; right: 6px; padding: 4px 8px; font-size: 11px; }
+  .p3d-ammo-box strong { font-size: 16px; }
+  .p3d-interior-dock { right: 6px; bottom: 58px; width: min(340px, calc(100vw - 12px)); padding: 6px; gap: 5px; }
+  .p3d-prompt-chip { bottom: 58px; }
 }

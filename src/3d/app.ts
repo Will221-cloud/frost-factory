@@ -8,17 +8,24 @@ import {
   cloneSnowTrainConfig,
 } from './config.ts';
 import {
+  CarriageZone,
+  InteriorDeviceType,
   ThermalZone,
+  evaluateDeviceZone,
   getThermalZone,
   rayIntersectBoxXZ,
   resolveCircleCollidersXZ,
   resolveCirclePairXZ,
   shortestAngleDelta,
   stepBeastLogic,
+  stepMothOcclusion,
+  stepStalkerLogic,
   stepThermalPool,
+  stepWolfLogic,
 } from './logic.ts';
 import {
   IceBeast3D,
+  InteriorSlot3D,
   LootCrate3D,
   LootItemKind,
   OrganDrop3D,
@@ -56,17 +63,47 @@ interface DamagePopup {
 }
 
 type RunPhase = 'playing' | 'launching' | 'settled';
-type ProcRecipe = 'ammo' | 'fuel';
+type ViewMode = 'exterior' | 'interior';
+type MannedStation = 'none' | 'turret' | 'searchlight';
+type ProcRecipe = 'ammo' | 'fuel' | 'scent';
+type HintKind = 'loot' | 'board' | 'exit' | 'organ' | 'launch';
 
-const ITEM_META: Record<LootItemKind, { icon: string; short: string; label: string; cls: string }> = {
-  melt: { icon: '🔷', short: '融軌料', label: '融軌材料', cls: 'has-melt' },
-  fuel: { icon: '🛢', short: '燃料', label: '暖爐燃料', cls: 'has-fuel' },
-  ammo: { icon: '🔫', short: '彈藥包', label: '步槍彈藥包', cls: 'has-ammo' },
-  raw: { icon: '⚙', short: '原料', label: '凍結加工原料', cls: 'has-raw' },
-  organ: { icon: '🧬', short: '熱核官', label: '凍結熱核器官', cls: 'has-organ' },
+const ITEM_META: Record<LootItemKind, { icon: string; cls: string }> = {
+  melt: { icon: '🔷', cls: 'has-melt' },
+  fuel: { icon: '🛢', cls: 'has-fuel' },
+  ammo: { icon: '🔫', cls: 'has-ammo' },
+  raw: { icon: '⚙', cls: 'has-raw' },
+  organ: { icon: '🧬', cls: 'has-organ' },
+  scent: { icon: '💨', cls: 'has-scent' },
+};
+
+const DEVICE_META: Record<InteriorDeviceType, { icon: string; label: string }> = {
+  empty: { icon: '＋', label: '空槽' },
+  searchlight: { icon: '🔦', label: '探照燈' },
+  thaw: { icon: '🧪', label: '解凍機' },
+  processor: { icon: '⚙', label: '加工機' },
+  turret: { icon: '🎯', label: '手動炮塔' },
+  medbay: { icon: '🩺', label: '醫療床' },
+  storage: { icon: '📦', label: '磁吸倉' },
+  heater: { icon: '🔥', label: '暖爐' },
+};
+
+const ZONE_LABEL: Record<CarriageZone, string> = {
+  front: '前',
+  mid: '中',
+  rear: '後',
+};
+
+const DEFAULT_SLOT_DEVICES: Record<string, InteriorDeviceType> = {
+  slot_front: 'searchlight',
+  slot_mid_1: 'thaw',
+  slot_mid_2: 'processor',
+  slot_rear_1: 'turret',
+  slot_rear_2: 'empty',
 };
 
 const PLAYER_RADIUS = 0.48;
+const RING_CIRC = 87.96;
 
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
@@ -98,13 +135,68 @@ function stopAudioAsset(audio: HTMLAudioElement): void {
   }
 }
 
+/**
+ * 3A Hold-to-Act helper (0.5s hold with live `.p3d-hold-fill` progress bar).
+ * Prevents accidental clicks on high-stakes carriage actions while feeling crisp & tactile.
+ */
+function attachHoldAction(
+  btn: HTMLButtonElement,
+  getDurationMs: () => number,
+  onConfirm: () => void,
+): void {
+  let holding = false;
+  let startTs = 0;
+  let rafId = 0;
+
+  let fillEl = btn.querySelector<HTMLDivElement>('.p3d-hold-fill');
+  if (!fillEl) {
+    fillEl = document.createElement('div');
+    fillEl.className = 'p3d-hold-fill';
+    btn.prepend(fillEl);
+  }
+
+  const cancelHold = () => {
+    if (!holding) return;
+    holding = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+    if (fillEl) fillEl.style.width = '0%';
+  };
+
+  const stepHold = () => {
+    if (!holding) return;
+    const dur = Math.max(120, getDurationMs());
+    const elapsed = performance.now() - startTs;
+    const pct = Math.min(1, elapsed / dur);
+    if (fillEl) fillEl.style.width = `${(pct * 100).toFixed(1)}%`;
+    if (pct >= 1) {
+      cancelHold();
+      if (!btn.disabled) onConfirm();
+      return;
+    }
+    rafId = requestAnimationFrame(stepHold);
+  };
+
+  const startHold = (e: PointerEvent) => {
+    if (btn.disabled || e.button !== 0) return;
+    e.preventDefault();
+    holding = true;
+    startTs = performance.now();
+    rafId = requestAnimationFrame(stepHold);
+  };
+
+  btn.addEventListener('pointerdown', startHold);
+  btn.addEventListener('pointerup', cancelHold);
+  btn.addEventListener('pointerleave', cancelHold);
+  btn.addEventListener('pointercancel', cancelHold);
+}
+
 export function mountPrototype3D(rootEl: HTMLElement): void {
-  document.title = 'Frost Factory · 雪國列車原型 2B（?mode=3d）';
+  document.title = 'Frost Factory · 雪國列車原型 3（?mode=3d）';
   let cfg: SnowTrainConfig = cloneSnowTrainConfig(DEFAULT_SNOW_TRAIN_CONFIG);
   let paramsOpen = false;
-  let carriageModalOpen = false;
 
-  // Static pre-baked royalty-free MP3 assets (ZERO runtime Web Audio API synthesis!)
+  // Static pre-baked royalty-free MP3 assets (ZERO runtime Web Audio synthesis!)
   const iceCrackAudio = new Audio('/audio/ice-crack.mp3');
   iceCrackAudio.preload = 'auto';
   iceCrackAudio.volume = 0.72;
@@ -119,45 +211,67 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       data-flashlight="on" data-temp="100" data-frozen="0"
       data-melt="0" data-phase="playing" data-kills="0" data-hp="${cfg.playerMaxHp}"
       data-stunned="0" data-heat="22" data-heat-zone="safe" data-siege="0"
-      data-flame="false" data-engine="on" data-carriage-open="false">
+      data-flame="false" data-engine="on" data-view="exterior" data-station="none"
+      data-moth="0" data-stalker="lurk" data-wolves-flee="0" data-scent="0"
+      data-front-hull="100" data-slot-selected="slot_mid_1">
       <div id="p3d-canvas-host" class="p3d-canvas-host"></div>
 
-      <!-- Red hit damage flash vignette -->
+      <!-- 3A Diegetic Frost Border (Body Temperature = Screen Border Frosting!) -->
+      <div id="p3d-frost-border" class="p3d-frost-border"></div>
+
+      <!-- 3B Moth Swarm Vision Occlusion Overlay (0 damage, scatters when light OFF!) -->
+      <div id="p3d-moth-veil" class="p3d-moth-veil">
+        <svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <g class="p3d-moth-cluster" fill="#0f172a" stroke="#cbd5e1" stroke-opacity="0.55" stroke-width="2">
+            <path d="M 520 260 C 460 200, 420 270, 500 300 C 440 310, 470 365, 525 320 C 580 365, 610 310, 550 300 C 630 270, 590 200, 530 260 Z" opacity="0.82"/>
+            <path d="M 740 310 C 675 245, 645 325, 720 350 C 660 360, 695 415, 745 370 C 795 415, 830 360, 770 350 C 845 325, 815 245, 750 310 Z" opacity="0.86"/>
+            <path d="M 630 410 C 570 350, 540 420, 610 445 C 555 455, 585 505, 635 465 C 685 505, 715 455, 660 445 C 730 420, 700 350, 640 410 Z" opacity="0.78"/>
+            <path d="M 410 380 C 365 335, 345 390, 395 408 C 355 418, 380 455, 415 425 C 450 455, 475 418, 435 408 C 485 390, 465 335, 420 380 Z" opacity="0.72"/>
+            <path d="M 865 235 C 820 190, 800 245, 850 265 C 810 275, 835 312, 870 282 C 905 312, 930 275, 890 265 C 940 245, 920 190, 875 235 Z" opacity="0.7"/>
+            <path d="M 615 190 C 575 150, 555 200, 600 218 C 565 225, 585 260, 620 232 C 655 260, 675 225, 640 218 C 685 200, 665 150, 625 190 Z" opacity="0.68"/>
+            <path d="M 330 210 C 295 175, 280 220, 320 235 C 290 245, 305 275, 335 250 C 365 275, 380 245, 350 235 C 390 220, 375 175, 340 210 Z" opacity="0.58"/>
+            <path d="M 920 430 C 885 395, 870 440, 910 455 C 880 465, 895 495, 925 470 C 955 495, 970 465, 940 455 C 980 440, 965 395, 930 430 Z" opacity="0.62"/>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Hit damage flash vignette -->
       <div id="p3d-hit-vignette" class="p3d-hit-vignette"></div>
 
-      <!-- World-projected damage popups & beast alert/charge/stun badges -->
+      <!-- World-projected damage popups & creature icon badges -->
       <div id="p3d-world-fx" class="p3d-world-fx">
         <div id="p3d-alert-beast_west" class="p3d-alert-bubble hidden">!</div>
         <div id="p3d-alert-beast_east" class="p3d-alert-bubble hidden">!</div>
+        <div id="p3d-alert-stalker_0" class="p3d-alert-bubble hidden">👁</div>
       </div>
 
-      <!-- Top-left stats, vitals & 2B Thermal Pool Needle Gauge -->
+      <!-- 3A Zero-Sentence Icon + Number Top-Left HUD -->
       <div class="p3d-top-left">
         <div id="p3d-stats-hud" class="p3d-stats-pill">
-          <span>雪國列車 2B</span>
+          <span>3D·v3</span>
           <span>FPS <strong id="p3d-fps-val">--</strong></span>
-          <span>物件 <strong id="p3d-obj-val">--</strong></span>
-          <span>面 <strong id="p3d-tri-val">--</strong></span>
+          <span>OBJ <strong id="p3d-obj-val">--</strong></span>
+          <span>TRI <strong id="p3d-tri-val">--</strong></span>
         </div>
-        <div class="p3d-status-card">
-          <div class="p3d-meter-row">
-            <span class="p3d-meter-label">生命 HP</span>
-            <div class="p3d-meter-track"><div id="p3d-hp-fill" class="p3d-meter-fill is-hp" style="width:100%"></div></div>
-            <span id="p3d-hp-val" class="p3d-meter-val">${cfg.playerMaxHp}</span>
+        <div class="p3d-hud-row">
+          <div class="p3d-metric-pill" title="HP">
+            <span>❤</span>
+            <div class="p3d-mini-bar is-hp"><div id="p3d-hp-fill" style="width:100%"></div></div>
+            <span id="p3d-hp-val">${cfg.playerMaxHp}</span>
           </div>
-          <div class="p3d-meter-row">
-            <span class="p3d-meter-label">體溫凍格</span>
-            <div class="p3d-meter-track"><div id="p3d-temp-fill" class="p3d-meter-fill is-temp" style="width:100%"></div></div>
-            <span id="p3d-temp-val" class="p3d-meter-val">100%</span>
+          <div class="p3d-metric-pill" title="體溫">
+            <span id="p3d-temp-icon">☀</span>
+            <div class="p3d-mini-bar is-temp"><div id="p3d-temp-fill" style="width:100%"></div></div>
+            <span id="p3d-temp-val">100</span>
           </div>
-          <div class="p3d-zone-badge">
-            <span id="p3d-zone-tag" class="p3d-zone-tag is-warm">☀ 暖橙光池（安全解凍）</span>
-            <span id="p3d-light-tag" class="p3d-light-tag">🔦 手電筒 [F]: 開</span>
+          <div id="p3d-scent-pill" class="p3d-metric-pill" style="display:none;border-color:rgba(45,212,191,0.8);color:#99f6e4;">
+            <span>💨</span>
+            <span id="p3d-scent-val">0s</span>
           </div>
         </div>
-        <!-- 2B Thermal Pool Dashboard Gauge (Needle + Safe/Warn/Danger + Engine Cutoff) -->
-        <div id="p3d-thermal-card" class="p3d-thermal-card">
-          <svg class="p3d-gauge-svg" viewBox="0 0 80 46" aria-label="熱能池儀表板">
+        <!-- Compact Thermal Needle Gauge + Tri-Color LED + Engine Cutoff -->
+        <div id="p3d-thermal-pill" class="p3d-thermal-pill">
+          <svg class="p3d-gauge-svg" viewBox="0 0 80 46" aria-label="熱能儀表">
             <path d="M 10 40 A 30 30 0 0 1 40 10" fill="none" stroke="#22c55e" stroke-width="6" stroke-linecap="round" />
             <path d="M 40 10 A 30 30 0 0 1 64 22" fill="none" stroke="#f59e0b" stroke-width="6" />
             <path d="M 64 22 A 30 30 0 0 1 70 40" fill="none" stroke="#ef4444" stroke-width="6" stroke-linecap="round" />
@@ -166,54 +280,66 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               <circle cx="40" cy="40" r="4" fill="#fb923c" />
             </g>
           </svg>
-          <div class="p3d-thermal-info">
-            <span id="p3d-heat-zone-label" class="p3d-thermal-zone is-safe">熱能 22 · 安全</span>
-            <span id="p3d-heat-sub" style="color:#94a3b8;">運作機台 0/3 · 引擎運轉</span>
-          </div>
-          <button id="p3d-btn-engine" class="p3d-btn" style="min-height:36px;min-width:44px;padding:0 8px;margin-left:auto;font-size:11px;" type="button" title="按 K 切引擎熄爐降熱">🛑 熄爐 [K]</button>
+          <span id="p3d-heat-led" class="p3d-led is-green"></span>
+          <strong id="p3d-heat-val" style="font-size:14px;font-variant-numeric:tabular-nums;">22</strong>
+          <button id="p3d-btn-engine" class="p3d-btn" style="min-height:36px;min-width:44px;padding:0 7px;font-size:12px;" type="button" title="長按 0.5s 或按 K 熄爐"><span>🔥K</span></button>
         </div>
       </div>
 
-      <!-- Top-center Storm Countdown & Track-Melt Material Goal -->
+      <!-- Top-Center Storm Clock + Melt Goal (Icon + Number only!) -->
       <div id="p3d-storm-banner" class="p3d-storm-banner">
-        <span style="font-size:12px;color:#94a3b8;font-weight:700;">⛈ 極寒風暴</span>
+        <span>⛈</span>
         <span id="p3d-storm-time" class="p3d-storm-time">03:00</span>
-        <span id="p3d-melt-pill" class="p3d-melt-pill">🔷 融軌材料 0/3</span>
+        <span id="p3d-melt-pill" class="p3d-melt-pill">🔷 0/3</span>
       </div>
 
-      <!-- Top-right quick buttons -->
+      <!-- 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink, Zero Sentences!) -->
+      <div id="p3d-warn-tray" class="p3d-warn-tray"></div>
+
+      <!-- Top-Right Icon Action Bar (>= 44x44px) -->
       <div class="p3d-topbar-right">
-        <button id="p3d-btn-carriage" class="p3d-btn is-accent" type="button" title="靠近列車按 E 或點此開啟車廂產線">🏭 車廂 [C]</button>
-        <button id="p3d-btn-flash" class="p3d-btn is-warm" type="button" title="按 F 切換手電筒開關">🔦 燈：開 [F]</button>
-        <button id="p3d-btn-burn" class="p3d-btn" type="button" title="按 B 燒 1 份未結凍燃料延後風暴 +30s">🔥 燃料 [B]</button>
-        <button id="p3d-btn-params" class="p3d-btn" type="button" title="開啟集中參數表（console: window.snowTrain）">⚙ 參數</button>
-        <a class="p3d-btn" href="/" title="返回模式入口">↩ 入口</a>
+        <button id="p3d-btn-view" class="p3d-btn is-accent" type="button" title="進入/離開列車剖面 [E]"><span>🚂 E</span></button>
+        <button id="p3d-btn-flash" class="p3d-btn is-warm" type="button" title="手電筒開關 [F]"><span>🔦 F</span></button>
+        <button id="p3d-btn-burn" class="p3d-btn" type="button" title="燒燃料 +30s [B]"><span>🛢 B</span></button>
+        <button id="p3d-btn-scent" class="p3d-btn" type="button" title="氣味遮蔽驅狼 [V]"><span>💨 V</span></button>
+        <button id="p3d-btn-params" class="p3d-btn" type="button" title="集中參數表"><span>⚙</span></button>
+        <a class="p3d-btn" href="/" title="返回入口"><span>↩</span></a>
       </div>
 
-      <!-- Transient event toast -->
-      <div id="p3d-toast" class="p3d-toast hidden"></div>
-
-      <!-- Context [E] interact chip (Loot Crate / Pick Organ / Carriage UI / Launch Train) -->
+      <!-- Contextual Key Hint Chip (Auto-hides after 3 proficient uses!) -->
       <button id="p3d-prompt-chip" class="p3d-prompt-chip hidden" type="button">
-        <kbd>E</kbd><span id="p3d-prompt-text">互動</span>
+        <kbd id="p3d-prompt-key">E</kbd><span id="p3d-prompt-text">📦</span>
       </button>
 
-      <!-- Bottom-center 8-slot Backpack -->
+      <!-- 3C Interior Dollhouse Cutaway Dock (5 Slots: Front/Mid/Rear + SVG Progress Ring + Tri-Color LED + 0.5s Hold!) -->
+      <div id="p3d-interior-dock" class="p3d-interior-dock hidden" role="region" aria-label="車廂插槽面板">
+        <div class="p3d-dock-head">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="p3d-dock-slot-title">🧪 中·解凍機</span>
+            <span id="p3d-dock-zone-badge" class="p3d-zone-bonus is-good">▲ +25%</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="p3d-dock-hull" style="color:#94a3b8;font-size:11px;">🛡 100%</span>
+            <button id="p3d-btn-exit-train" class="p3d-btn" style="min-height:36px;padding:0 8px;" type="button"><span>🚪 下車</span></button>
+          </div>
+        </div>
+        <div id="p3d-zone-tabs" class="p3d-zone-tabs"></div>
+        <div id="p3d-dock-actions" class="p3d-dock-actions"></div>
+      </div>
+
+      <!-- Bottom-Center 8-slot Icon Backpack -->
       <div class="p3d-bottom-hud">
         <div id="p3d-backpack-bar" class="p3d-backpack-bar"></div>
-        <div class="p3d-controls-hint">
-          WASD 移動 · 滑鼠瞄準／左鍵射擊 · F 燈 · E 開箱／車廂／發車 · C 車廂產線 · K 熄爐降熱 · B 燒燃料 · Q 拆彈藥 · R 換彈
-        </div>
       </div>
 
-      <!-- Bottom-right weapon ammo indicator -->
+      <!-- Bottom-Right Weapon / Manual Station Ammo Box -->
       <div id="p3d-ammo-box" class="p3d-ammo-box">
-        <span id="p3d-weapon-label">步槍</span>
+        <span id="p3d-weapon-icon">🔫</span>
         <strong id="p3d-ammo-mag">${cfg.magazineSize}</strong>
-        <span>/ <span id="p3d-ammo-res">${cfg.startingReserveAmmo}</span></span>
+        <span id="p3d-ammo-res-wrap">/ <span id="p3d-ammo-res">${cfg.startingReserveAmmo}</span></span>
       </div>
 
-      <!-- Custom mouse crosshair with ammo pill & SVG reload ring -->
+      <!-- Custom Mouse Crosshair with Ammo Pill & SVG Reload Ring -->
       <div id="p3d-reticle" class="p3d-reticle hidden">
         <svg class="p3d-reticle-svg" viewBox="0 0 38 38">
           <circle cx="19" cy="19" r="14" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="1.5" />
@@ -232,583 +358,556 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       <!-- 1.5s Fade-to-dark curtain during ice-breaking launch -->
       <div id="p3d-fade-curtain" class="p3d-fade-curtain"></div>
 
-      <!-- 2B Carriage Production & Thermal Pool Modal (Mouse-Lock Isolated!) -->
-      <div id="p3d-carriage-modal" class="p3d-modal hidden" role="dialog" aria-label="列車車廂產線與熱能控台">
-        <div class="p3d-carriage-card">
-          <div class="p3d-modal-head">
-            <h3>🏭 列車產線車廂控台（解凍廂 ／ 加工廂 ／ 武裝廂）</h3>
-            <button id="p3d-carriage-close" class="p3d-btn" style="min-height:38px;" type="button">✕ 關閉 Esc</button>
-          </div>
-          <div class="p3d-carriage-grid">
-            <!-- Slot 1: 解凍廂 -->
-            <div id="p3d-mod-thaw" class="p3d-mod-box">
-              <h4><span>🧪 解凍廂</span><span id="p3d-thaw-status" style="font-size:11px;color:#7dd3fc;">待機</span></h4>
-              <p class="p3d-mod-desc">投入異獸掉落的「🧬 凍結熱核器官」，解凍加工為「🔥 熱浪噴射組件」（步槍轉為範圍噴火＋碎冰）。</p>
-              <div class="p3d-mod-progress"><div id="p3d-thaw-bar" class="p3d-mod-progress-fill" style="width:0%"></div></div>
-              <div class="p3d-mod-actions">
-                <button id="p3d-btn-feed-thaw" class="p3d-btn is-accent" type="button">🧬 投入熱核器官</button>
-                <button id="p3d-btn-preheat-thaw" class="p3d-btn" type="button">⚡ 高壓解凍預熱（開機）</button>
-                <button id="p3d-btn-claim-thaw" class="p3d-btn is-warm" type="button" disabled>🔥 領取熱浪噴射組件</button>
-              </div>
-            </div>
-
-            <!-- Slot 2: 加工廂 -->
-            <div id="p3d-mod-proc" class="p3d-mod-box">
-              <h4><span>⚙ 加工廂</span><span id="p3d-proc-status" style="font-size:11px;color:#fbbf24;">待機</span></h4>
-              <p class="p3d-mod-desc">投入「⚙ 凍結原料」（或餘料）即時壓製「🔫 步槍彈藥 +36」或「🛢 暖爐燃料 +1」。</p>
-              <div class="p3d-mod-progress"><div id="p3d-proc-bar" class="p3d-mod-progress-fill" style="width:0%"></div></div>
-              <div class="p3d-mod-actions">
-                <button id="p3d-btn-proc-ammo" class="p3d-btn" type="button">⚙ 投料→彈藥 (+36)</button>
-                <button id="p3d-btn-proc-fuel" class="p3d-btn" type="button">⚙ 投料→燃料 (+1)</button>
-                <button id="p3d-btn-claim-proc" class="p3d-btn is-warm" type="button" disabled>📦 領取成品</button>
-              </div>
-            </div>
-
-            <!-- Slot 3: 武裝廂 -->
-            <div id="p3d-mod-armory" class="p3d-mod-box">
-              <h4><span>🔫 武裝廂</span><span id="p3d-turret-status" style="font-size:11px;color:#94a3b8;">待機</span></h4>
-              <p class="p3d-mod-desc">車頂雙管自動炮塔：自動鎖定並射擊範圍內異獸與圍城趨熱小怪，消耗炮塔備彈並產生熱能。</p>
-              <div style="font-size:13px;font-weight:700;color:#e2e8f0;">炮塔彈倉：<strong id="p3d-turret-ammo" style="color:#7dd3fc;">${cfg.turretStartAmmo}</strong> 發</div>
-              <div class="p3d-mod-actions">
-                <button id="p3d-btn-turret-toggle" class="p3d-btn is-accent" type="button">▶ 啟動自動炮塔</button>
-                <button id="p3d-btn-turret-reload" class="p3d-btn" type="button">🔫 裝填彈藥 (+${cfg.turretReloadBatch})</button>
-              </div>
-            </div>
-          </div>
-          <div class="p3d-carriage-foot">
-            <div>
-              <strong id="p3d-carriage-heat-summary">熱能池：22 / 100（安全區）</strong>
-              <span style="color:#94a3b8;margin-left:8px;">開機台越多熱能越高，達 80 冒黑煙引趨熱小怪圍城</span>
-            </div>
-            <div style="display:flex;gap:8px;flex-shrink:0;">
-              <button id="p3d-btn-engine-modal" class="p3d-btn" type="button">🛑 切引擎熄爐 [K]</button>
-              <button id="p3d-btn-launch-modal" class="p3d-btn is-warm" type="button">🚂 破冰發車 (0/3)</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- Settlement Screen Modal -->
-      <div id="p3d-settle-modal" class="p3d-modal hidden" role="dialog" aria-label="停站搜刮結算畫面">
+      <div id="p3d-settle-modal" class="p3d-modal hidden" role="dialog" aria-label="結算">
         <div id="p3d-settle-card" class="p3d-settle-card">
-          <h2 id="p3d-settle-title" class="p3d-settle-title">🚂 破冰發車成功！</h2>
-          <p id="p3d-settle-sub" class="p3d-settle-sub">列車已撞碎前方冰封路障，成功駛離雪地驛站。</p>
+          <h2 id="p3d-settle-title" class="p3d-settle-title">🚂 破冰發車</h2>
           <div class="p3d-settle-grid">
-            <div class="p3d-settle-stat"><span>搜刮量</span><strong id="p3d-settle-loot">0 件</strong></div>
-            <div class="p3d-settle-stat"><span>擊殺數</span><strong id="p3d-settle-kills">0 隻</strong></div>
-            <div class="p3d-settle-stat"><span>本趟用時</span><strong id="p3d-settle-time">00:00</strong></div>
+            <div class="p3d-settle-stat"><span>📦 搜刮</span><strong id="p3d-settle-loot">0</strong></div>
+            <div class="p3d-settle-stat"><span>💀 擊殺</span><strong id="p3d-settle-kills">0</strong></div>
+            <div class="p3d-settle-stat"><span>⏱ 用時</span><strong id="p3d-settle-time">00:00</strong></div>
           </div>
           <div id="p3d-settle-detail" class="p3d-settle-detail"></div>
           <div style="display:flex;gap:8px;justify-content:flex-end;">
-            <a class="p3d-btn" href="/">↩ 返回入口</a>
-            <button id="p3d-btn-restart" class="p3d-btn is-warm" type="button">↻ 再跑一趟（重開）</button>
+            <a class="p3d-btn" href="/"><span>↩ 入口</span></a>
+            <button id="p3d-btn-restart" class="p3d-btn is-warm" type="button"><span>↻ 重開</span></button>
           </div>
         </div>
       </div>
 
       <!-- Centralized Parameter Table Modal -->
-      <div id="p3d-params-modal" class="p3d-modal hidden" role="dialog" aria-label="雪國列車 3D 參數表">
+      <div id="p3d-params-modal" class="p3d-modal hidden" role="dialog" aria-label="參數表">
         <div class="p3d-modal-card">
           <div class="p3d-modal-head">
-            <h3>⚙ 雪國列車 3D 集中參數表（src/3d/config.ts）</h3>
-            <button id="p3d-params-close" class="p3d-btn" style="min-height:36px;" type="button">✕</button>
+            <h3>⚙ 雪國列車 3D 參數表（src/3d/config.ts）</h3>
+            <button id="p3d-params-close" class="p3d-btn" style="min-height:36px;" type="button"><span>✕</span></button>
           </div>
           <div id="p3d-params-body" class="p3d-modal-body"></div>
           <div class="p3d-modal-foot">
-            <button id="p3d-params-reset" class="p3d-btn" type="button">還原預設值</button>
-            <button id="p3d-params-apply" class="p3d-btn is-accent" type="button">套用參數</button>
+            <button id="p3d-params-reset" class="p3d-btn" type="button"><span>還原</span></button>
+            <button id="p3d-params-apply" class="p3d-btn is-accent" type="button"><span>套用</span></button>
           </div>
         </div>
       </div>
     </div>
   `;
 
-  // DOM Handles
-  const rootNode = document.getElementById('p3d-root') as HTMLElement;
-  const hostEl = document.getElementById('p3d-canvas-host') as HTMLElement;
-  const hitVignetteEl = document.getElementById('p3d-hit-vignette') as HTMLElement;
-  const worldFxEl = document.getElementById('p3d-world-fx') as HTMLElement;
-  const statsHudEl = document.getElementById('p3d-stats-hud') as HTMLElement;
-  const fpsValEl = document.getElementById('p3d-fps-val') as HTMLElement;
-  const objValEl = document.getElementById('p3d-obj-val') as HTMLElement;
-  const triValEl = document.getElementById('p3d-tri-val') as HTMLElement;
-  const hpFillEl = document.getElementById('p3d-hp-fill') as HTMLElement;
-  const hpValEl = document.getElementById('p3d-hp-val') as HTMLElement;
-  const tempFillEl = document.getElementById('p3d-temp-fill') as HTMLElement;
-  const tempValEl = document.getElementById('p3d-temp-val') as HTMLElement;
-  const zoneTagEl = document.getElementById('p3d-zone-tag') as HTMLElement;
-  const lightTagEl = document.getElementById('p3d-light-tag') as HTMLElement;
-  const thermalCardEl = document.getElementById('p3d-thermal-card') as HTMLElement;
-  const heatNeedleEl = document.getElementById('p3d-heat-needle') as unknown as SVGGElement;
-  const heatZoneLabelEl = document.getElementById('p3d-heat-zone-label') as HTMLElement;
-  const heatSubEl = document.getElementById('p3d-heat-sub') as HTMLElement;
-  const btnEngineEl = document.getElementById('p3d-btn-engine') as HTMLButtonElement;
-  const stormBannerEl = document.getElementById('p3d-storm-banner') as HTMLElement;
-  const stormTimeEl = document.getElementById('p3d-storm-time') as HTMLElement;
-  const meltPillEl = document.getElementById('p3d-melt-pill') as HTMLElement;
-  const btnFlashEl = document.getElementById('p3d-btn-flash') as HTMLButtonElement;
-  const toastEl = document.getElementById('p3d-toast') as HTMLElement;
-  const promptChipEl = document.getElementById('p3d-prompt-chip') as HTMLButtonElement;
-  const promptTextEl = document.getElementById('p3d-prompt-text') as HTMLElement;
-  const backpackBarEl = document.getElementById('p3d-backpack-bar') as HTMLElement;
-  const ammoBoxEl = document.getElementById('p3d-ammo-box') as HTMLElement;
-  const weaponLabelEl = document.getElementById('p3d-weapon-label') as HTMLElement;
-  const ammoMagEl = document.getElementById('p3d-ammo-mag') as HTMLElement;
-  const ammoResEl = document.getElementById('p3d-ammo-res') as HTMLElement;
-  const reticleEl = document.getElementById('p3d-reticle') as HTMLElement;
-  const reticleAmmoEl = document.getElementById('p3d-reticle-ammo') as HTMLElement;
-  const reloadRingEl = document.getElementById('p3d-reload-ring') as unknown as SVGCircleElement;
-  const fadeCurtainEl = document.getElementById('p3d-fade-curtain') as HTMLElement;
-  const carriageModalEl = document.getElementById('p3d-carriage-modal') as HTMLElement;
-  const modThawBoxEl = document.getElementById('p3d-mod-thaw') as HTMLElement;
-  const thawStatusEl = document.getElementById('p3d-thaw-status') as HTMLElement;
-  const thawBarEl = document.getElementById('p3d-thaw-bar') as HTMLElement;
-  const btnFeedThawEl = document.getElementById('p3d-btn-feed-thaw') as HTMLButtonElement;
-  const btnPreheatThawEl = document.getElementById('p3d-btn-preheat-thaw') as HTMLButtonElement;
-  const btnClaimThawEl = document.getElementById('p3d-btn-claim-thaw') as HTMLButtonElement;
-  const modProcBoxEl = document.getElementById('p3d-mod-proc') as HTMLElement;
-  const procStatusEl = document.getElementById('p3d-proc-status') as HTMLElement;
-  const procBarEl = document.getElementById('p3d-proc-bar') as HTMLElement;
-  const btnProcAmmoEl = document.getElementById('p3d-btn-proc-ammo') as HTMLButtonElement;
-  const btnProcFuelEl = document.getElementById('p3d-btn-proc-fuel') as HTMLButtonElement;
-  const btnClaimProcEl = document.getElementById('p3d-btn-claim-proc') as HTMLButtonElement;
-  const modArmoryBoxEl = document.getElementById('p3d-mod-armory') as HTMLElement;
-  const turretStatusEl = document.getElementById('p3d-turret-status') as HTMLElement;
-  const turretAmmoEl = document.getElementById('p3d-turret-ammo') as HTMLElement;
-  const btnTurretToggleEl = document.getElementById('p3d-btn-turret-toggle') as HTMLButtonElement;
-  const btnTurretReloadEl = document.getElementById('p3d-btn-turret-reload') as HTMLButtonElement;
-  const carriageHeatSummaryEl = document.getElementById('p3d-carriage-heat-summary') as HTMLElement;
-  const btnEngineModalEl = document.getElementById('p3d-btn-engine-modal') as HTMLButtonElement;
-  const btnLaunchModalEl = document.getElementById('p3d-btn-launch-modal') as HTMLButtonElement;
-  const settleModalEl = document.getElementById('p3d-settle-modal') as HTMLElement;
-  const settleCardEl = document.getElementById('p3d-settle-card') as HTMLElement;
-  const settleTitleEl = document.getElementById('p3d-settle-title') as HTMLElement;
-  const settleSubEl = document.getElementById('p3d-settle-sub') as HTMLElement;
-  const settleLootEl = document.getElementById('p3d-settle-loot') as HTMLElement;
-  const settleKillsEl = document.getElementById('p3d-settle-kills') as HTMLElement;
-  const settleTimeEl = document.getElementById('p3d-settle-time') as HTMLElement;
-  const settleDetailEl = document.getElementById('p3d-settle-detail') as HTMLElement;
-  const paramsModalEl = document.getElementById('p3d-params-modal') as HTMLElement;
-  const paramsBodyEl = document.getElementById('p3d-params-body') as HTMLElement;
+  // DOM References
+  const p3dRoot = rootEl.querySelector<HTMLDivElement>('#p3d-root')!;
+  const canvasHost = rootEl.querySelector<HTMLDivElement>('#p3d-canvas-host')!;
+  const frostBorderEl = rootEl.querySelector<HTMLDivElement>('#p3d-frost-border')!;
+  const mothVeilEl = rootEl.querySelector<HTMLDivElement>('#p3d-moth-veil')!;
+  const hitVignetteEl = rootEl.querySelector<HTMLDivElement>('#p3d-hit-vignette')!;
+  const worldFxEl = rootEl.querySelector<HTMLDivElement>('#p3d-world-fx')!;
+  const statsHudEl = rootEl.querySelector<HTMLDivElement>('#p3d-stats-hud')!;
+  const fpsValEl = rootEl.querySelector<HTMLElement>('#p3d-fps-val')!;
+  const objValEl = rootEl.querySelector<HTMLElement>('#p3d-obj-val')!;
+  const triValEl = rootEl.querySelector<HTMLElement>('#p3d-tri-val')!;
+  const hpFillEl = rootEl.querySelector<HTMLDivElement>('#p3d-hp-fill')!;
+  const hpValEl = rootEl.querySelector<HTMLElement>('#p3d-hp-val')!;
+  const tempIconEl = rootEl.querySelector<HTMLElement>('#p3d-temp-icon')!;
+  const tempFillEl = rootEl.querySelector<HTMLDivElement>('#p3d-temp-fill')!;
+  const tempValEl = rootEl.querySelector<HTMLElement>('#p3d-temp-val')!;
+  const scentPillEl = rootEl.querySelector<HTMLDivElement>('#p3d-scent-pill')!;
+  const scentValEl = rootEl.querySelector<HTMLElement>('#p3d-scent-val')!;
+  const thermalPillEl = rootEl.querySelector<HTMLDivElement>('#p3d-thermal-pill')!;
+  const heatNeedleEl = rootEl.querySelector<SVGGElement>('#p3d-heat-needle')!;
+  const heatLedEl = rootEl.querySelector<HTMLElement>('#p3d-heat-led')!;
+  const heatValEl = rootEl.querySelector<HTMLElement>('#p3d-heat-val')!;
+  const btnEngine = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-engine')!;
+  const stormBannerEl = rootEl.querySelector<HTMLDivElement>('#p3d-storm-banner')!;
+  const stormTimeEl = rootEl.querySelector<HTMLElement>('#p3d-storm-time')!;
+  const meltPillEl = rootEl.querySelector<HTMLElement>('#p3d-melt-pill')!;
+  const warnTrayEl = rootEl.querySelector<HTMLDivElement>('#p3d-warn-tray')!;
+  const btnView = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-view')!;
+  const btnFlash = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-flash')!;
+  const btnBurn = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-burn')!;
+  const btnScent = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-scent')!;
+  const btnParams = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-params')!;
+  const promptChipEl = rootEl.querySelector<HTMLButtonElement>('#p3d-prompt-chip')!;
+  const promptKeyEl = rootEl.querySelector<HTMLElement>('#p3d-prompt-key')!;
+  const promptTextEl = rootEl.querySelector<HTMLElement>('#p3d-prompt-text')!;
+  const interiorDockEl = rootEl.querySelector<HTMLDivElement>('#p3d-interior-dock')!;
+  const dockSlotTitleEl = rootEl.querySelector<HTMLElement>('#p3d-dock-slot-title')!;
+  const dockZoneBadgeEl = rootEl.querySelector<HTMLElement>('#p3d-dock-zone-badge')!;
+  const dockHullEl = rootEl.querySelector<HTMLElement>('#p3d-dock-hull')!;
+  const btnExitTrain = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-exit-train')!;
+  const zoneTabsEl = rootEl.querySelector<HTMLDivElement>('#p3d-zone-tabs')!;
+  const dockActionsEl = rootEl.querySelector<HTMLDivElement>('#p3d-dock-actions')!;
+  const backpackBarEl = rootEl.querySelector<HTMLDivElement>('#p3d-backpack-bar')!;
+  const ammoBoxEl = rootEl.querySelector<HTMLDivElement>('#p3d-ammo-box')!;
+  const weaponIconEl = rootEl.querySelector<HTMLElement>('#p3d-weapon-icon')!;
+  const ammoMagEl = rootEl.querySelector<HTMLElement>('#p3d-ammo-mag')!;
+  const ammoResWrapEl = rootEl.querySelector<HTMLElement>('#p3d-ammo-res-wrap')!;
+  const ammoResEl = rootEl.querySelector<HTMLElement>('#p3d-ammo-res')!;
+  const reticleEl = rootEl.querySelector<HTMLDivElement>('#p3d-reticle')!;
+  const reticleAmmoEl = rootEl.querySelector<HTMLElement>('#p3d-reticle-ammo')!;
+  const reloadRingEl = rootEl.querySelector<SVGCircleElement>('#p3d-reload-ring')!;
+  const fadeCurtainEl = rootEl.querySelector<HTMLDivElement>('#p3d-fade-curtain')!;
+  const settleModalEl = rootEl.querySelector<HTMLDivElement>('#p3d-settle-modal')!;
+  const settleCardEl = rootEl.querySelector<HTMLDivElement>('#p3d-settle-card')!;
+  const settleTitleEl = rootEl.querySelector<HTMLElement>('#p3d-settle-title')!;
+  const settleLootEl = rootEl.querySelector<HTMLElement>('#p3d-settle-loot')!;
+  const settleKillsEl = rootEl.querySelector<HTMLElement>('#p3d-settle-kills')!;
+  const settleTimeEl = rootEl.querySelector<HTMLElement>('#p3d-settle-time')!;
+  const settleDetailEl = rootEl.querySelector<HTMLElement>('#p3d-settle-detail')!;
+  const btnRestart = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-restart')!;
+  const paramsModalEl = rootEl.querySelector<HTMLDivElement>('#p3d-params-modal')!;
+  const paramsBodyEl = rootEl.querySelector<HTMLDivElement>('#p3d-params-body')!;
+  const paramsCloseBtn = rootEl.querySelector<HTMLButtonElement>('#p3d-params-close')!;
+  const paramsResetBtn = rootEl.querySelector<HTMLButtonElement>('#p3d-params-reset')!;
+  const paramsApplyBtn = rootEl.querySelector<HTMLButtonElement>('#p3d-params-apply')!;
 
-  const alertEls: Record<string, HTMLElement> = {
-    beast_west: document.getElementById('p3d-alert-beast_west') as HTMLElement,
-    beast_east: document.getElementById('p3d-alert-beast_east') as HTMLElement,
+  const alertEls: Record<string, HTMLDivElement> = {
+    beast_west: rootEl.querySelector<HTMLDivElement>('#p3d-alert-beast_west')!,
+    beast_east: rootEl.querySelector<HTMLDivElement>('#p3d-alert-beast_east')!,
+    stalker_0: rootEl.querySelector<HTMLDivElement>('#p3d-alert-stalker_0')!,
   };
 
   // =========================================================================
-  // 1. Renderer, Scene & 45° Isometric Orthographic Camera
+  // Three.js Renderer, Scene & Isometric Orthographic Camera
   // =========================================================================
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(hostEl.clientWidth || window.innerWidth, hostEl.clientHeight || window.innerHeight);
+  renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
-  hostEl.appendChild(renderer.domElement);
+  canvasHost.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const world = buildSnowTrainWorld(scene, cfg);
+  scene.background = new THREE.Color(0x04070e);
+  scene.fog = new THREE.FogExp2(0x050a14, cfg.fogDensity);
 
   const frustumHalfHeight = 11.2;
-  const aspect = Math.max(1, hostEl.clientWidth) / Math.max(1, hostEl.clientHeight);
+  const aspect0 = Math.max(0.5, window.innerWidth / Math.max(1, window.innerHeight));
   const camera = new THREE.OrthographicCamera(
-    -frustumHalfHeight * aspect,
-    frustumHalfHeight * aspect,
+    -frustumHalfHeight * aspect0,
+    frustumHalfHeight * aspect0,
     frustumHalfHeight,
     -frustumHalfHeight,
-    0.5,
-    150,
+    0.1,
+    140,
   );
-  camera.zoom = cfg.cameraZoomDefault;
+  let targetZoom = cfg.cameraZoomDefault;
+  camera.zoom = targetZoom;
   camera.updateProjectionMatrix();
 
-  // =========================================================================
-  // 2. Player Character (Seated at Y = 0) + SpotLight Flashlight
-  // =========================================================================
-  const spawnPos = { x: -2.6, z: 1.5 };
-  let playerX = spawnPos.x;
-  let playerZ = spawnPos.z;
-  let playerYaw = Math.PI * 0.85;
+  const world = buildSnowTrainWorld(scene, cfg);
 
+  // =========================================================================
+  // Player Block Mesh + Flashlight SpotLight + Stealth Glow
+  // =========================================================================
   const playerGroup = new THREE.Group();
-  playerGroup.position.set(playerX, 0, playerZ);
-  const playerBodyGroup = new THREE.Group();
-  playerGroup.add(playerBodyGroup);
+  const spawnX = -3.8;
+  const spawnZ = 0.35;
+  playerGroup.position.set(spawnX, 0, spawnZ);
 
-  const pParkaMat = new THREE.MeshStandardMaterial({ color: 0xe07a22, roughness: 0.68, metalness: 0.08 });
-  const pDarkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.35 });
-  const pHeadMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.55, metalness: 0.12 });
-  const pGunMat = new THREE.MeshStandardMaterial({ color: 0x3b4c63, roughness: 0.42, metalness: 0.65 });
-
-  const pBoots = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.35, 0.24, 12), pDarkMat);
-  pBoots.position.y = 0.12;
-  pBoots.castShadow = true;
-  playerBodyGroup.add(pBoots);
-
-  const pTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.36, 0.8, 14), pParkaMat);
-  pTorso.position.y = 0.64;
-  pTorso.castShadow = true;
-  pTorso.receiveShadow = true;
-  playerBodyGroup.add(pTorso);
-
-  const pPack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.26), pDarkMat);
-  pPack.position.set(0, 0.72, -0.34);
-  pPack.castShadow = true;
-  playerBodyGroup.add(pPack);
-
-  const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 12), pHeadMat);
-  pHead.position.y = 1.28;
-  pHead.castShadow = true;
-  playerBodyGroup.add(pHead);
-
-  const pVisor = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.13, 0.14), pDarkMat);
-  pVisor.position.set(0, 1.3, 0.21);
-  playerBodyGroup.add(pVisor);
-
-  const pGun = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.94), pGunMat);
-  pGun.position.set(0.24, 0.82, 0.44);
-  pGun.castShadow = true;
-  playerBodyGroup.add(pGun);
-
-  const flashBulbMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: new THREE.Color(0xbae6fd),
-    emissiveIntensity: 3.2,
+  const parkaMat = new THREE.MeshStandardMaterial({ color: 0xea6a2a, roughness: 0.72, metalness: 0.08 });
+  const packMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.78, metalness: 0.2 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xf1d0b5, roughness: 0.7 });
+  const hoodMat = new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.8 });
+  const gunMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.72 });
+  const flameBarrelMat = new THREE.MeshStandardMaterial({
+    color: 0xf97316,
+    emissive: new THREE.Color(0xea580c),
+    emissiveIntensity: 1.4,
+    roughness: 0.35,
+    metalness: 0.5,
   });
-  const flashBulb = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.12, 8), flashBulbMat);
-  flashBulb.rotation.x = Math.PI / 2;
-  flashBulb.position.set(0.33, 0.86, 0.84);
-  playerBodyGroup.add(flashBulb);
 
-  const muzzleAnchor = new THREE.Object3D();
-  muzzleAnchor.position.set(0.24, 0.86, 0.98);
-  playerBodyGroup.add(muzzleAnchor);
+  const pBody = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 1.05, 12), parkaMat);
+  pBody.position.y = 0.53;
+  pBody.castShadow = true;
+  pBody.receiveShadow = true;
+  playerGroup.add(pBody);
 
-  const muzzleFlashMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.18, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 }),
-  );
-  muzzleFlashMesh.position.set(0.24, 0.86, 1.0);
+  const pPack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.56, 0.28), packMat);
+  pPack.position.set(0, 0.64, -0.34);
+  pPack.castShadow = true;
+  playerGroup.add(pPack);
+
+  const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.25, 12, 10), headMat);
+  pHead.position.y = 1.24;
+  pHead.castShadow = true;
+  playerGroup.add(pHead);
+
+  const pHood = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.3, 0.24, 12), hoodMat);
+  pHood.position.set(0, 1.32, -0.04);
+  playerGroup.add(pHood);
+
+  const gunGroup = new THREE.Group();
+  gunGroup.position.set(0.28, 0.82, 0.24);
+  const gunMesh = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.72), gunMat);
+  gunMesh.position.set(0, 0, 0.14);
+  gunMesh.castShadow = true;
+  gunGroup.add(gunMesh);
+
+  const muzzleFlashMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const muzzleFlashMesh = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), muzzleFlashMat);
+  muzzleFlashMesh.position.set(0, 0, 0.58);
   muzzleFlashMesh.visible = false;
-  playerBodyGroup.add(muzzleFlashMesh);
+  gunGroup.add(muzzleFlashMesh);
+  playerGroup.add(gunGroup);
 
-  const muzzleLight = new THREE.PointLight(0xffb84d, 0, 7.5, 2);
-  muzzleLight.position.set(0.24, 1.05, 1.05);
-  playerBodyGroup.add(muzzleLight);
+  const flashlightSpot = new THREE.SpotLight(
+    0xfff3d6,
+    cfg.flashlightIntensity,
+    cfg.flashlightDistance,
+    (cfg.flashlightAngleDeg * Math.PI) / 180,
+    cfg.flashlightPenumbra,
+    1.25,
+  );
+  flashlightSpot.position.set(0.24, 1.05, 0.34);
+  flashlightSpot.castShadow = false;
+  const flashlightTarget = new THREE.Object3D();
+  flashlightTarget.position.set(0.24, 0.05, 11.5);
+  playerGroup.add(flashlightSpot);
+  playerGroup.add(flashlightTarget);
+  flashlightSpot.target = flashlightTarget;
+
+  const stealthLight = new THREE.PointLight(0x93c5fd, cfg.stealthLightIntensity, cfg.stealthLightRadius, 1.8);
+  stealthLight.position.set(0, 1.35, 0);
+  stealthLight.castShadow = false;
+  playerGroup.add(stealthLight);
 
   scene.add(playerGroup);
 
-  const flashlight = new THREE.SpotLight(
-    0xdff2ff,
-    cfg.flashlightIntensity,
-    cfg.flashlightDistance,
-    THREE.MathUtils.degToRad(cfg.flashlightAngleDeg),
-    cfg.flashlightPenumbra,
-    1.28,
-  );
-  flashlight.castShadow = false;
-  scene.add(flashlight);
-  scene.add(flashlight.target);
-
-  const stealthLight = new THREE.PointLight(0x88b4dc, cfg.stealthLightIntensity, cfg.stealthLightRadius, 1.8);
-  stealthLight.position.set(playerX, 0.9, playerZ);
-  stealthLight.castShadow = false;
-  scene.add(stealthLight);
-
   // =========================================================================
-  // 3. Strictly Pre-Allocated Pools (Tracers, Sparks, Ice Shards, Flames, Chimney Smoke — ZERO runtime new!)
+  // Pre-Allocated Object Pools (ZERO runtime `new Geometry` / `new Material`!)
   // =========================================================================
   const tracerPool: TracerVisual[] = [];
-  const sharedTracerGeo = new THREE.BoxGeometry(0.055, 0.055, 1);
+  const tracerGeo = new THREE.BoxGeometry(0.06, 0.06, 1.0);
   for (let i = 0; i < 16; i++) {
-    const mat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 });
-    const mesh = new THREE.Mesh(sharedTracerGeo, mat);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.9 });
+    const mesh = new THREE.Mesh(tracerGeo, mat);
     mesh.visible = false;
     scene.add(mesh);
-    tracerPool.push({ mesh, mat, life: 0, maxLife: 0.09 });
+    tracerPool.push({ mesh, mat, life: 0, maxLife: 0.08 });
   }
   let tracerCursor = 0;
 
-  const sharedSparkGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
-  const sparkMatAmber = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-  const sparkMatCrimson = new THREE.MeshBasicMaterial({ color: 0xff4757 });
-  const sparkMatIce = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
-  const sparkPool: ParticleVisual[] = [];
-  for (let i = 0; i < 48; i++) {
-    const mesh = new THREE.Mesh(sharedSparkGeo, sparkMatAmber);
+  const iceShardPool: ParticleVisual[] = [];
+  const iceShardGeo = new THREE.OctahedronGeometry(0.16, 0);
+  const iceShardMat = new THREE.MeshStandardMaterial({
+    color: 0xbae6fd,
+    emissive: new THREE.Color(0x38bdf8),
+    emissiveIntensity: 0.85,
+    roughness: 0.2,
+  });
+  for (let i = 0; i < 56; i++) {
+    const mesh = new THREE.Mesh(iceShardGeo, iceShardMat);
     mesh.visible = false;
     scene.add(mesh);
-    sparkPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 6, life: 0, maxLife: 0.28, scaleStart: 1, scaleEnd: 0.4, gravity: 13.5 });
+    iceShardPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 0.6, scaleStart: 1, scaleEnd: 0.1, gravity: 13 });
+  }
+  let iceShardCursor = 0;
+
+  const sparkPool: ParticleVisual[] = [];
+  const sparkGeo = new THREE.BoxGeometry(0.09, 0.09, 0.18);
+  const sparkMat = new THREE.MeshBasicMaterial({ color: 0xfde047 });
+  for (let i = 0; i < 36; i++) {
+    const mesh = new THREE.Mesh(sparkGeo, sparkMat);
+    mesh.visible = false;
+    scene.add(mesh);
+    sparkPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 0.28, scaleStart: 1, scaleEnd: 0.1, gravity: 9 });
   }
   let sparkCursor = 0;
 
-  // Pre-allocated Ice-Shatter Pool (72 meshes, 1 shared ConeGeometry, 2 shared materials)
-  const sharedIceShardGeo = new THREE.ConeGeometry(0.18, 0.42, 4);
-  const iceShardMatLight = new THREE.MeshBasicMaterial({ color: 0xbae6fd });
-  const iceShardMatDeep = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-  const iceShardPool: ParticleVisual[] = [];
-  for (let i = 0; i < 72; i++) {
-    const mesh = new THREE.Mesh(sharedIceShardGeo, i % 2 === 0 ? iceShardMatLight : iceShardMatDeep);
-    mesh.visible = false;
-    scene.add(mesh);
-    iceShardPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 8, life: 0, maxLife: 0.9, scaleStart: 1, scaleEnd: 0.65, gravity: 13.5 });
-  }
-  let shardCursor = 0;
-
-  // Pre-allocated Flamethrower Flame Pool (48 meshes, 1 shared SphereGeometry, 2 shared flame materials)
-  const sharedFlameGeo = new THREE.SphereGeometry(0.24, 7, 7);
-  const flameMatHot = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.9 });
-  const flameMatOrange = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 });
   const flamePool: ParticleVisual[] = [];
-  for (let i = 0; i < 48; i++) {
-    const mesh = new THREE.Mesh(sharedFlameGeo, i % 2 === 0 ? flameMatHot : flameMatOrange);
+  const flameGeo = new THREE.SphereGeometry(0.26, 7, 6);
+  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.88 });
+  for (let i = 0; i < 42; i++) {
+    const mesh = new THREE.Mesh(flameGeo, flameMat);
     mesh.visible = false;
     scene.add(mesh);
-    flamePool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 2, life: 0, maxLife: 0.36, scaleStart: 0.6, scaleEnd: 2.2, gravity: -1.5 });
+    flamePool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 0.32, scaleStart: 0.65, scaleEnd: 1.9, gravity: -1.6 });
   }
   let flameCursor = 0;
 
-  // Pre-allocated Chimney Smoke Pool (36 meshes, 1 shared SphereGeometry, 3 shared zone materials)
-  const sharedSmokeGeo = new THREE.SphereGeometry(0.36, 8, 7);
-  const smokeMatSafe = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.35 });
-  const smokeMatWarn = new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.58 });
-  const smokeMatDanger = new THREE.MeshBasicMaterial({ color: 0x0b0f17, transparent: true, opacity: 0.88 });
   const smokePool: ParticleVisual[] = [];
-  for (let i = 0; i < 36; i++) {
-    const mesh = new THREE.Mesh(sharedSmokeGeo, smokeMatSafe);
+  const smokeGeo = new THREE.SphereGeometry(0.42, 7, 6);
+  const smokeMat = new THREE.MeshBasicMaterial({ color: 0x111827, transparent: true, opacity: 0.78 });
+  for (let i = 0; i < 30; i++) {
+    const mesh = new THREE.Mesh(smokeGeo, smokeMat);
     mesh.visible = false;
     scene.add(mesh);
-    smokePool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 1, life: 0, maxLife: 2.1, scaleStart: 0.7, scaleEnd: 2.6, gravity: -0.6 });
+    smokePool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 1.5, scaleStart: 0.6, scaleEnd: 2.5, gravity: -0.6 });
   }
   let smokeCursor = 0;
-  let smokeSpawnAccum = 0;
 
-  const spawnTracer = (
-    x1: number,
-    y1: number,
-    z1: number,
-    x2: number,
-    y2: number,
-    z2: number,
-    colorHex = 0xfef08a,
-  ) => {
-    const tr = tracerPool[tracerCursor++ % tracerPool.length];
-    const dist = Math.max(0.1, Math.hypot(x2 - x1, y2 - y1, z2 - z1));
-    tr.mat.color.setHex(colorHex);
-    tr.mesh.position.set((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
-    tr.mesh.scale.set(1, 1, dist);
-    tr.mesh.lookAt(x2, y2, z2);
-    tr.mesh.visible = true;
-    tr.life = 0.09;
-    tr.maxLife = 0.09;
-    tr.mat.opacity = 0.95;
-  };
+  const scentPool: ParticleVisual[] = [];
+  const scentGeo = new THREE.SphereGeometry(0.24, 7, 6);
+  const scentMat = new THREE.MeshBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.62 });
+  for (let i = 0; i < 24; i++) {
+    const mesh = new THREE.Mesh(scentGeo, scentMat);
+    mesh.visible = false;
+    scene.add(mesh);
+    scentPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 0.85, scaleStart: 0.5, scaleEnd: 2.2, gravity: -0.8 });
+  }
+  let scentCursor = 0;
 
-  const spawnSparks = (x: number, y: number, z: number, kind: 'amber' | 'crimson' | 'ice', count = 7) => {
-    const mat = kind === 'crimson' ? sparkMatCrimson : kind === 'ice' ? sparkMatIce : sparkMatAmber;
+  const spawnIceBurst = (wx: number, wy: number, wz: number, count: number, speed = 5.5) => {
     for (let i = 0; i < count; i++) {
-      const sp = sparkPool[sparkCursor++ % sparkPool.length];
+      const p = iceShardPool[iceShardCursor];
+      iceShardCursor = (iceShardCursor + 1) % iceShardPool.length;
       const ang = Math.random() * Math.PI * 2;
-      const spd = 2.6 + Math.random() * 5.2;
-      sp.mesh.material = mat;
-      sp.mesh.position.set(x, y, z);
-      sp.mesh.scale.setScalar(1);
-      sp.mesh.visible = true;
-      sp.vx = Math.cos(ang) * spd;
-      sp.vy = 2.4 + Math.random() * 3.4;
-      sp.vz = Math.sin(ang) * spd;
-      sp.life = 0.28;
-      sp.maxLife = 0.28;
+      const spd = speed * (0.35 + Math.random() * 0.85);
+      p.mesh.position.set(wx, wy, wz);
+      p.mesh.scale.setScalar(0.8 + Math.random() * 0.7);
+      p.mesh.visible = true;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = 2.4 + Math.random() * 4.2;
+      p.vz = Math.sin(ang) * spd;
+      p.rotSpd = 6 + Math.random() * 10;
+      p.maxLife = 0.48 + Math.random() * 0.34;
+      p.life = p.maxLife;
+      p.scaleStart = p.mesh.scale.x;
+      p.scaleEnd = 0.1;
+      p.gravity = 13.5;
     }
   };
 
-  const spawnIceShatterBurst = (x: number, y: number, z: number, count = 24) => {
+  const spawnSparks = (wx: number, wy: number, wz: number, count: number) => {
     for (let i = 0; i < count; i++) {
-      const sh = iceShardPool[shardCursor++ % iceShardPool.length];
+      const p = sparkPool[sparkCursor];
+      sparkCursor = (sparkCursor + 1) % sparkPool.length;
       const ang = Math.random() * Math.PI * 2;
-      const spd = 2.5 + Math.random() * 6.8;
-      sh.mesh.position.set(x + (Math.random() - 0.5) * 0.7, y + Math.random() * 0.8, z + (Math.random() - 0.5) * 0.7);
-      sh.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-      sh.mesh.scale.setScalar(1);
-      sh.mesh.visible = true;
-      sh.vx = Math.cos(ang) * spd;
-      sh.vy = 3.2 + Math.random() * 5.2;
-      sh.vz = Math.sin(ang) * spd;
-      sh.rotSpd = 6 + Math.random() * 8;
-      sh.life = 0.88 + Math.random() * 0.35;
-      sh.maxLife = sh.life;
+      const spd = 2.8 + Math.random() * 4.2;
+      p.mesh.position.set(wx, wy, wz);
+      p.mesh.scale.setScalar(1);
+      p.mesh.visible = true;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = 1.6 + Math.random() * 2.8;
+      p.vz = Math.sin(ang) * spd;
+      p.rotSpd = 10;
+      p.maxLife = 0.24 + Math.random() * 0.14;
+      p.life = p.maxLife;
+      p.scaleStart = 1;
+      p.scaleEnd = 0.1;
+      p.gravity = 9.5;
     }
   };
 
-  const spawnFlameBurst = (ox: number, oy: number, oz: number, dirX: number, dirZ: number) => {
+  const spawnFlameJet = (ox: number, oy: number, oz: number, dirX: number, dirZ: number) => {
     for (let i = 0; i < 6; i++) {
-      const fl = flamePool[flameCursor++ % flamePool.length];
-      const spread = (Math.random() - 0.5) * 0.48;
-      const cos = Math.cos(spread);
-      const sin = Math.sin(spread);
-      const fx = dirX * cos - dirZ * sin;
-      const fz = dirX * sin + dirZ * cos;
-      const spd = 11 + Math.random() * 7;
-      fl.mesh.position.set(ox, oy, oz);
-      fl.mesh.scale.setScalar(0.55);
-      fl.mesh.visible = true;
-      fl.vx = fx * spd;
-      fl.vy = 0.4 + Math.random() * 1.1;
-      fl.vz = fz * spd;
-      fl.life = 0.34 + Math.random() * 0.14;
-      fl.maxLife = fl.life;
+      const p = flamePool[flameCursor];
+      flameCursor = (flameCursor + 1) % flamePool.length;
+      const spread = (Math.random() - 0.5) * 0.42;
+      const cosS = Math.cos(spread);
+      const sinS = Math.sin(spread);
+      const vx = (dirX * cosS - dirZ * sinS) * (10.5 + Math.random() * 5.0);
+      const vz = (dirX * sinS + dirZ * cosS) * (10.5 + Math.random() * 5.0);
+      p.mesh.position.set(ox, oy, oz);
+      p.mesh.scale.setScalar(0.65);
+      p.mesh.visible = true;
+      p.vx = vx;
+      p.vy = 0.5 + Math.random() * 0.8;
+      p.vz = vz;
+      p.rotSpd = 4;
+      p.maxLife = 0.26 + Math.random() * 0.12;
+      p.life = p.maxLife;
+      p.scaleStart = 0.65;
+      p.scaleEnd = 1.85;
+      p.gravity = -1.6;
     }
   };
 
-  const spawnChimneySmoke = (zone: ThermalZone) => {
-    const sm = smokePool[smokeCursor++ % smokePool.length];
-    sm.mesh.material = zone === 'danger' ? smokeMatDanger : zone === 'warn' ? smokeMatWarn : smokeMatSafe;
-    sm.mesh.position.set(
-      world.chimneyTop.x + (Math.random() - 0.5) * 0.35,
+  const spawnChimneySmoke = () => {
+    const p = smokePool[smokeCursor];
+    smokeCursor = (smokeCursor + 1) % smokePool.length;
+    p.mesh.position.set(
+      world.chimneyTop.x + (Math.random() - 0.5) * 0.25,
       world.chimneyTop.y,
-      world.chimneyTop.z + (Math.random() - 0.5) * 0.35,
+      world.chimneyTop.z + (Math.random() - 0.5) * 0.25,
     );
-    const baseScale = zone === 'danger' ? 1.45 : zone === 'warn' ? 1.0 : 0.65;
-    sm.scaleStart = baseScale;
-    sm.scaleEnd = baseScale * 2.5;
-    sm.mesh.scale.setScalar(baseScale);
-    sm.mesh.visible = true;
-    sm.vx = -0.9 + (Math.random() - 0.5) * 0.6;
-    sm.vy = zone === 'danger' ? 3.2 : 2.1;
-    sm.vz = -0.4 + (Math.random() - 0.5) * 0.5;
-    sm.life = zone === 'danger' ? 2.2 : 1.6;
-    sm.maxLife = sm.life;
+    p.mesh.scale.setScalar(0.65);
+    p.mesh.visible = true;
+    p.vx = -0.7 + (Math.random() - 0.5) * 0.6;
+    p.vy = 2.6 + Math.random() * 1.1;
+    p.vz = -0.3 + (Math.random() - 0.5) * 0.6;
+    p.rotSpd = 1.4;
+    p.maxLife = 1.45;
+    p.life = p.maxLife;
+    p.scaleStart = 0.65;
+    p.scaleEnd = 2.6;
+    p.gravity = -0.5;
   };
 
-  const damagePopups: DamagePopup[] = [];
-  const spawnWorldPopup = (
-    wx: number,
-    wy: number,
-    wz: number,
-    text: string,
-    variant: 'weakspot' | 'ricochet' | 'normal' = 'normal',
-  ) => {
-    const el = document.createElement('div');
-    el.className = `p3d-dmg-pop ${variant === 'weakspot' ? 'is-weakspot' : variant === 'ricochet' ? 'is-ricochet' : ''}`;
-    el.textContent = text;
-    worldFxEl.appendChild(el);
-    damagePopups.push({ el, wx, wy, wz, life: 0.78, maxLife: 0.78 });
+  const spawnScentMist = (wx: number, wz: number, count = 8) => {
+    for (let i = 0; i < count; i++) {
+      const p = scentPool[scentCursor];
+      scentCursor = (scentCursor + 1) % scentPool.length;
+      const ang = Math.random() * Math.PI * 2;
+      p.mesh.position.set(wx + Math.cos(ang) * 0.4, 0.85, wz + Math.sin(ang) * 0.4);
+      p.mesh.scale.setScalar(0.5);
+      p.mesh.visible = true;
+      p.vx = Math.cos(ang) * (1.2 + Math.random() * 1.5);
+      p.vy = 0.8 + Math.random() * 0.8;
+      p.vz = Math.sin(ang) * (1.2 + Math.random() * 1.5);
+      p.rotSpd = 2;
+      p.maxLife = 0.78;
+      p.life = p.maxLife;
+      p.scaleStart = 0.5;
+      p.scaleEnd = 2.1;
+      p.gravity = -0.7;
+    }
   };
 
-  const clearAllPopupsAndPools = () => {
-    for (const pop of damagePopups) pop.el.remove();
-    damagePopups.length = 0;
-    for (const tr of tracerPool) {
-      tr.life = 0;
-      tr.mesh.visible = false;
-    }
-    for (const pool of [sparkPool, iceShardPool, flamePool, smokePool]) {
-      for (const p of pool) {
-        p.life = 0;
-        p.mesh.visible = false;
-      }
-    }
+  const spawnTracer = (from: THREE.Vector3, to: THREE.Vector3, colorHex = 0xfef08a) => {
+    const tr = tracerPool[tracerCursor];
+    tracerCursor = (tracerCursor + 1) % tracerPool.length;
+    const dist = Math.max(0.2, from.distanceTo(to));
+    tr.mesh.position.copy(from).lerp(to, 0.5);
+    tr.mesh.scale.set(1, 1, dist);
+    tr.mesh.lookAt(to);
+    tr.mat.color.setHex(colorHex);
+    tr.mat.opacity = 0.95;
+    tr.mesh.visible = true;
+    tr.maxLife = 0.085;
+    tr.life = tr.maxLife;
   };
 
   // =========================================================================
-  // 4. Core Run State (2A Survival + 2B Carriages, Flamethrower & Thermal Pool)
+  // Core Game State (3A + 3B + 3C)
   // =========================================================================
   let phase: RunPhase = 'playing';
-  let flashlightOn = true;
-  let bodyTemp = 100;
-  let frozenSlots = 0;
+  let viewMode: ViewMode = 'exterior';
+  let mannedStation: MannedStation = 'none';
+  let selectedSlotId = 'slot_mid_1';
+
   let playerHp = cfg.playerMaxHp;
-  let stormLeftSec = cfg.stormDurationSec;
-  let elapsedSec = 0;
-  let launchElapsed = 0;
-  let flickerTimer = 0;
-  let hitFlashTimer = 0;
-  let toastTimer = 0;
-
-  let backpack: Array<LootItemKind | null> = new Array(cfg.backpackSlots).fill(null);
+  let bodyTemp = 100;
+  let frozenSlotsCount = 0;
+  let flashlightOn = true;
+  let stormTimer = cfg.stormDurationSec;
+  let runElapsedSec = 0;
   let totalLootCollected = 0;
-  let cratesOpenedCount = 0;
-  let totalFuelBurned = 0;
-  let totalMeltLooted = 0;
-  let totalFuelLooted = 0;
-  let totalAmmoLooted = 0;
-  let kills = 0;
-
-  // 2B Carriage Production & Thermal Pool State
-  let engineRunning = true;
-  let heatLevel = cfg.heatBaseEngine;
-  let siegeCooldown = 0;
-  let siegeWavesTriggered = 0;
-  let flamethrowerEquipped = false;
-
-  // Slot 1: 解凍廂 (organ -> Heatwave Flamethrower component; also supports preheat booster)
-  let thawState: 'idle' | 'running' | 'ready' = 'idle';
-  let thawPreheatOn = false;
-  let thawProgress = 0;
-
-  // Slot 2: 加工廂 (raw -> ammo +36 or fuel +1)
-  let procState: 'idle' | 'running' | 'ready' = 'idle';
-  let procRecipe: ProcRecipe = 'ammo';
-  let procProgress = 0;
-
-  // Slot 3: 武裝廂 Auto-Turret
-  let turretEnabled = false;
-  let turretAmmo = cfg.turretStartAmmo;
-  let turretFireCooldown = 0;
-  let turretMuzzleTimer = 0;
-
-  // Combat & Raycaster State
-  const aimRaycaster = new THREE.Raycaster();
-  const shotRaycaster = new THREE.Raycaster();
-  const groundPlaneY0 = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const mouseNdc = new THREE.Vector2(0, 0);
-  const aimWorldPoint = new THREE.Vector3(playerX + 4, 0, playerZ - 3);
-  let hasFreshAimSinceReset = false;
+  let totalKills = 0;
+  let launchTimer = 0;
+  let hitVignetteTimer = 0;
   let spawnGraceSec = 1.5;
-  let isFiringHeld = false;
-  let magAmmo = cfg.magazineSize;
+  let frontHullIntegrity = 100;
+
+  // Player Weapon & Tactile Recoil
+  let ammoInMag = cfg.magazineSize;
   let reserveAmmo = cfg.startingReserveAmmo;
-  let reloading = false;
-  let reloadElapsed = 0;
+  let reloadTimer = 0;
   let fireCooldown = 0;
   let muzzleFlashTimer = 0;
-  let camKickX = 0;
-  let camKickZ = 0;
+  let recoilOffset = 0;
+  let camShakeTimer = 0;
+  let hasFlamethrower = false;
 
-  let nearCrate: LootCrate3D | null = null;
-  let nearOrgan: OrganDrop3D | null = null;
-  let nearTrainZone = false;
+  // 3B Ecology State
+  let mothOcclusion = 0;
+  let scentMaskTimer = 0;
+  let scentMistTick = 0;
 
-  const showToast = (msg: string, tone: 'normal' | 'warm' | 'danger' = 'normal', duration = 2.6) => {
-    toastEl.textContent = msg;
-    toastEl.className = `p3d-toast ${tone === 'warm' ? 'is-warm' : tone === 'danger' ? 'is-danger' : ''}`;
-    toastTimer = duration;
+  // 3C Production & Manual Stations
+  let thawState: 'idle' | 'running' | 'preheat' | 'ready' = 'idle';
+  let thawProgressSec = 0;
+  let procState: 'idle' | 'running' | 'ready' = 'idle';
+  let procRecipe: ProcRecipe = 'ammo';
+  let procProgressSec = 0;
+
+  let turretMag = cfg.turretMagSize;
+  let turretReserve = cfg.turretStartAmmo;
+  let turretReloadTimer = 0;
+  let turretFireCooldown = 0;
+  let turretMuzzleTimer = 0;
+  let turretYaw = 0;
+
+  let searchlightYaw = 0;
+
+  // Thermal Pool & Siege
+  let engineRunning = true;
+  let thermalHeat = cfg.heatBaseEngine;
+  let thermalZone: ThermalZone = 'safe';
+  let siegeCooldown = 0;
+  let smokeTimer = 0;
+
+  // Backpack
+  let backpack: Array<LootItemKind | null> = Array.from({ length: cfg.backpackSlots }, () => null);
+  let lastBackpackSig = '';
+  let lastDockSig = '';
+  let lastWarnSig = '';
+
+  // 3A Contextual Hint Proficiency Counter (show first 3 uses, auto-hide once >= 3!)
+  let hintUses: Record<HintKind, number> = {
+    loot: 0,
+    board: 0,
+    exit: 0,
+    organ: 0,
+    launch: 0,
   };
 
-  const isSlotFrozen = (idx: number): boolean => idx >= backpack.length - frozenSlots;
+  // Input & Aiming
+  const keys = new Set<string>();
+  const mouseNdc = new THREE.Vector2(0, 0);
+  let mouseClientX = window.innerWidth / 2;
+  let mouseClientY = window.innerHeight / 2;
+  let mouseInside = false;
+  let mouseDown = false;
+  let hasFreshAimSinceReset = false;
+  const aimPoint = new THREE.Vector3(spawnX, 0, spawnZ - 3);
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const raycaster = new THREE.Raycaster();
+  let playerYaw = Math.PI * 0.85; // Faces locomotive away from south monsters!
 
-  const countItems = (kind: LootItemKind, unfrozenOnly: boolean): number => {
+  const damagePopups: DamagePopup[] = [];
+  const tempVec3 = new THREE.Vector3();
+
+  // =========================================================================
+  // Helpers: Slot & Zone Queries
+  // =========================================================================
+  const getSlotById = (id: string): InteriorSlot3D =>
+    world.interiorSlots.find((s) => s.id === id) ?? world.interiorSlots[0];
+
+  const getSlotWithDevice = (dev: InteriorDeviceType): InteriorSlot3D | null =>
+    world.interiorSlots.find((s) => s.device === dev) ?? null;
+
+  const getDeviceMultiplier = (dev: InteriorDeviceType): number => {
+    const slot = getSlotWithDevice(dev);
+    if (!slot) return 0;
+    return evaluateDeviceZone(dev, slot.zone).multiplier;
+  };
+
+  const getEffectiveLightPoolRadius = (): number => {
+    const heaterSlot = getSlotWithDevice('heater');
+    if (!heaterSlot) return cfg.lightPoolRadius;
+    const mult = evaluateDeviceZone('heater', heaterSlot.zone).multiplier;
+    return cfg.lightPoolRadius * (mult >= 1 ? 1.35 : 1.08);
+  };
+
+  const isPlayerInLightPool = (): boolean => {
+    if (viewMode === 'interior') return true;
+    const r = getEffectiveLightPoolRadius();
+    return Math.hypot(playerGroup.position.x - world.poolCenter.x, playerGroup.position.z - world.poolCenter.z) <= r;
+  };
+
+  const isSlotFrozen = (idx: number): boolean => idx >= cfg.backpackSlots - frozenSlotsCount;
+
+  const countUsableItem = (kind: LootItemKind): number => {
     let n = 0;
     for (let i = 0; i < backpack.length; i++) {
-      if (backpack[i] === kind && (!unfrozenOnly || !isSlotFrozen(i))) n++;
+      if (backpack[i] === kind && !isSlotFrozen(i)) n++;
     }
     return n;
   };
 
-  const consumeUnfrozenItem = (kind: LootItemKind): boolean => {
+  const consumeUsableItem = (kind: LootItemKind): boolean => {
     for (let i = 0; i < backpack.length; i++) {
       if (backpack[i] === kind && !isSlotFrozen(i)) {
         backpack[i] = null;
-        renderBackpackUi();
         return true;
       }
     }
     return false;
   };
 
-  const tryAddItem = (kind: LootItemKind): boolean => {
+  const addItemToBackpack = (kind: LootItemKind): boolean => {
     for (let i = 0; i < backpack.length; i++) {
       if (backpack[i] === null && !isSlotFrozen(i)) {
         backpack[i] = kind;
@@ -818,786 +917,1143 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     return false;
   };
 
+  const getActiveSwarmerCount = (): number => world.swarmers.reduce((acc, s) => acc + (s.active ? 1 : 0), 0);
+
   const getActiveMachineCount = (): number => {
-    if (!engineRunning) return 0;
     let n = 0;
-    if (thawState === 'running' || thawPreheatOn) n++;
+    if (thawState === 'running' || thawState === 'preheat') n++;
     if (procState === 'running') n++;
-    if (turretEnabled && turretAmmo > 0) n++;
+    if (mannedStation === 'turret' || mannedStation === 'searchlight') n++;
+    if (getSlotWithDevice('heater')) n += 0.5;
     return n;
   };
 
-  const getActiveSwarmerCount = (): number => world.swarmers.filter((s) => s.active).length;
-
-  const renderBackpackUi = () => {
-    const html: string[] = [];
-    for (let i = 0; i < backpack.length; i++) {
-      const item = backpack[i];
-      const frozen = isSlotFrozen(i);
-      const meta = item ? ITEM_META[item] : null;
-      const cls = ['p3d-slot', meta ? meta.cls : '', frozen ? 'is-frozen' : ''].filter(Boolean).join(' ');
-      html.push(`
-        <button class="${cls}" type="button" data-slot-idx="${i}" title="${
-          frozen
-            ? `第 ${i + 1} 格已結凍（回列車暖光池解凍）`
-            : meta
-              ? `${meta.label}`
-              : `第 ${i + 1} 格（空）`
-        }">
-          <span class="p3d-slot-idx">${i + 1}</span>
-          ${meta ? `<span class="p3d-slot-icon">${meta.icon}</span><span class="p3d-slot-name">${meta.short}</span>` : ''}
-          ${frozen ? `<span class="p3d-slot-frost">${item ? '🔒❄' : '❄'}</span>` : ''}
-        </button>
-      `);
-    }
-    backpackBarEl.innerHTML = html.join('');
-    rootNode.dataset.frozen = String(frozenSlots);
-    rootNode.dataset.melt = String(countItems('melt', true));
+  const spawnDamagePopup = (text: string, wx: number, wy: number, wz: number, style: 'normal' | 'weakspot' | 'ricochet') => {
+    const el = document.createElement('div');
+    el.className = 'p3d-dmg-pop' + (style === 'weakspot' ? ' is-weakspot' : style === 'ricochet' ? ' is-ricochet' : '');
+    el.textContent = text;
+    worldFxEl.appendChild(el);
+    damagePopups.push({ el, wx, wy, wz, life: 0.72, maxLife: 0.72 });
   };
 
-  const updateAmmoUi = () => {
-    rootNode.dataset.ammo = String(magAmmo);
-    rootNode.dataset.flame = String(flamethrowerEquipped);
-    ammoBoxEl.classList.toggle('is-flame', flamethrowerEquipped);
-    weaponLabelEl.textContent = flamethrowerEquipped ? '🔥 熱浪噴射' : '步槍';
-    ammoMagEl.textContent = String(magAmmo);
-    ammoResEl.textContent = String(reserveAmmo);
-    reticleAmmoEl.textContent = reloading ? '換彈' : `${magAmmo}`;
-    reticleAmmoEl.classList.toggle('is-empty', magAmmo === 0 && !reloading);
-    reticleAmmoEl.classList.toggle('is-low', magAmmo > 0 && magAmmo <= Math.ceil(cfg.magazineSize * 0.25) && !reloading);
-    const circ = 87.96;
-    if (reloading) {
-      const frac = Math.min(1, reloadElapsed / Math.max(0.1, cfg.reloadTimeSec));
-      reloadRingEl.setAttribute('stroke-dashoffset', String(circ * (1 - frac)));
+  const clearAllDamagePopups = () => {
+    for (const p of damagePopups) p.el.remove();
+    damagePopups.length = 0;
+  };
+
+  const syncCursorAndReticle = () => {
+    const showAimReticle = phase === 'playing' && !paramsOpen && (viewMode === 'exterior' || mannedStation !== 'none');
+    canvasHost.classList.toggle('p3d-show-cursor', !showAimReticle);
+    reticleEl.classList.toggle('hidden', !showAimReticle || !mouseInside);
+  };
+
+  // =========================================================================
+  // 3C Cutaway Interior Mode & Manual Stations
+  // =========================================================================
+  const applySlot3DVisuals = (slot: InteriorSlot3D) => {
+    const devKeys = Object.keys(slot.modelGroups) as Array<Exclude<InteriorDeviceType, 'empty'>>;
+    for (const k of devKeys) {
+      slot.modelGroups[k].visible = slot.device === k;
+    }
+    const ev = evaluateDeviceZone(slot.device, slot.zone);
+    if (slot.device === 'empty') {
+      slot.ledMat.color.setHex(0x64748b);
+      slot.ledMat.emissive.setHex(0x475569);
+    } else if (ev.matched) {
+      slot.ledMat.color.setHex(0x22c55e);
+      slot.ledMat.emissive.setHex(0x16a34a);
     } else {
-      reloadRingEl.setAttribute('stroke-dashoffset', String(circ));
+      slot.ledMat.color.setHex(0xf59e0b);
+      slot.ledMat.emissive.setHex(0xd97706);
     }
   };
 
-  const updateCarriageUi = () => {
-    const unfrozenOrgans = countItems('organ', true);
-    const unfrozenRaw = countItems('raw', true);
-    const unfrozenMelt = countItems('melt', true);
-
-    // 解凍廂
-    modThawBoxEl.classList.toggle('is-active', thawState === 'running' || thawPreheatOn);
-    const thawPct =
-      thawState === 'ready'
-        ? 100
-        : thawState === 'running'
-          ? Math.min(100, Math.round((thawProgress / cfg.thawOrganSec) * 100))
-          : 0;
-    thawBarEl.style.width = `${thawPct}%`;
-    thawStatusEl.textContent = flamethrowerEquipped
-      ? '🔥 已裝備噴火'
-      : thawState === 'ready'
-        ? '✅ 可領取組件'
-        : thawState === 'running'
-          ? `解凍中 ${thawPct}%`
-          : thawPreheatOn
-            ? '⚡ 高壓預熱中'
-            : '待機';
-    btnFeedThawEl.disabled = flamethrowerEquipped || thawState !== 'idle' || unfrozenOrgans <= 0;
-    btnFeedThawEl.textContent = `🧬 投入熱核器官（背包 ${unfrozenOrgans}）`;
-    btnPreheatThawEl.textContent = thawPreheatOn ? '⏹ 關閉高壓預熱' : '⚡ 高壓解凍預熱（開機）';
-    btnPreheatThawEl.classList.toggle('is-warm', thawPreheatOn);
-    btnClaimThawEl.disabled = thawState !== 'ready';
-
-    // 加工廂
-    modProcBoxEl.classList.toggle('is-active', procState === 'running');
-    const procDur = procRecipe === 'ammo' ? cfg.processAmmoSec : cfg.processFuelSec;
-    const procPct =
-      procState === 'ready'
-        ? 100
-        : procState === 'running'
-          ? Math.min(100, Math.round((procProgress / procDur) * 100))
-          : 0;
-    procBarEl.style.width = `${procPct}%`;
-    procStatusEl.textContent =
-      procState === 'ready'
-        ? `✅ 待領(${procRecipe === 'ammo' ? '彈藥' : '燃料'})`
-        : procState === 'running'
-          ? `加工中 ${procPct}%`
-          : '待機';
-    const hasFeedableRaw = unfrozenRaw > 0 || unfrozenMelt > 0;
-    btnProcAmmoEl.disabled = procState !== 'idle' || !hasFeedableRaw;
-    btnProcFuelEl.disabled = procState !== 'idle' || !hasFeedableRaw;
-    btnProcAmmoEl.textContent = `⚙ 原料(${unfrozenRaw})→彈藥+36`;
-    btnProcFuelEl.textContent = `⚙ 原料(${unfrozenRaw})→燃料+1`;
-    btnClaimProcEl.disabled = procState !== 'ready';
-    btnClaimProcEl.textContent =
-      procState === 'ready'
-        ? procRecipe === 'ammo'
-          ? '📦 領取彈藥 (+36)'
-          : '📦 領取燃料 (+1)'
-        : '📦 領取成品';
-
-    // 武裝廂
-    modArmoryBoxEl.classList.toggle('is-active', turretEnabled && turretAmmo > 0 && engineRunning);
-    turretStatusEl.textContent = !engineRunning
-      ? '熄爐暫停'
-      : turretEnabled
-        ? turretAmmo > 0
-          ? '🟢 自動射擊中'
-          : '⚠ 彈藥耗盡'
-        : '待機';
-    turretAmmoEl.textContent = String(turretAmmo);
-    btnTurretToggleEl.textContent = turretEnabled ? '⏹ 關閉自動炮塔' : '▶ 啟動自動炮塔';
-    btnTurretToggleEl.classList.toggle('is-warm', turretEnabled);
-    btnTurretReloadEl.disabled = reserveAmmo <= 0;
-
-    // Thermal summary & Engine/Launch buttons
-    const zone = getThermalZone(heatLevel, cfg);
-    const zoneText = zone === 'danger' ? '⚠ 危險超載！' : zone === 'warn' ? '警戒區' : '安全區';
-    carriageHeatSummaryEl.textContent = `熱能池：${Math.round(heatLevel)} / 100（${zoneText}）`;
-    btnEngineModalEl.textContent = engineRunning ? '🛑 切引擎熄爐降熱 [K]' : '▶ 重啟引擎供能 [K]';
-    btnEngineModalEl.classList.toggle('is-warm', !engineRunning);
-
-    btnLaunchModalEl.textContent = `🚂 破冰發車 (${unfrozenMelt}/${cfg.meltMaterialsRequired})`;
-    btnLaunchModalEl.disabled = unfrozenMelt < cfg.meltMaterialsRequired;
-  };
-
-  const updateThermalHud = () => {
-    const zone = getThermalZone(heatLevel, cfg);
-    const angleDeg = -90 + (Math.max(0, Math.min(100, heatLevel)) / 100) * 180;
-    heatNeedleEl.setAttribute('transform', `rotate(${angleDeg.toFixed(1)} 40 40)`);
-
-    thermalCardEl.classList.toggle('is-warn', zone === 'warn');
-    thermalCardEl.classList.toggle('is-danger', zone === 'danger');
-
-    const zoneWord = zone === 'danger' ? '⚠ 危險超載!' : zone === 'warn' ? '警戒' : '安全';
-    heatZoneLabelEl.textContent = `熱能 ${Math.round(heatLevel)} · ${zoneWord}`;
-    heatZoneLabelEl.className = `p3d-thermal-zone is-${zone}`;
-
-    const activeM = getActiveMachineCount();
-    const activeSw = getActiveSwarmerCount();
-    heatSubEl.textContent = engineRunning
-      ? activeSw > 0
-        ? `運作 ${activeM}/3 · 圍城怪 ${activeSw} 隻`
-        : `運作機台 ${activeM}/3 · 引擎運轉`
-      : '引擎已熄爐 · 快速降溫中';
-
-    btnEngineEl.textContent = engineRunning ? '🛑 熄爐 [K]' : '▶ 啟爐 [K]';
-    btnEngineEl.classList.toggle('is-warm', !engineRunning);
-
-    rootNode.dataset.heat = String(Math.round(heatLevel));
-    rootNode.dataset.heatZone = zone;
-    rootNode.dataset.siege = String(activeSw);
-    rootNode.dataset.engine = engineRunning ? 'on' : 'off';
-
-    if (carriageModalOpen) updateCarriageUi();
-  };
-
-  const syncFlashlightUi = () => {
-    rootNode.dataset.flashlight = flashlightOn ? 'on' : 'off';
-    lightTagEl.textContent = flashlightOn ? '🔦 手電筒 [F]: 開（照眼激怒）' : '🌑 手電筒 [F]: 關（潛行）';
-    lightTagEl.classList.toggle('is-off', !flashlightOn);
-    btnFlashEl.textContent = flashlightOn ? '🔦 燈：開 [F]' : '🌑 燈：關 [F]';
-    btnFlashEl.classList.toggle('is-warm', flashlightOn);
-    flashBulbMat.emissiveIntensity = flashlightOn ? 3.2 : 0.08;
-  };
-
-  const toggleFlashlight = () => {
-    if (phase !== 'playing' || carriageModalOpen || paramsOpen) return;
-    flashlightOn = !flashlightOn;
-    syncFlashlightUi();
-    showToast(
-      flashlightOn ? '🔦 手電筒開啟：照到異獸眼睛會激怒直線衝鋒！' : '🌑 手電筒關閉：進入腳下微光潛行狀態',
-      flashlightOn ? 'warm' : 'normal',
-      2.0,
-    );
-  };
-
-  const toggleEngine = () => {
-    if (phase !== 'playing') return;
-    engineRunning = !engineRunning;
-    updateThermalHud();
-    showToast(
-      engineRunning
-        ? '🔥 引擎重新點火！車廂機台與全額暖光池恢復運作'
-        : '🛑 切斷引擎熄爐！機台暫停、總熱能快速降溫中！',
-      engineRunning ? 'warm' : 'normal',
-      2.4,
-    );
-  };
-
-  const openCarriageModal = () => {
-    if (phase !== 'playing') return;
-    carriageModalOpen = true;
-    paramsOpen = false;
-    paramsModalEl.classList.add('hidden');
-    isFiringHeld = false;
-    keys.clear();
-    rootNode.dataset.carriageOpen = 'true';
-    updateCarriageUi();
-    carriageModalEl.classList.remove('hidden');
-    syncCursorVisibility();
-  };
-
-  const closeCarriageModal = () => {
-    carriageModalOpen = false;
-    rootNode.dataset.carriageOpen = 'false';
-    carriageModalEl.classList.add('hidden');
-    syncCursorVisibility();
-  };
-
-  const burnFuel = () => {
-    if (phase !== 'playing') return;
-    if (!consumeUnfrozenItem('fuel')) {
-      const frozenFuel = countItems('fuel', false);
-      if (frozenFuel > 0) {
-        showToast('❄ 燃料所在格子已結凍！請先回列車暖橙光池解凍再按 B 燃燒', 'danger', 2.6);
-      } else {
-        showToast('背包沒有燃料（可搜刮貨箱或在加工廂壓製燃料）', 'normal', 2.0);
-      }
-      return;
-    }
-    totalFuelBurned++;
-    stormLeftSec += cfg.fuelExtendSec;
-    showToast(`🔥 燃燒燃料成功！風暴倒數延後 +${cfg.fuelExtendSec} 秒`, 'warm', 2.6);
-  };
-
-  const unpackAmmoPack = (preferredIdx?: number) => {
-    if (phase !== 'playing') return;
-    let idx = -1;
-    if (preferredIdx !== undefined && backpack[preferredIdx] === 'ammo') {
-      if (isSlotFrozen(preferredIdx)) {
-        showToast('❄ 此彈藥包已結凍鎖定！請回暖光池解凍後使用', 'danger', 2.2);
-        return;
-      }
-      idx = preferredIdx;
-    } else {
-      for (let i = 0; i < backpack.length; i++) {
-        if (backpack[i] === 'ammo' && !isSlotFrozen(i)) {
-          idx = i;
-          break;
+  const setSlotDevice = (slotId: string, newDev: InteriorDeviceType) => {
+    const slot = getSlotById(slotId);
+    // Keep unique active stations cleanly: if installing a non-empty device already on another slot, move it!
+    if (newDev !== 'empty') {
+      for (const other of world.interiorSlots) {
+        if (other.id !== slot.id && other.device === newDev) {
+          other.device = 'empty';
+          applySlot3DVisuals(other);
         }
       }
     }
-    if (idx === -1) {
-      const frozenAmmo = countItems('ammo', false);
-      if (frozenAmmo > 0) {
-        showToast('❄ 彈藥包所在格子已結凍！回暖光池解凍後按 Q 拆封', 'danger', 2.2);
+    slot.device = newDev;
+    applySlot3DVisuals(slot);
+    if (mannedStation === 'turret' && !getSlotWithDevice('turret')) mannedStation = 'none';
+    if (mannedStation === 'searchlight' && !getSlotWithDevice('searchlight')) mannedStation = 'none';
+    lastDockSig = '';
+    renderInteriorDock();
+  };
+
+  const enterInterior = () => {
+    if (phase !== 'playing' || viewMode === 'interior') return;
+    hintUses.board++;
+    viewMode = 'interior';
+    mannedStation = 'none';
+    mouseDown = false;
+    world.trainCutawayGroup.visible = false; // 45° dollhouse cutaway!
+    playerGroup.position.set(world.interiorDoorPoint.x, world.interiorBounds.floorY, world.interiorDoorPoint.z - 0.15);
+    targetZoom = cfg.cameraZoomInterior;
+    interiorDockEl.classList.remove('hidden');
+    btnView.innerHTML = '<span>🚪 E</span>';
+    p3dRoot.dataset.view = 'interior';
+    p3dRoot.dataset.station = 'none';
+    lastDockSig = '';
+    renderInteriorDock();
+    syncCursorAndReticle();
+  };
+
+  const exitInterior = () => {
+    if (viewMode === 'exterior') return;
+    hintUses.exit++;
+    viewMode = 'exterior';
+    mannedStation = 'none';
+    mouseDown = false;
+    world.trainCutawayGroup.visible = true;
+    world.searchlightSpot.intensity = 0;
+    playerGroup.position.set(world.boardingPoint.x, 0, world.boardingPoint.z + 0.65);
+    targetZoom = cfg.cameraZoomDefault;
+    interiorDockEl.classList.add('hidden');
+    btnView.innerHTML = '<span>🚂 E</span>';
+    p3dRoot.dataset.view = 'exterior';
+    p3dRoot.dataset.station = 'none';
+    syncCursorAndReticle();
+  };
+
+  const toggleMannedStation = (station: MannedStation) => {
+    if (phase !== 'playing' || viewMode !== 'interior') return;
+    if (mannedStation === station) {
+      mannedStation = 'none';
+      world.searchlightSpot.intensity = 0;
+      targetZoom = cfg.cameraZoomInterior;
+    } else {
+      mannedStation = station;
+      targetZoom = station === 'searchlight' ? 0.86 : 0.94;
+      if (station === 'searchlight') {
+        const slSlot = getSlotWithDevice('searchlight');
+        const mult = slSlot ? evaluateDeviceZone('searchlight', slSlot.zone).multiplier : 1;
+        world.searchlightSpot.intensity = cfg.searchlightIntensity * mult;
+        world.searchlightSpot.distance = cfg.searchlightDistance * mult;
       } else {
-        showToast('背包內沒有彈藥包', 'normal', 1.8);
+        world.searchlightSpot.intensity = 0;
       }
-      return;
     }
-    backpack[idx] = null;
+    p3dRoot.dataset.station = mannedStation;
+    lastDockSig = '';
+    renderInteriorDock();
+    syncCursorAndReticle();
+  };
+
+  // =========================================================================
+  // Gameplay Actions (Backpack, Processing, Launch, Thermal, Combat)
+  // =========================================================================
+  const toggleFlashlight = () => {
+    if (phase !== 'playing') return;
+    flashlightOn = !flashlightOn;
+    flashlightSpot.intensity = flashlightOn ? cfg.flashlightIntensity : 0;
+    btnFlash.classList.toggle('is-warm', flashlightOn);
+    btnFlash.innerHTML = flashlightOn ? '<span>🔦 F</span>' : '<span>🌑 F</span>';
+    p3dRoot.dataset.flashlight = flashlightOn ? 'on' : 'off';
+  };
+
+  const burnFuelToExtend = () => {
+    if (phase !== 'playing') return;
+    if (!consumeUsableItem('fuel')) return;
+    stormTimer += cfg.fuelExtendSec;
+    spawnSparks(playerGroup.position.x, 1.0, playerGroup.position.z, 6);
+    lastBackpackSig = '';
+  };
+
+  const activateScentMask = () => {
+    if (phase !== 'playing') return;
+    if (!consumeUsableItem('scent')) return;
+    scentMaskTimer = cfg.scentMaskDurationSec;
+    spawnScentMist(playerGroup.position.x, playerGroup.position.z, 12);
+    lastBackpackSig = '';
+  };
+
+  const unpackAmmoPack = () => {
+    if (phase !== 'playing') return;
+    if (!consumeUsableItem('ammo')) return;
     reserveAmmo += cfg.ammoPackAmount;
-    renderBackpackUi();
-    updateAmmoUi();
-    showToast(`🔫 拆封彈藥包：備彈 +${cfg.ammoPackAmount} 發`, 'warm', 2.0);
+    lastBackpackSig = '';
   };
 
-  const startReload = () => {
-    if (phase !== 'playing' || reloading || carriageModalOpen || paramsOpen) return;
-    if (magAmmo >= cfg.magazineSize) return;
-    if (reserveAmmo <= 0) {
-      const hasUnfrozenPack = countItems('ammo', true) > 0;
-      showToast(
-        hasUnfrozenPack ? '備彈歸零！按 Q 拆封背包彈藥包' : '備彈不足！可搜刮貨箱或在加工廂生產彈藥',
-        'danger',
-        2.0,
-      );
+  const toggleEngineCutoff = () => {
+    if (phase !== 'playing') return;
+    engineRunning = !engineRunning;
+    if (!engineRunning) {
+      if (thawState === 'preheat') thawState = 'idle';
+      if (mannedStation === 'searchlight') {
+        mannedStation = 'none';
+        world.searchlightSpot.intensity = 0;
+        p3dRoot.dataset.station = 'none';
+      }
+    }
+    btnEngine.classList.toggle('is-danger', !engineRunning);
+    btnEngine.innerHTML = engineRunning ? '<span>🔥K</span>' : '<span>❄K</span>';
+    p3dRoot.dataset.engine = engineRunning ? 'on' : 'off';
+    lastDockSig = '';
+  };
+
+  const feedThawOrgan = () => {
+    if (phase !== 'playing' || !engineRunning) return;
+    if (thawState === 'running' || thawState === 'ready') return;
+    if (!consumeUsableItem('organ')) return;
+    thawState = 'running';
+    thawProgressSec = 0;
+    lastBackpackSig = '';
+    lastDockSig = '';
+  };
+
+  const toggleThawPreheat = () => {
+    if (phase !== 'playing' || !engineRunning) return;
+    if (thawState === 'idle') thawState = 'preheat';
+    else if (thawState === 'preheat') thawState = 'idle';
+    lastDockSig = '';
+  };
+
+  const claimThawReward = () => {
+    if (thawState !== 'ready') return;
+    thawState = 'idle';
+    thawProgressSec = 0;
+    hasFlamethrower = true;
+    gunMesh.material = flameBarrelMat;
+    ammoBoxEl.classList.add('is-flame');
+    p3dRoot.dataset.flame = 'true';
+    spawnFlameJet(playerGroup.position.x, 1.1, playerGroup.position.z, 0, 1);
+    lastDockSig = '';
+  };
+
+  const startProcessor = (recipe: ProcRecipe) => {
+    if (phase !== 'playing' || !engineRunning) return;
+    if (procState !== 'idle') return;
+    consumeUsableItem('raw');
+    procRecipe = recipe;
+    procState = 'running';
+    procProgressSec = 0;
+    lastBackpackSig = '';
+    lastDockSig = '';
+  };
+
+  const claimProcessorReward = () => {
+    if (procState !== 'ready') return;
+    procState = 'idle';
+    procProgressSec = 0;
+    if (procRecipe === 'ammo') {
+      reserveAmmo += 36;
+    } else if (procRecipe === 'fuel') {
+      if (!addItemToBackpack('fuel')) stormTimer += cfg.fuelExtendSec;
+    } else {
+      if (!addItemToBackpack('scent')) scentMaskTimer = cfg.scentMaskDurationSec;
+    }
+    lastBackpackSig = '';
+    lastDockSig = '';
+  };
+
+  const loadTurretAmmo = () => {
+    if (phase !== 'playing') return;
+    const batch = 18;
+    if (consumeUsableItem('ammo')) {
+      turretReserve += batch;
+    } else if (reserveAmmo >= batch) {
+      reserveAmmo -= batch;
+      turretReserve += batch;
+    }
+    lastBackpackSig = '';
+    lastDockSig = '';
+  };
+
+  const triggerReload = () => {
+    if (phase !== 'playing') return;
+    if (mannedStation === 'turret') {
+      if (turretReloadTimer > 0 || turretMag >= cfg.turretMagSize || turretReserve <= 0) return;
+      turretReloadTimer = cfg.turretReloadSec;
       return;
     }
-    reloading = true;
-    reloadElapsed = 0;
-    updateAmmoUi();
+    if (reloadTimer > 0 || ammoInMag >= cfg.magazineSize) return;
+    if (reserveAmmo <= 0) {
+      if (consumeUsableItem('ammo')) {
+        reserveAmmo += cfg.ammoPackAmount;
+        lastBackpackSig = '';
+      } else {
+        return;
+      }
+    }
+    reloadTimer = cfg.reloadTimeSec;
   };
 
-  const openSettlement = (victory: boolean, subtitle: string) => {
+  const triggerSettlement = (outcome: 'launch' | 'storm' | 'dead') => {
     if (phase === 'settled') return;
     phase = 'settled';
-    carriageModalOpen = false;
-    paramsOpen = false;
-    rootNode.dataset.phase = 'settled';
-    rootNode.dataset.carriageOpen = 'false';
-    isFiringHeld = false;
-    keys.clear();
+    mouseDown = false;
+    mannedStation = 'none';
+    world.searchlightSpot.intensity = 0;
+    interiorDockEl.classList.add('hidden');
     promptChipEl.classList.add('hidden');
-    carriageModalEl.classList.add('hidden');
-    paramsModalEl.classList.add('hidden');
-    settleCardEl.classList.toggle('is-fail', !victory);
-    settleTitleEl.textContent = victory ? '🚂 破冰發車成功！' : '💀 倒地失敗（停站搜刮失敗）';
-    settleSubEl.textContent = subtitle;
-    settleLootEl.textContent = `${totalLootCollected} 件`;
-    settleKillsEl.textContent = `${kills} 隻`;
-    settleTimeEl.textContent = formatClock(elapsedSec);
-    settleDetailEl.innerHTML =
-      `已開啟貨箱：<strong>${cratesOpenedCount} / ${world.crates.length}</strong> ｜ ` +
-      `累計搜刮：融軌材料 <strong>${totalMeltLooted}</strong> · 燃料 <strong>${totalFuelLooted}</strong>（已燃燒 ${totalFuelBurned}） · 彈藥包 <strong>${totalAmmoLooted}</strong><br>` +
-      `熱能圍城波次：<strong>${siegeWavesTriggered}</strong> ｜ 熱浪噴射：<strong>${flamethrowerEquipped ? '已裝備' : '未解鎖'}</strong> ｜ 剩餘倒數：<strong>${formatClock(stormLeftSec)}</strong>`;
-    settleModalEl.classList.remove('hidden');
-    syncCursorVisibility();
-  };
+    p3dRoot.dataset.phase = 'settled';
+    p3dRoot.dataset.station = 'none';
+    syncCursorAndReticle();
 
-  const applyPlayerDamage = (dmg: number, sourceLabel: string) => {
-    if (phase !== 'playing' || dmg <= 0) return;
-    playerHp = Math.max(0, playerHp - dmg);
-    rootNode.dataset.hp = String(Math.round(playerHp));
-    hpFillEl.style.width = `${Math.max(0, Math.min(100, (playerHp / cfg.playerMaxHp) * 100))}%`;
-    hpValEl.textContent = String(Math.round(playerHp));
-    hitFlashTimer = 0.24;
-    hitVignetteEl.classList.add('is-hit');
-    spawnWorldPopup(playerX, 1.85, playerZ, `-${dmg}`, 'weakspot');
-    if (playerHp <= 0) {
-      openSettlement(false, `生命歸零！你在黑暗雪原中遭「${sourceLabel}」擊倒，未能回到列車。`);
+    settleCardEl.classList.toggle('is-fail', outcome !== 'launch');
+    if (outcome === 'launch') {
+      settleTitleEl.textContent = '🚂 破冰發車成功';
+      settleDetailEl.textContent = `🔷 ${countUsableItem('melt')}/${cfg.meltMaterialsRequired} · 🔥 ${Math.round(thermalHeat)} · 🛡 ${Math.round(frontHullIntegrity)}%`;
+    } else if (outcome === 'dead') {
+      settleTitleEl.textContent = '💀 失溫倒下';
+      settleDetailEl.textContent = `HP 0 · 擊殺 ${totalKills} · 搜刮 ${totalLootCollected}`;
     } else {
-      showToast(`🩸 遭${sourceLabel}擊中（-${dmg} HP）！`, 'danger', 1.8);
+      settleTitleEl.textContent = '⛈ 風暴覆蓋';
+      settleDetailEl.textContent = `剩餘 00:00 · 🔷 ${countUsableItem('melt')}/${cfg.meltMaterialsRequired}`;
     }
+    settleLootEl.textContent = `${totalLootCollected}`;
+    settleKillsEl.textContent = `${totalKills}`;
+    settleTimeEl.textContent = formatClock(runElapsedSec);
+    settleModalEl.classList.remove('hidden');
   };
 
-  const triggerBeastAlertEffects = (b: IceBeast3D, reason: string) => {
-    b.eyeMat.color.setHex(0xff3b47);
-    b.eyeMat.emissive.setHex(0xff1e2d);
-    b.eyeMat.emissiveIntensity = 3.2;
-    b.weakspotMat.emissiveIntensity = 3.6;
-    b.weakspotGlowLight.intensity = 14;
-    flickerTimer = 0.65;
-    playAudioAsset(iceCrackAudio);
-    spawnIceShatterBurst(b.x, 0.9, b.z, 10);
-    showToast(`⚠ 冰裂預警！${b.name}因「${reason}」甦醒！橫向閃避誘使撞牆！`, 'danger', 2.8);
+  const triggerIceBreakLaunch = () => {
+    if (phase !== 'playing') return;
+    if (countUsableItem('melt') < cfg.meltMaterialsRequired) return;
+    hintUses.launch++;
+    phase = 'launching';
+    launchTimer = cfg.launchFadeSec;
+    mouseDown = false;
+    mannedStation = 'none';
+    interiorDockEl.classList.add('hidden');
+    promptChipEl.classList.add('hidden');
+    p3dRoot.dataset.phase = 'launching';
+    playAudioAsset(iceMeltAudio);
+    fadeCurtainEl.classList.add('is-fading');
+    syncCursorAndReticle();
   };
 
-  const dropFrozenOrganAt = (x: number, z: number) => {
-    const slot = world.organDrops.find((o) => !o.active);
-    if (!slot) return;
-    slot.active = true;
-    slot.x = x;
-    slot.z = z;
-    slot.group.position.set(x, 0.52, z);
-    slot.group.visible = true;
-  };
-
-  const spawnOverloadSiegeWave = () => {
-    const count = Math.max(6, Math.min(10, Math.round(cfg.siegeSwarmerCount)));
+  const spawnSiegeWave = () => {
+    const targetCount = Math.min(world.swarmers.length, cfg.siegeSwarmerCount);
     let spawned = 0;
-    for (let i = 0; i < world.swarmers.length && spawned < count; i++) {
+    for (let i = 0; i < world.swarmers.length && spawned < targetCount; i++) {
       const sw = world.swarmers[i];
       if (sw.active) continue;
-      // Spawn along outer dark southern/eastern/western snow ring
-      const ang = (Math.PI * 0.12) + (spawned / Math.max(1, count - 1)) * (Math.PI * 0.76);
-      const dist = 15.5 + (spawned % 3) * 1.8;
-      const sx = THREE.MathUtils.clamp(world.poolCenter.x + Math.cos(ang) * dist, world.bounds.minX + 1, world.bounds.maxX - 1);
-      const sz = THREE.MathUtils.clamp(world.poolCenter.z + Math.sin(ang) * dist, 5.0, world.bounds.maxZ - 1);
-      const safe = resolveCircleCollidersXZ(sx, sz, sw.radius, world.colliders, world.bounds);
-      sw.active = true;
-      sw.x = safe.x;
-      sw.z = safe.z;
+      // Spawn south-west / south arc aimed right at Rear Car (`world.rearSiegeTarget`)!
+      const ang = Math.PI * 0.28 + (spawned / Math.max(1, targetCount - 1)) * Math.PI * 0.56;
+      const rad = 16.5 + (spawned % 3) * 1.4;
+      sw.x = world.rearSiegeTarget.x + Math.cos(ang) * rad * 0.9;
+      sw.z = Math.min(world.bounds.maxZ - 1.2, world.rearSiegeTarget.z + Math.sin(ang) * rad);
+      sw.x = Math.max(world.bounds.minX + 1.2, Math.min(world.bounds.maxX - 1.2, sw.x));
       sw.hp = cfg.swarmerMaxHp;
       sw.maxHp = cfg.swarmerMaxHp;
       sw.attackCooldown = 0.5;
       sw.hitFlashSec = 0;
-      sw.group.position.set(sw.x, 0, sw.z);
+      sw.active = true;
       sw.group.visible = true;
-      spawnIceShatterBurst(sw.x, 0.5, sw.z, 6);
+      sw.group.position.set(sw.x, 0, sw.z);
       spawned++;
     }
     if (spawned > 0) {
-      siegeWavesTriggered++;
-      siegeCooldown = 14;
-      flickerTimer = 0.75;
       playAudioAsset(iceCrackAudio);
-      showToast(`🔥 熱能超載！煙囪冒黑煙，${spawned} 隻趨熱小怪圍城！快切引擎熄爐 [K] 或用炮塔／噴火擊退！`, 'danger', 3.6);
+      siegeCooldown = 26;
     }
   };
 
-  const triggerLaunchSequence = () => {
-    if (phase !== 'playing') return;
-    closeCarriageModal();
-    phase = 'launching';
-    rootNode.dataset.phase = 'launching';
-    launchElapsed = 0;
-    isFiringHeld = false;
-    keys.clear();
-    promptChipEl.classList.add('hidden');
-    playAudioAsset(iceMeltAudio);
-    spawnIceShatterBurst(11.2, 1.5, -4.6, 28);
-    showToast('🚂 啟動融軌破冰發車！前方冰封路障瓦解中…', 'warm', 2.0);
-    fadeCurtainEl.classList.add('is-fading');
-  };
-
-  const interactCrate = (crate: LootCrate3D) => {
-    if (crate.items.length === 0) {
-      showToast(`${crate.label}已搜刮完畢`, 'normal', 1.6);
-      return;
-    }
-    const picked: string[] = [];
-    const remaining: LootItemKind[] = [];
-    for (const item of crate.items) {
-      if (tryAddItem(item)) {
-        picked.push(ITEM_META[item].label);
-        totalLootCollected++;
-        if (item === 'melt') totalMeltLooted++;
-        else if (item === 'fuel') totalFuelLooted++;
-        else if (item === 'ammo') totalAmmoLooted++;
-      } else {
-        remaining.push(item);
-      }
-    }
-    crate.items = remaining;
-    if (!crate.opened && picked.length > 0) {
-      crate.opened = true;
-      cratesOpenedCount++;
-    }
-    if (crate.items.length === 0) {
-      crate.lidMesh.rotation.x = -0.85;
-      crate.lidMesh.position.set(0, 0.94, -0.36);
-      crate.beaconMat.emissiveIntensity = 0.08;
-    }
-    renderBackpackUi();
-
-    if (picked.length > 0 && remaining.length === 0) {
-      showToast(`📦 開啟${crate.label}：獲得 ${picked.join('、')}`, 'warm', 2.4);
-    } else if (picked.length > 0 && remaining.length > 0) {
-      showToast(`📦 獲得 ${picked.join('、')}（尚餘 ${remaining.length} 件因滿格或結凍未拾取）`, 'danger', 2.8);
-    } else {
-      showToast(`❄ 無法拾取！可用空格已全數結凍或滿格（剩餘 ${8 - frozenSlots} 格未凍），請回光池解凍！`, 'danger', 2.8);
-    }
-  };
-
-  const handlePrimaryInteract = () => {
-    if (phase !== 'playing' || paramsOpen) return;
-    if (carriageModalOpen) {
-      closeCarriageModal();
-      return;
-    }
-    // Priority 1: Pick up dropped Frozen Thermal Organ
-    if (nearOrgan && nearOrgan.active) {
-      if (tryAddItem('organ')) {
-        nearOrgan.active = false;
-        nearOrgan.group.visible = false;
-        totalLootCollected++;
-        renderBackpackUi();
-        showToast('🧬 拾取「凍結熱核器官」！帶回列車解凍廂製作熱浪噴射組件！', 'warm', 2.8);
-      } else {
-        showToast('❄ 背包滿或空格結凍，無法拾取熱核器官！', 'danger', 2.4);
-      }
-      return;
-    }
-    // Priority 2: Loot crate
-    if (nearCrate) {
-      interactCrate(nearCrate);
-      return;
-    }
-    // Priority 3: Near Train -> Launch directly if 3/3 melt materials ready, else open Carriage Production UI!
-    if (nearTrainZone) {
-      const unfrozenMelt = countItems('melt', true);
-      if (unfrozenMelt >= cfg.meltMaterialsRequired) {
-        triggerLaunchSequence();
-      } else {
-        openCarriageModal();
-      }
-    }
-  };
-
-  const killBeast = (beast: IceBeast3D) => {
+  const handleBeastKilled = (beast: IceBeast3D) => {
     beast.state = 'dead';
+    beast.hp = 0;
     beast.group.visible = false;
     alertEls[beast.id]?.classList.add('hidden');
-    kills++;
-    rootNode.dataset.kills = String(kills);
-    spawnIceShatterBurst(beast.x, 0.9, beast.z, 30);
-    dropFrozenOrganAt(beast.x, beast.z);
-    playAudioAsset(iceCrackAudio);
-    showToast(`💥 擊破${beast.name}！掉落「🧬 凍結熱核器官」，可拾取送進解凍廂！`, 'warm', 3.0);
+    totalKills++;
+    p3dRoot.dataset.kills = String(totalKills);
+    spawnIceBurst(beast.x, 1.0, beast.z, 26, 6.8);
+
+    const drop = world.organDrops.find((d) => !d.active);
+    if (drop) {
+      drop.active = true;
+      drop.x = beast.x;
+      drop.z = beast.z;
+      drop.group.position.set(drop.x, 0.72, drop.z);
+      drop.group.visible = true;
+    }
   };
 
-  const killSwarmer = (sw: SiegeSwarmer3D) => {
-    sw.active = false;
-    sw.group.visible = false;
-    kills++;
-    rootNode.dataset.kills = String(kills);
-    spawnIceShatterBurst(sw.x, 0.55, sw.z, 14);
+  const damagePlayer = (amount: number) => {
+    if (phase !== 'playing' || viewMode === 'interior' || spawnGraceSec > 0) return;
+    playerHp = Math.max(0, playerHp - amount);
+    hitVignetteTimer = 0.34;
+    hitVignetteEl.classList.add('is-hit');
+    p3dRoot.dataset.hp = String(Math.round(playerHp));
+    if (playerHp <= 0) {
+      triggerSettlement('dead');
+    }
   };
 
-  const fireOneShot = () => {
-    if (phase !== 'playing' || reloading || paramsOpen || carriageModalOpen) return;
-    if (magAmmo <= 0) {
-      startReload();
+  // =========================================================================
+  // Realistic Manual Combat (Rifle / Flamethrower + Manual Rear Turret!)
+  // =========================================================================
+  const fireManualTurret = () => {
+    if (phase !== 'playing' || mannedStation !== 'turret') return;
+    if (turretReloadTimer > 0 || turretFireCooldown > 0) return;
+    if (turretMag <= 0) {
+      triggerReload();
       return;
     }
 
-    magAmmo--;
-    fireCooldown = 1 / Math.max(1, cfg.fireRatePerSec);
-    muzzleFlashTimer = 0.06;
-    updateAmmoUi();
+    const slot = getSlotWithDevice('turret');
+    const mult = slot ? evaluateDeviceZone('turret', slot.zone).multiplier : 1;
+    const dmg = Math.round(cfg.turretDamage * mult);
 
-    // Wake nearby dormant beasts by gunshot noise/heat
+    turretMag--;
+    turretFireCooldown = 1 / Math.max(0.5, cfg.turretFireRatePerSec);
+    turretMuzzleTimer = 0.06;
+    world.turretMuzzleMesh.visible = true;
+    camShakeTimer = 0.09;
+
+    const muzzlePos = new THREE.Vector3(
+      world.turretOrigin.x + Math.sin(turretYaw) * 1.4,
+      world.turretOrigin.y + 0.52,
+      world.turretOrigin.z + Math.cos(turretYaw) * 1.4,
+    );
+    const dir = new THREE.Vector3(aimPoint.x - muzzlePos.x, 0.65 - muzzlePos.y, aimPoint.z - muzzlePos.z).normalize();
+    raycaster.set(muzzlePos, dir);
+    raycaster.far = cfg.turretRange;
+
+    const targets: THREE.Object3D[] = [];
     for (const b of world.beasts) {
-      if (b.state === 'dormant') {
-        const d = Math.hypot(b.x - playerX, b.z - playerZ);
-        if (d <= cfg.beastWakeGunshotDist) {
-          b.state = 'chase';
-          b.stateTimer = 0;
-          triggerBeastAlertEffects(b, '槍聲與火光');
-        }
-      }
-    }
-
-    playerGroup.updateMatrixWorld(true);
-    const muzzleWorld = new THREE.Vector3();
-    muzzleAnchor.getWorldPosition(muzzleWorld);
-
-    const dirX = Math.sin(playerYaw);
-    const dirZ = Math.cos(playerYaw);
-    camKickX -= dirX * 0.14;
-    camKickZ -= dirZ * 0.14;
-
-    // === 2B Heatwave Flamethrower Mode (AoE Flame Cone + Ice-Shatter FX!) ===
-    if (flamethrowerEquipped) {
-      spawnFlameBurst(muzzleWorld.x, muzzleWorld.y, muzzleWorld.z, dirX, dirZ);
-      const halfConeCos = Math.cos(THREE.MathUtils.degToRad(cfg.flameConeDeg * 0.65));
-
-      // Hit ALL Ice Beasts inside flame cone (melts ice shell & bursts ice shards!)
-      for (const b of world.beasts) {
-        if (b.state === 'dead') continue;
-        const dx = b.x - playerX;
-        const dz = b.z - playerZ;
-        const d = Math.hypot(dx, dz);
-        if (d <= cfg.flameRange && d > 0.05) {
-          const dot = (dx / d) * dirX + (dz / d) * dirZ;
-          if (dot >= halfConeCos || d <= 2.0) {
-            if (b.state === 'dormant') {
-              b.state = 'chase';
-              b.stateTimer = 0;
-              triggerBeastAlertEffects(b, '熱浪噴火');
-            }
-            const dmg = Math.round(cfg.flameDamage * (b.state === 'stunned' ? cfg.beastOverheatDamageMul : 1));
-            b.hp = Math.max(0, b.hp - dmg);
-            b.hitFlashSec = 0.14;
-            spawnSparks(b.x, 1.0, b.z, 'crimson', 6);
-            spawnIceShatterBurst(b.x, 0.9, b.z, 8);
-            spawnWorldPopup(b.x, 1.9, b.z, `🔥 -${dmg}`, 'weakspot');
-            if (b.hp <= 0) killBeast(b);
-          }
-        }
-      }
-
-      // Hit ALL Siege Swarmers inside flame cone (AoE!)
-      for (const sw of world.swarmers) {
-        if (!sw.active) continue;
-        const dx = sw.x - playerX;
-        const dz = sw.z - playerZ;
-        const d = Math.hypot(dx, dz);
-        if (d <= cfg.flameRange && d > 0.05) {
-          const dot = (dx / d) * dirX + (dz / d) * dirZ;
-          if (dot >= halfConeCos || d <= 2.0) {
-            sw.hp = Math.max(0, sw.hp - cfg.flameDamage);
-            sw.hitFlashSec = 0.14;
-            spawnIceShatterBurst(sw.x, 0.55, sw.z, 6);
-            spawnWorldPopup(sw.x, 1.2, sw.z, `🔥 -${cfg.flameDamage}`, 'weakspot');
-            if (sw.hp <= 0) killSwarmer(sw);
-          }
-        }
-      }
-
-      if (magAmmo === 0 && reserveAmmo > 0) startReload();
-      return;
-    }
-
-    // === Standard Rifle Raycast Mode (Beasts Weakspot vs Shell Ricochet + Siege Swarmers) ===
-    const hitTargets: THREE.Object3D[] = [];
-    for (const b of world.beasts) {
-      if (b.state !== 'dead') {
-        b.group.updateMatrixWorld(true);
-        hitTargets.push(b.weakspotMesh, ...b.shellMeshes);
-      }
+      if (b.state !== 'dead') targets.push(b.weakspotMesh, ...b.shellMeshes);
     }
     for (const sw of world.swarmers) {
-      if (sw.active) {
-        sw.group.updateMatrixWorld(true);
-        hitTargets.push(...sw.hitMeshes);
-      }
+      if (sw.active) targets.push(...sw.hitMeshes);
     }
-
-    const shotDir = new THREE.Vector3(dirX, 0, dirZ).normalize();
-    aimRaycaster.setFromCamera(mouseNdc, camera);
-    const aliveWeakspots = world.beasts.filter((b) => b.state !== 'dead').map((b) => b.weakspotMesh);
-    const cursorWeakHits = aimRaycaster.intersectObjects(aliveWeakspots, false);
-    if (cursorWeakHits.length > 0) {
-      const targetPt = cursorWeakHits[0].point;
-      if (targetPt.distanceTo(muzzleWorld) <= 24) {
-        shotDir.copy(targetPt).sub(muzzleWorld).normalize();
-      }
-    } else {
-      const aimTarget = new THREE.Vector3(aimWorldPoint.x, 0.92, aimWorldPoint.z);
-      if (aimTarget.distanceToSquared(muzzleWorld) > 0.05) {
-        shotDir.copy(aimTarget).sub(muzzleWorld).normalize();
-      }
+    for (const w of world.wolves) {
+      if (w.state !== 'dead') targets.push(...w.hitMeshes);
     }
+    if (world.stalker.state !== 'dead') targets.push(...world.stalker.hitMeshes);
 
-    let wallDist = 24;
-    for (const c of world.colliders) {
-      if (!c.blocksBullets) continue;
-      const t = rayIntersectBoxXZ(muzzleWorld.x, muzzleWorld.z, shotDir.x, shotDir.z, c);
-      if (t !== null && t < wallDist) wallDist = t;
-    }
-
-    shotRaycaster.set(muzzleWorld, shotDir);
-    shotRaycaster.far = wallDist;
-    const hits = shotRaycaster.intersectObjects(hitTargets, false);
+    const hits = raycaster.intersectObjects(targets, false);
+    const endPos = muzzlePos.clone().addScaledVector(dir, cfg.turretRange);
 
     if (hits.length > 0) {
-      const hit = hits[0];
-      const ud = hit.object.userData as { beastId?: string; hitPart?: 'weakspot' | 'shell'; swarmerId?: string };
-      const hp = hit.point;
-
+      const h = hits[0];
+      endPos.copy(h.point);
+      const ud = h.object.userData as { beastId?: string; swarmerId?: string; wolfId?: string; stalkerId?: string; hitPart?: string };
       if (ud.swarmerId) {
-        const sw = world.swarmers.find((s) => s.id === ud.swarmerId);
-        spawnTracer(muzzleWorld.x, muzzleWorld.y, muzzleWorld.z, hp.x, hp.y, hp.z, 0xfef08a);
-        if (sw && sw.active) {
-          sw.hp = Math.max(0, sw.hp - cfg.weakspotDamage);
-          sw.hitFlashSec = 0.14;
-          spawnSparks(hp.x, hp.y, hp.z, 'crimson', 7);
-          spawnWorldPopup(hp.x, hp.y + 0.35, hp.z, `-${cfg.weakspotDamage}`, 'weakspot');
-          if (sw.hp <= 0) killSwarmer(sw);
+        const sw = world.swarmers.find((s) => s.id === ud.swarmerId && s.active);
+        if (sw) {
+          sw.hp -= dmg;
+          sw.hitFlashSec = 0.12;
+          spawnSparks(h.point.x, h.point.y, h.point.z, 5);
+          spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
+          if (sw.hp <= 0) {
+            sw.active = false;
+            sw.group.visible = false;
+            totalKills++;
+            p3dRoot.dataset.kills = String(totalKills);
+            spawnIceBurst(sw.x, 0.7, sw.z, 10, 4.5);
+          }
+        }
+      } else if (ud.wolfId) {
+        const w = world.wolves.find((x) => x.id === ud.wolfId && x.state !== 'dead');
+        if (w) {
+          w.hp -= dmg;
+          w.hitFlashSec = 0.12;
+          spawnSparks(h.point.x, h.point.y, h.point.z, 5);
+          spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
+          if (w.hp <= 0) {
+            w.state = 'dead';
+            w.group.visible = false;
+            totalKills++;
+            p3dRoot.dataset.kills = String(totalKills);
+            spawnIceBurst(w.x, 0.6, w.z, 10, 4.5);
+          }
+        }
+      } else if (ud.stalkerId && world.stalker.state !== 'dead') {
+        world.stalker.hp -= dmg;
+        world.stalker.hitFlashSec = 0.14;
+        spawnSparks(h.point.x, h.point.y, h.point.z, 6);
+        spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
+        if (world.stalker.hp <= 0) {
+          world.stalker.state = 'dead';
+          world.stalker.group.visible = false;
+          alertEls.stalker_0.classList.add('hidden');
+          totalKills++;
+          p3dRoot.dataset.kills = String(totalKills);
+          spawnIceBurst(world.stalker.x, 1.3, world.stalker.z, 22, 6.2);
         }
       } else if (ud.beastId) {
-        const beast = world.beasts.find((b) => b.id === ud.beastId);
-        spawnTracer(muzzleWorld.x, muzzleWorld.y, muzzleWorld.z, hp.x, hp.y, hp.z, ud.hitPart === 'weakspot' ? 0xff9f43 : 0xe0f2fe);
-        if (beast && beast.state !== 'dead') {
-          if (beast.state === 'dormant') {
-            beast.state = 'chase';
-            beast.stateTimer = 0;
-            triggerBeastAlertEffects(beast, '受擊');
-          }
-          if (ud.hitPart === 'weakspot') {
-            const isOverheated = beast.state === 'stunned';
-            const dmg = Math.round(cfg.weakspotDamage * (isOverheated ? cfg.beastOverheatDamageMul : 1));
-            beast.hp = Math.max(0, beast.hp - dmg);
-            beast.hitFlashSec = 0.14;
-            spawnSparks(hp.x, hp.y, hp.z, 'crimson', 10);
-            spawnWorldPopup(hp.x, hp.y + 0.45, hp.z, isOverheated ? `-${dmg} 過熱暴擊!` : `-${dmg} 熱核!`, 'weakspot');
-            if (beast.hp <= 0) killBeast(beast);
-          } else {
-            spawnSparks(hp.x, hp.y, hp.z, 'ice', 8);
-            spawnWorldPopup(hp.x, hp.y + 0.4, hp.z, '彈開!', 'ricochet');
-            const reflAngle = Math.atan2(shotDir.z, shotDir.x) + (Math.random() > 0.5 ? 2.1 : -2.1);
-            spawnTracer(
-              hp.x,
-              hp.y,
-              hp.z,
-              hp.x + Math.cos(reflAngle) * 2.2,
-              hp.y + 0.45,
-              hp.z + Math.sin(reflAngle) * 2.2,
-              0x7dd3fc,
-            );
-          }
+        const b = world.beasts.find((x) => x.id === ud.beastId && x.state !== 'dead');
+        if (b) {
+          const isOverheat = b.state === 'stunned';
+          const dealt = ud.hitPart === 'weakspot' || isOverheat ? Math.round(dmg * (isOverheat ? cfg.beastOverheatDamageMul : 1)) : Math.round(dmg * 0.45);
+          b.hp -= dealt;
+          b.hitFlashSec = 0.14;
+          spawnSparks(h.point.x, h.point.y, h.point.z, 6);
+          spawnDamagePopup(`-${dealt}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
+          if (b.hp <= 0) handleBeastKilled(b);
         }
       }
-    } else {
-      const ex = muzzleWorld.x + shotDir.x * wallDist;
-      const ey = Math.max(0.15, muzzleWorld.y + shotDir.y * wallDist);
-      const ez = muzzleWorld.z + shotDir.z * wallDist;
-      spawnTracer(muzzleWorld.x, muzzleWorld.y, muzzleWorld.z, ex, ey, ez);
-      if (wallDist < 23.8) spawnSparks(ex, ey, ez, 'amber', 5);
     }
 
-    if (magAmmo === 0 && reserveAmmo > 0) startReload();
+    spawnTracer(muzzlePos, endPos, 0xfb923c);
+    if (turretMag === 0 && turretReserve > 0) triggerReload();
   };
 
-  /** Complete 2A + 2B Clean Restart: ZERO residual UI, aggro, popups, timers, audio, swarmers, or leaks! */
+  const fireWeapon = () => {
+    if (phase !== 'playing' || paramsOpen) return;
+    if (mannedStation === 'turret') {
+      fireManualTurret();
+      return;
+    }
+    if (viewMode === 'interior') return;
+    if (reloadTimer > 0 || fireCooldown > 0) return;
+    if (ammoInMag <= 0) {
+      triggerReload();
+      return;
+    }
+
+    ammoInMag--;
+    fireCooldown = 1 / Math.max(0.5, cfg.fireRatePerSec);
+    muzzleFlashTimer = 0.055;
+    muzzleFlashMesh.visible = true;
+    recoilOffset = Math.min(0.32, recoilOffset + cfg.rifleRecoilKick);
+    camShakeTimer = 0.06;
+
+    const muzzlePos = new THREE.Vector3();
+    muzzleFlashMesh.getWorldPosition(muzzlePos);
+
+    // Gunshot wakes nearby dormant beasts
+    for (const b of world.beasts) {
+      if (b.state === 'dormant') {
+        const d = Math.hypot(b.x - playerGroup.position.x, b.z - playerGroup.position.z);
+        if (d <= cfg.beastWakeGunshotDist) {
+          b.state = 'chase';
+          playAudioAsset(iceCrackAudio);
+        }
+      }
+    }
+
+    const dir = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
+
+    if (hasFlamethrower) {
+      spawnFlameJet(muzzlePos.x, muzzlePos.y, muzzlePos.z, dir.x, dir.z);
+      const halfConeCos = Math.cos(((cfg.flameConeDeg * 0.5) * Math.PI) / 180);
+      const checkCone = (tx: number, tz: number) => {
+        const dx = tx - playerGroup.position.x;
+        const dz = tz - playerGroup.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > cfg.flameRange || dist < 0.01) return false;
+        return (dx / dist) * dir.x + (dz / dist) * dir.z >= halfConeCos;
+      };
+      for (const b of world.beasts) {
+        if (b.state === 'dead' || !checkCone(b.x, b.z)) continue;
+        const dmg = Math.round(cfg.flameDamage * (b.state === 'stunned' ? cfg.beastOverheatDamageMul : 1));
+        b.hp -= dmg;
+        b.hitFlashSec = 0.14;
+        spawnIceBurst(b.x, 1.0, b.z, 6, 4.2);
+        spawnDamagePopup(`🔥-${dmg}`, b.x, 1.9, b.z, 'weakspot');
+        if (b.hp <= 0) handleBeastKilled(b);
+      }
+      for (const sw of world.swarmers) {
+        if (!sw.active || !checkCone(sw.x, sw.z)) continue;
+        sw.hp -= cfg.flameDamage;
+        sw.hitFlashSec = 0.12;
+        spawnDamagePopup(`🔥-${cfg.flameDamage}`, sw.x, 1.3, sw.z, 'weakspot');
+        if (sw.hp <= 0) {
+          sw.active = false;
+          sw.group.visible = false;
+          totalKills++;
+          p3dRoot.dataset.kills = String(totalKills);
+          spawnIceBurst(sw.x, 0.7, sw.z, 8, 4.5);
+        }
+      }
+      for (const w of world.wolves) {
+        if (w.state === 'dead' || !checkCone(w.x, w.z)) continue;
+        w.hp -= cfg.flameDamage;
+        w.hitFlashSec = 0.12;
+        spawnDamagePopup(`🔥-${cfg.flameDamage}`, w.x, 1.2, w.z, 'weakspot');
+        if (w.hp <= 0) {
+          w.state = 'dead';
+          w.group.visible = false;
+          totalKills++;
+          p3dRoot.dataset.kills = String(totalKills);
+          spawnIceBurst(w.x, 0.6, w.z, 8, 4.5);
+        }
+      }
+      if (world.stalker.state !== 'dead' && checkCone(world.stalker.x, world.stalker.z)) {
+        world.stalker.hp -= cfg.flameDamage;
+        world.stalker.hitFlashSec = 0.12;
+        spawnDamagePopup(`🔥-${cfg.flameDamage}`, world.stalker.x, 2.2, world.stalker.z, 'weakspot');
+        if (world.stalker.hp <= 0) {
+          world.stalker.state = 'dead';
+          world.stalker.group.visible = false;
+          alertEls.stalker_0.classList.add('hidden');
+          totalKills++;
+          p3dRoot.dataset.kills = String(totalKills);
+          spawnIceBurst(world.stalker.x, 1.3, world.stalker.z, 20, 6.0);
+        }
+      }
+      if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
+      return;
+    }
+
+    // Standard Rifle Raycast
+    let maxDist = 24;
+    for (const c of world.colliders) {
+      if (!c.blocksBullets) continue;
+      const t = rayIntersectBoxXZ(muzzlePos.x, muzzlePos.z, dir.x, dir.z, c);
+      if (t !== null && t < maxDist) maxDist = t;
+    }
+
+    const targets: THREE.Object3D[] = [];
+    for (const b of world.beasts) {
+      if (b.state !== 'dead') targets.push(b.weakspotMesh, ...b.shellMeshes);
+    }
+    for (const sw of world.swarmers) {
+      if (sw.active) targets.push(...sw.hitMeshes);
+    }
+    for (const w of world.wolves) {
+      if (w.state !== 'dead') targets.push(...w.hitMeshes);
+    }
+    if (world.stalker.state !== 'dead') targets.push(...world.stalker.hitMeshes);
+
+    let hitPoint: THREE.Vector3 | null = null;
+    for (const yOff of [0, 0.36, -0.2]) {
+      raycaster.set(new THREE.Vector3(muzzlePos.x, muzzlePos.y + yOff, muzzlePos.z), dir);
+      raycaster.far = maxDist;
+      const hits = raycaster.intersectObjects(targets, false);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        hitPoint = hit.point.clone();
+        const ud = hit.object.userData as { beastId?: string; swarmerId?: string; wolfId?: string; stalkerId?: string; hitPart?: string };
+        if (ud.swarmerId) {
+          const sw = world.swarmers.find((s) => s.id === ud.swarmerId && s.active);
+          if (sw) {
+            sw.hp -= cfg.weakspotDamage;
+            sw.hitFlashSec = 0.12;
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
+            spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'weakspot');
+            if (sw.hp <= 0) {
+              sw.active = false;
+              sw.group.visible = false;
+              totalKills++;
+              p3dRoot.dataset.kills = String(totalKills);
+              spawnIceBurst(sw.x, 0.7, sw.z, 10, 4.5);
+            }
+          }
+          break;
+        }
+        if (ud.wolfId) {
+          const w = world.wolves.find((x) => x.id === ud.wolfId && x.state !== 'dead');
+          if (w) {
+            w.hp -= cfg.weakspotDamage;
+            w.hitFlashSec = 0.12;
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
+            spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'weakspot');
+            if (w.hp <= 0) {
+              w.state = 'dead';
+              w.group.visible = false;
+              totalKills++;
+              p3dRoot.dataset.kills = String(totalKills);
+              spawnIceBurst(w.x, 0.6, w.z, 10, 4.5);
+            }
+          }
+          break;
+        }
+        if (ud.stalkerId && world.stalker.state !== 'dead') {
+          world.stalker.hp -= cfg.weakspotDamage;
+          world.stalker.hitFlashSec = 0.14;
+          spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 6);
+          spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.7, hitPoint.z, 'weakspot');
+          if (world.stalker.hp <= 0) {
+            world.stalker.state = 'dead';
+            world.stalker.group.visible = false;
+            alertEls.stalker_0.classList.add('hidden');
+            totalKills++;
+            p3dRoot.dataset.kills = String(totalKills);
+            spawnIceBurst(world.stalker.x, 1.3, world.stalker.z, 22, 6.2);
+          }
+          break;
+        }
+        const beast = world.beasts.find((b) => b.id === ud.beastId && b.state !== 'dead');
+        if (beast) {
+          if (beast.state === 'dormant') {
+            beast.state = 'chase';
+            playAudioAsset(iceCrackAudio);
+          }
+          if (ud.hitPart === 'weakspot') {
+            const dmg = Math.round(cfg.weakspotDamage * (beast.state === 'stunned' ? cfg.beastOverheatDamageMul : 1));
+            beast.hp -= dmg;
+            beast.hitFlashSec = 0.15;
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 7);
+            spawnDamagePopup(`-${dmg}`, hitPoint.x, hitPoint.y + 0.6, hitPoint.z, 'weakspot');
+            if (beast.hp <= 0) handleBeastKilled(beast);
+          } else {
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
+            spawnDamagePopup('⚡0', hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'ricochet');
+          }
+          break;
+        }
+      }
+    }
+
+    const endPos = hitPoint ?? muzzlePos.clone().addScaledVector(dir, maxDist);
+    spawnTracer(muzzlePos, endPos, 0xfef08a);
+    if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
+  };
+
+  // =========================================================================
+  // Context [E] Interaction (Loot Crate / Organ / Board Train / Exit Train)
+  // =========================================================================
+  const findNearestCrate = (): LootCrate3D | null => {
+    if (viewMode !== 'exterior') return null;
+    let best: LootCrate3D | null = null;
+    let bestDist = Infinity;
+    for (const c of world.crates) {
+      if (c.opened && c.items.length === 0) continue;
+      const d = Math.hypot(playerGroup.position.x - c.x, playerGroup.position.z - c.z);
+      if (d <= c.interactRadius && d < bestDist) {
+        best = c;
+        bestDist = d;
+      }
+    }
+    return best;
+  };
+
+  const findNearestOrganDrop = (): OrganDrop3D | null => {
+    if (viewMode !== 'exterior') return null;
+    let best: OrganDrop3D | null = null;
+    let bestDist = Infinity;
+    for (const d of world.organDrops) {
+      if (!d.active) continue;
+      const dist = Math.hypot(playerGroup.position.x - d.x, playerGroup.position.z - d.z);
+      if (dist <= 2.3 && dist < bestDist) {
+        best = d;
+        bestDist = dist;
+      }
+    }
+    return best;
+  };
+
+  const isNearBoardingPoint = (): boolean => {
+    if (viewMode !== 'exterior') return false;
+    return Math.hypot(playerGroup.position.x - world.boardingPoint.x, playerGroup.position.z - world.boardingPoint.z) <= world.boardingPoint.radius;
+  };
+
+  const isNearInteriorDoor = (): boolean => {
+    if (viewMode !== 'interior') return false;
+    return Math.hypot(playerGroup.position.x - world.interiorDoorPoint.x, playerGroup.position.z - world.interiorDoorPoint.z) <= world.interiorDoorPoint.radius;
+  };
+
+  const handleContextInteract = () => {
+    if (phase !== 'playing' || paramsOpen) return;
+
+    if (mannedStation !== 'none') {
+      toggleMannedStation(mannedStation);
+      return;
+    }
+
+    if (viewMode === 'interior') {
+      if (isNearInteriorDoor()) {
+        exitInterior();
+      }
+      return;
+    }
+
+    const organ = findNearestOrganDrop();
+    if (organ) {
+      if (addItemToBackpack('organ')) {
+        hintUses.organ++;
+        organ.active = false;
+        organ.group.visible = false;
+        totalLootCollected++;
+        spawnIceBurst(organ.x, 0.7, organ.z, 8, 3.6);
+        lastBackpackSig = '';
+      }
+      return;
+    }
+
+    const crate = findNearestCrate();
+    if (crate) {
+      if (!crate.opened) {
+        crate.opened = true;
+        crate.lidMesh.rotation.x = -1.15;
+        crate.lidMesh.position.set(0, 0.96, -0.45);
+      }
+      let picked = 0;
+      while (crate.items.length > 0) {
+        const nextItem = crate.items[0];
+        if (!addItemToBackpack(nextItem)) break;
+        crate.items.shift();
+        picked++;
+        totalLootCollected++;
+      }
+      if (picked > 0) {
+        hintUses.loot++;
+        spawnSparks(crate.x, 0.9, crate.z, 6);
+        lastBackpackSig = '';
+      }
+      if (crate.items.length === 0) {
+        crate.beaconMat.emissiveIntensity = 0.06;
+        crate.beaconMat.color.setHex(0x334155);
+      }
+      return;
+    }
+
+    if (isNearBoardingPoint()) {
+      enterInterior();
+    }
+  };
+
+  // =========================================================================
+  // 3A + 3C Interior Dock Renderer (5 Slot Cards: Icon + SVG Progress Ring + Tri-Color LED + 0.5s Hold!)
+  // =========================================================================
+  const getSlotProgressAndLed = (slot: InteriorSlot3D): { pct: number; led: 'green' | 'amber' | 'red' } => {
+    const ev = evaluateDeviceZone(slot.device, slot.zone);
+    if (slot.device === 'empty') return { pct: 0, led: 'amber' };
+    if (slot.device === 'thaw') {
+      const dur = cfg.thawOrganSec / ev.multiplier;
+      if (thawState === 'ready') return { pct: 1, led: 'green' };
+      if (thawState === 'running') return { pct: Math.min(1, thawProgressSec / dur), led: 'amber' };
+      if (thawState === 'preheat') return { pct: 0.5, led: 'red' };
+      return { pct: 0, led: ev.matched ? 'green' : 'amber' };
+    }
+    if (slot.device === 'processor') {
+      const baseDur = procRecipe === 'ammo' ? cfg.processAmmoSec : procRecipe === 'fuel' ? cfg.processFuelSec : cfg.processScentSec;
+      const dur = baseDur / ev.multiplier;
+      if (procState === 'ready') return { pct: 1, led: 'green' };
+      if (procState === 'running') return { pct: Math.min(1, procProgressSec / dur), led: 'amber' };
+      return { pct: 0, led: ev.matched ? 'green' : 'amber' };
+    }
+    if (slot.device === 'turret') {
+      const pct = turretReloadTimer > 0 ? 1 - turretReloadTimer / cfg.turretReloadSec : turretMag / cfg.turretMagSize;
+      const led = turretMag === 0 && turretReserve === 0 ? 'red' : mannedStation === 'turret' ? 'amber' : 'green';
+      return { pct, led };
+    }
+    if (slot.device === 'searchlight') {
+      return { pct: mannedStation === 'searchlight' ? 1 : 0, led: mannedStation === 'searchlight' ? 'amber' : ev.matched ? 'green' : 'amber' };
+    }
+    return { pct: ev.matched ? 1 : 0.4, led: ev.matched ? 'green' : 'amber' };
+  };
+
+  const renderInteriorDock = () => {
+    if (viewMode !== 'interior') return;
+    const sel = getSlotById(selectedSlotId);
+    const ev = evaluateDeviceZone(sel.device, sel.zone);
+    const meta = DEVICE_META[sel.device];
+    const melts = countUsableItem('melt');
+    const organs = countUsableItem('organ');
+
+    const sig = [
+      sel.id,
+      sel.device,
+      mannedStation,
+      thawState,
+      procState,
+      procRecipe,
+      engineRunning,
+      melts,
+      organs,
+      turretMag,
+      turretReserve,
+      Math.round(frontHullIntegrity),
+      world.interiorSlots.map((s) => `${s.id}:${s.device}`).join(','),
+    ].join('|');
+
+    // Always smoothly update SVG progress rings even without rebuilding DOM buttons!
+    if (sig === lastDockSig) {
+      for (const s of world.interiorSlots) {
+        const ring = zoneTabsEl.querySelector<SVGCircleElement>(`[data-ring="${s.id}"]`);
+        const dot = zoneTabsEl.querySelector<HTMLElement>(`[data-led="${s.id}"]`);
+        if (ring && dot) {
+          const st = getSlotProgressAndLed(s);
+          ring.style.strokeDashoffset = String(RING_CIRC * (1 - Math.max(0, Math.min(1, st.pct))));
+          dot.className = `p3d-slot-led-dot p3d-led is-${st.led}`;
+        }
+      }
+      return;
+    }
+    lastDockSig = sig;
+    p3dRoot.dataset.slotSelected = sel.id;
+
+    dockSlotTitleEl.textContent = `${meta.icon} ${ZONE_LABEL[sel.zone]}·${meta.label}`;
+    dockZoneBadgeEl.textContent = ev.badgeText;
+    dockZoneBadgeEl.className = `p3d-zone-bonus ${ev.matched ? 'is-good' : 'is-bad'}`;
+    dockHullEl.textContent = `🛡 ${Math.round(frontHullIntegrity)}%`;
+
+    // 5 Slot Cards (Icon + SVG Progress Ring + Tri-Color LED)
+    zoneTabsEl.innerHTML = '';
+    for (const s of world.interiorSlots) {
+      const sm = DEVICE_META[s.device];
+      const st = getSlotProgressAndLed(s);
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = `p3d-slot-tab${s.id === sel.id ? ' is-selected' : ''}`;
+      tab.dataset.slotId = s.id;
+      tab.innerHTML = `
+        <span data-led="${s.id}" class="p3d-slot-led-dot p3d-led is-${st.led}"></span>
+        <div class="p3d-slot-ring-wrap">
+          <svg viewBox="0 0 38 38">
+            <circle cx="19" cy="19" r="14" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="2.4" />
+            <circle data-ring="${s.id}" cx="19" cy="19" r="14" fill="none" stroke="${s.id === sel.id ? '#fb923c' : '#38bdf8'}" stroke-width="2.8"
+              stroke-dasharray="${RING_CIRC}" stroke-dashoffset="${(RING_CIRC * (1 - st.pct)).toFixed(1)}" stroke-linecap="round"
+              transform="rotate(-90 19 19)" />
+          </svg>
+          <span class="p3d-slot-ring-icon">${sm.icon}</span>
+        </div>
+        <span>${ZONE_LABEL[s.zone]}</span>
+      `;
+      tab.addEventListener('click', () => {
+        selectedSlotId = s.id;
+        lastDockSig = '';
+        renderInteriorDock();
+      });
+      zoneTabsEl.appendChild(tab);
+    }
+
+    // Slot-specific 0.5s Hold-to-Act buttons (Zero sentences!)
+    dockActionsEl.innerHTML = '';
+    const addHoldBtn = (
+      id: string,
+      label: string,
+      cls: string,
+      disabled: boolean,
+      onConfirm: () => void,
+    ) => {
+      const b = document.createElement('button');
+      b.id = id;
+      b.type = 'button';
+      b.className = `p3d-btn ${cls}`;
+      b.disabled = disabled;
+      b.innerHTML = `<span>${label}</span>`;
+      attachHoldAction(b, () => cfg.holdConfirmMs, onConfirm);
+      dockActionsEl.appendChild(b);
+    };
+
+    if (sel.device === 'thaw') {
+      addHoldBtn('p3d-act-thaw-feed', `🧬 投料 (${organs})`, 'is-accent', !engineRunning || organs <= 0 || thawState === 'running' || thawState === 'ready', feedThawOrgan);
+      addHoldBtn('p3d-act-thaw-preheat', thawState === 'preheat' ? '⏹ 停預熱' : '⚡ 預熱', '', !engineRunning || thawState === 'running' || thawState === 'ready', toggleThawPreheat);
+      addHoldBtn('p3d-act-thaw-claim', '🔥 領取', 'is-warm', thawState !== 'ready', claimThawReward);
+    } else if (sel.device === 'processor') {
+      addHoldBtn('p3d-act-proc-ammo', '🔫 +36', '', !engineRunning || procState !== 'idle', () => startProcessor('ammo'));
+      addHoldBtn('p3d-act-proc-fuel', '🛢 +1', '', !engineRunning || procState !== 'idle', () => startProcessor('fuel'));
+      addHoldBtn('p3d-act-proc-scent', '💨 +1', 'is-accent', !engineRunning || procState !== 'idle', () => startProcessor('scent'));
+      addHoldBtn('p3d-act-proc-claim', '📦 領取', 'is-warm', procState !== 'ready', claimProcessorReward);
+    } else if (sel.device === 'turret') {
+      addHoldBtn(
+        'p3d-act-man-turret',
+        mannedStation === 'turret' ? '⏹ 離座' : `🎯 操縱 (${turretMag}/${turretReserve})`,
+        'is-warm',
+        false,
+        () => toggleMannedStation('turret'),
+      );
+      addHoldBtn('p3d-act-turret-load', '🔫 +18', 'is-accent', false, loadTurretAmmo);
+    } else if (sel.device === 'searchlight') {
+      addHoldBtn(
+        'p3d-act-man-light',
+        mannedStation === 'searchlight' ? '⏹ 關燈' : '🔦 操縱',
+        'is-warm',
+        !engineRunning,
+        () => toggleMannedStation('searchlight'),
+      );
+    }
+
+    // Build / Swap Device buttons (Always allowed on ANY zone — right zone bonus, wrong zone discount!)
+    const buildChoices: InteriorDeviceType[] =
+      sel.device === 'empty'
+        ? ['medbay', 'storage', 'heater', 'turret', 'searchlight', 'thaw', 'processor']
+        : ['medbay', 'storage', 'heater', 'empty'];
+
+    for (const dev of buildChoices) {
+      if (dev === sel.device) continue;
+      const dm = DEVICE_META[dev];
+      const devEval = evaluateDeviceZone(dev, sel.zone);
+      const tag = dev === 'empty' ? '✕ 拆' : `${dm.icon} ${devEval.badgeText.replace(' ', '')}`;
+      addHoldBtn(`p3d-build-${dev}`, tag, dev === 'empty' ? '' : devEval.matched ? 'is-accent' : '', false, () =>
+        setSlotDevice(sel.id, dev),
+      );
+    }
+
+    // Ice-break launch button (0.5s hold when 3/3 melt materials ready!)
+    addHoldBtn(
+      'p3d-act-launch',
+      `🚂 發車 ${melts}/${cfg.meltMaterialsRequired}`,
+      'is-warm',
+      melts < cfg.meltMaterialsRequired,
+      triggerIceBreakLaunch,
+    );
+  };
+
+  // =========================================================================
+  // 3A Backpack & Triple-Encoded Warning Renderer
+  // =========================================================================
+  const renderBackpack = () => {
+    const sig = `${frozenSlotsCount}|${backpack.map((x) => x ?? '_').join(',')}`;
+    if (sig === lastBackpackSig) return;
+    lastBackpackSig = sig;
+
+    backpackBarEl.innerHTML = '';
+    for (let i = 0; i < cfg.backpackSlots; i++) {
+      const item = backpack[i];
+      const frozen = isSlotFrozen(i);
+      const meta = item ? ITEM_META[item] : null;
+      const slotBtn = document.createElement('button');
+      slotBtn.type = 'button';
+      slotBtn.className = `p3d-slot${meta ? ` ${meta.cls}` : ''}${frozen ? ' is-frozen' : ''}`;
+      slotBtn.innerHTML = `
+        <span class="p3d-slot-idx">${i + 1}</span>
+        <span class="p3d-slot-icon">${meta ? meta.icon : '·'}</span>
+        ${frozen ? '<span class="p3d-slot-frost">❄</span>' : ''}
+      `;
+      slotBtn.addEventListener('click', () => {
+        if (frozen || !item) return;
+        if (item === 'fuel') burnFuelToExtend();
+        else if (item === 'ammo') unpackAmmoPack();
+        else if (item === 'scent') activateScentMask();
+      });
+      backpackBarEl.appendChild(slotBtn);
+    }
+
+    const melts = countUsableItem('melt');
+    const fuels = countUsableItem('fuel');
+    const scents = countUsableItem('scent');
+    meltPillEl.textContent = `🔷 ${melts}/${cfg.meltMaterialsRequired}`;
+    meltPillEl.classList.toggle('is-ready', melts >= cfg.meltMaterialsRequired);
+    btnBurn.classList.toggle('is-warm', fuels > 0);
+    btnScent.classList.toggle('is-accent', scents > 0);
+    p3dRoot.dataset.melt = String(melts);
+    p3dRoot.dataset.frozen = String(frozenSlotsCount);
+  };
+
+  const renderWarnings = () => {
+    const badges: Array<{ cls: 'is-red' | 'is-amber' | 'is-cyan'; shape: string; text: string }> = [];
+    const activeSwarmers = getActiveSwarmerCount();
+    const chargingBeast = world.beasts.some((b) => b.state === 'charge_windup' || b.state === 'charging');
+    const wolvesFlanking = world.wolves.filter((w) => w.state === 'flank').length;
+
+    // Red Triangle ▲
+    if (activeSwarmers > 0) badges.push({ cls: 'is-red', shape: '▲', text: `⚠ ${activeSwarmers}` });
+    else if (thermalZone === 'danger') badges.push({ cls: 'is-red', shape: '▲', text: `🔥 ${Math.round(thermalHeat)}` });
+    if (frontHullIntegrity < 85) badges.push({ cls: 'is-red', shape: '▲', text: `🛡 ${Math.round(frontHullIntegrity)}%` });
+
+    // Amber Diamond ◆
+    if (world.stalker.state === 'pounce_windup') badges.push({ cls: 'is-amber', shape: '◆', text: `👁 ${world.stalker.windupTimer.toFixed(1)}s` });
+    else if (world.stalker.state === 'rush' && world.stalker.warnPlayed) badges.push({ cls: 'is-amber', shape: '◆', text: '👁 !' });
+    if (chargingBeast) badges.push({ cls: 'is-amber', shape: '◆', text: '⚡' });
+    if (stormTimer <= 45) badges.push({ cls: 'is-amber', shape: '◆', text: `⛈ ${formatClock(stormTimer)}` });
+
+    // Cyan Hexagon ⬡
+    if (mothOcclusion >= 0.25) badges.push({ cls: 'is-cyan', shape: '⬡', text: `🦋 ${Math.round(mothOcclusion * 100)}%` });
+    if (wolvesFlanking > 0) badges.push({ cls: 'is-cyan', shape: '⬡', text: `🐺 ${wolvesFlanking}` });
+    if (frozenSlotsCount > 0) badges.push({ cls: 'is-cyan', shape: '⬡', text: `❄ ${frozenSlotsCount}` });
+
+    const sig = badges.map((b) => `${b.cls}:${b.shape}:${b.text}`).join('|');
+    if (sig === lastWarnSig) return;
+    lastWarnSig = sig;
+    warnTrayEl.innerHTML = badges
+      .map((b) => `<div class="p3d-warn-badge ${b.cls}"><span>${b.shape}</span><span>${b.text}</span></div>`)
+      .join('');
+  };
+
+  // =========================================================================
+  // Clean Run Reset (Zero Residual State / Leaks across 3x Restarts!)
+  // =========================================================================
   const resetRun = () => {
     phase = 'playing';
-    paramsOpen = false;
-    carriageModalOpen = false;
-    keys.clear();
-    isFiringHeld = false;
+    viewMode = 'exterior';
+    mannedStation = 'none';
+    selectedSlotId = 'slot_mid_1';
 
-    stopAudioAsset(iceCrackAudio);
-    stopAudioAsset(iceMeltAudio);
-    clearAllPopupsAndPools();
-
-    playerX = spawnPos.x;
-    playerZ = spawnPos.z;
-    playerYaw = Math.PI * 0.85;
-    hasFreshAimSinceReset = false;
-    spawnGraceSec = 1.5;
-    playerGroup.position.set(playerX, 0, playerZ);
-    playerBodyGroup.position.set(0, 0, 0);
-    playerBodyGroup.rotation.set(0, playerYaw, 0);
-    camKickX = 0;
-    camKickZ = 0;
-    camTarget.set(playerX, 0.8, playerZ - 1.1);
-
-    muzzleFlashTimer = 0;
-    muzzleFlashMesh.visible = false;
-    muzzleLight.intensity = 0;
-
-    flashlightOn = true;
-    bodyTemp = 100;
-    frozenSlots = 0;
     playerHp = cfg.playerMaxHp;
-    stormLeftSec = cfg.stormDurationSec;
-    elapsedSec = 0;
-    launchElapsed = 0;
-    flickerTimer = 0;
-    hitFlashTimer = 0;
-    toastTimer = 0;
-
-    backpack = new Array(cfg.backpackSlots).fill(null);
+    bodyTemp = 100;
+    frozenSlotsCount = 0;
+    flashlightOn = true;
+    stormTimer = cfg.stormDurationSec;
+    runElapsedSec = 0;
     totalLootCollected = 0;
-    cratesOpenedCount = 0;
-    totalFuelBurned = 0;
-    totalMeltLooted = 0;
-    totalFuelLooted = 0;
-    totalAmmoLooted = 0;
-    kills = 0;
-    nearCrate = null;
-    nearOrgan = null;
-    nearTrainZone = false;
+    totalKills = 0;
+    launchTimer = 0;
+    hitVignetteTimer = 0;
+    spawnGraceSec = 1.5;
+    frontHullIntegrity = 100;
 
-    // Reset 2B carriages, flamethrower, thermal pool & swarmers
-    engineRunning = true;
-    heatLevel = cfg.heatBaseEngine;
-    siegeCooldown = 0;
-    siegeWavesTriggered = 0;
-    flamethrowerEquipped = false;
+    ammoInMag = cfg.magazineSize;
+    reserveAmmo = cfg.startingReserveAmmo;
+    reloadTimer = 0;
+    fireCooldown = 0;
+    muzzleFlashTimer = 0;
+    recoilOffset = 0;
+    camShakeTimer = 0;
+    hasFlamethrower = false;
+    gunMesh.material = gunMat;
+    ammoBoxEl.classList.remove('is-flame');
+
+    mothOcclusion = 0;
+    scentMaskTimer = 0;
+    scentMistTick = 0;
+
     thawState = 'idle';
-    thawPreheatOn = false;
-    thawProgress = 0;
+    thawProgressSec = 0;
     procState = 'idle';
     procRecipe = 'ammo';
-    procProgress = 0;
-    turretEnabled = false;
-    turretAmmo = cfg.turretStartAmmo;
+    procProgressSec = 0;
+    turretMag = cfg.turretMagSize;
+    turretReserve = cfg.turretStartAmmo;
+    turretReloadTimer = 0;
     turretFireCooldown = 0;
     turretMuzzleTimer = 0;
     world.turretMuzzleMesh.visible = false;
     world.turretYawGroup.rotation.y = 0;
+    world.searchlightSpot.intensity = 0;
+    world.trainCutawayGroup.visible = true;
 
-    for (const o of world.organDrops) {
-      o.active = false;
-      o.group.visible = false;
-    }
-    for (const sw of world.swarmers) {
-      sw.active = false;
-      sw.hp = cfg.swarmerMaxHp;
-      sw.hitFlashSec = 0;
-      sw.attackCooldown = 0;
-      sw.group.visible = false;
+    for (const s of world.interiorSlots) {
+      s.device = DEFAULT_SLOT_DEVICES[s.id] ?? 'empty';
+      applySlot3DVisuals(s);
     }
 
-    magAmmo = cfg.magazineSize;
-    reserveAmmo = cfg.startingReserveAmmo;
-    reloading = false;
-    reloadElapsed = 0;
-    fireCooldown = 0;
+    engineRunning = true;
+    thermalHeat = cfg.heatBaseEngine;
+    thermalZone = getThermalZone(thermalHeat, cfg);
+    siegeCooldown = 0;
+    smokeTimer = 0;
+
+    hintUses = { loot: 0, board: 0, exit: 0, organ: 0, launch: 0 };
+
+    backpack = Array.from({ length: cfg.backpackSlots }, () => null);
+    lastBackpackSig = '';
+    lastDockSig = '';
+    lastWarnSig = '';
+    keys.clear();
+    mouseDown = false;
+    hasFreshAimSinceReset = false;
+
+    stopAudioAsset(iceCrackAudio);
+    stopAudioAsset(iceMeltAudio);
+    clearAllDamagePopups();
+
+    hitVignetteEl.classList.remove('is-hit');
+    frostBorderEl.style.opacity = '0';
+    mothVeilEl.style.opacity = '0';
+    fadeCurtainEl.classList.remove('is-fading');
+    settleModalEl.classList.add('hidden');
+    interiorDockEl.classList.add('hidden');
+    promptChipEl.classList.add('hidden');
+    warnTrayEl.innerHTML = '';
+
+    for (const k of Object.keys(alertEls)) alertEls[k].classList.add('hidden');
+
+    playerGroup.position.set(spawnX, 0, spawnZ);
+    playerYaw = Math.PI * 0.85;
+    playerGroup.rotation.y = playerYaw;
+    aimPoint.set(spawnX + Math.sin(playerYaw) * 4, 0, spawnZ + Math.cos(playerYaw) * 4);
+    flashlightSpot.intensity = cfg.flashlightIntensity;
+    muzzleFlashMesh.visible = false;
+    targetZoom = cfg.cameraZoomDefault;
 
     world.trainGroup.position.set(0, 0, 0);
-    world.trainHeadlight.intensity = 85;
-    world.iceBarrierGroup.position.set(11.2, 0, -4.6);
-    world.iceBarrierGroup.scale.set(1, 1, 1);
     world.iceBarrierGroup.visible = true;
-    for (const m of world.iceBarrierMats) {
-      m.emissive.setHex(0x0ea5e9);
-      m.emissiveIntensity = 0.4;
-    }
+    world.iceBarrierGroup.scale.set(1, 1, 1);
 
-    const resetItems: LootItemKind[][] = [
+    const crateDefaults: LootItemKind[][] = [
       ['melt', 'ammo'],
       ['melt', 'raw'],
       ['fuel', 'ammo'],
@@ -1607,13 +2063,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       ['fuel', 'ammo'],
       ['raw', 'ammo'],
     ];
-    world.crates.forEach((c, idx) => {
-      c.items = [...resetItems[idx]];
+    for (let i = 0; i < world.crates.length; i++) {
+      const c = world.crates[i];
       c.opened = false;
+      c.items = [...crateDefaults[i]];
       c.lidMesh.rotation.set(0, 0, 0);
       c.lidMesh.position.set(0, 0.78, 0);
+      const col = c.items.includes('melt') ? 0x38bdf8 : c.items.includes('fuel') ? 0xf59e0b : 0xa78bfa;
+      c.beaconMat.color.setHex(col);
+      c.beaconMat.emissive.setHex(col);
       c.beaconMat.emissiveIntensity = 1.35;
-    });
+    }
 
     for (const b of world.beasts) {
       b.x = b.spawnX;
@@ -1623,1202 +2083,1103 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       b.maxHp = cfg.beastMaxHp;
       b.state = 'dormant';
       b.stateTimer = 0;
-      b.hitFlashSec = 0;
       b.attackCooldown = 0;
       b.chargeCooldown = 0;
       b.eyeLitAccum = 0;
+      b.hitFlashSec = 0;
       b.chargeHitPlayer = false;
       b.lastStunObstacle = null;
-      b.group.position.set(b.x, 0, b.z);
-      b.group.rotation.set(0, b.yaw, 0);
       b.group.visible = true;
-      b.weakspotMesh.scale.set(1, 1, 1);
-      b.eyeMat.color.setHex(0xbae6fd);
-      b.eyeMat.emissive.setHex(0x38bdf8);
-      b.eyeMat.emissiveIntensity = 0.9;
-      b.weakspotMat.color.setHex(0xff3b47);
-      b.weakspotMat.emissive.setHex(0xff1e2d);
-      b.weakspotMat.emissiveIntensity = 1.4;
-      b.weakspotGlowLight.intensity = 6.5;
-      b.weakspotGlowLight.distance = 5.2;
-      const alertEl = alertEls[b.id];
-      if (alertEl) {
-        alertEl.className = 'p3d-alert-bubble hidden';
-        alertEl.textContent = '!';
-      }
+      b.group.position.set(b.x, 0, b.z);
+      b.group.rotation.y = b.yaw;
     }
 
-    toastEl.className = 'p3d-toast hidden';
-    toastEl.textContent = '';
-    promptChipEl.classList.add('hidden');
-    hitVignetteEl.classList.remove('is-hit');
-    fadeCurtainEl.classList.remove('is-fading');
-    settleModalEl.classList.add('hidden');
-    paramsModalEl.classList.add('hidden');
-    carriageModalEl.classList.add('hidden');
-    stormBannerEl.classList.remove('is-warn', 'is-danger');
-    stormTimeEl.textContent = formatClock(stormLeftSec);
-    meltPillEl.textContent = `🔷 融軌材料 0/${cfg.meltMaterialsRequired}`;
-    meltPillEl.classList.remove('is-ready');
-    hpFillEl.style.width = '100%';
-    hpValEl.textContent = String(cfg.playerMaxHp);
-    tempFillEl.style.width = '100%';
-    tempValEl.textContent = '100%';
-    zoneTagEl.textContent = '☀ 暖橙光池（安全解凍）';
-    zoneTagEl.className = 'p3d-zone-tag is-warm';
+    for (const w of world.wolves) {
+      w.x = w.spawnX;
+      w.z = w.spawnZ;
+      w.yaw = 0;
+      w.hp = cfg.wolfMaxHp;
+      w.maxHp = cfg.wolfMaxHp;
+      w.state = 'prowl';
+      w.attackCooldown = 0;
+      w.hitFlashSec = 0;
+      w.group.visible = true;
+      w.group.position.set(w.x, 0, w.z);
+    }
 
-    rootNode.dataset.phase = 'playing';
-    rootNode.dataset.kills = '0';
-    rootNode.dataset.hp = String(cfg.playerMaxHp);
-    rootNode.dataset.temp = '100';
-    rootNode.dataset.frozen = '0';
-    rootNode.dataset.melt = '0';
-    rootNode.dataset.stunned = '0';
-    rootNode.dataset.carriageOpen = 'false';
+    world.stalker.x = world.stalker.spawnX;
+    world.stalker.z = world.stalker.spawnZ;
+    world.stalker.yaw = Math.PI;
+    world.stalker.hp = cfg.stalkerMaxHp;
+    world.stalker.maxHp = cfg.stalkerMaxHp;
+    world.stalker.state = 'lurk';
+    world.stalker.windupTimer = 0;
+    world.stalker.attackCooldown = 0;
+    world.stalker.warnPlayed = false;
+    world.stalker.hitFlashSec = 0;
+    world.stalker.group.visible = true;
+    world.stalker.group.position.set(world.stalker.x, 0, world.stalker.z);
 
-    syncFlashlightUi();
-    renderBackpackUi();
-    updateAmmoUi();
-    updateThermalHud();
-    updateCarriageUi();
-    syncCursorVisibility();
+    for (const m of world.moths) m.mesh.visible = false;
+    for (const d of world.organDrops) {
+      d.active = false;
+      d.group.visible = false;
+    }
+    for (const sw of world.swarmers) {
+      sw.active = false;
+      sw.group.visible = false;
+    }
+    for (const pool of [iceShardPool, sparkPool, flamePool, smokePool, scentPool]) {
+      for (const p of pool) {
+        p.life = 0;
+        p.mesh.visible = false;
+      }
+    }
+    for (const tr of tracerPool) {
+      tr.life = 0;
+      tr.mesh.visible = false;
+    }
+
+    btnView.innerHTML = '<span>🚂 E</span>';
+    btnFlash.classList.add('is-warm');
+    btnFlash.innerHTML = '<span>🔦 F</span>';
+    btnEngine.classList.remove('is-danger');
+    btnEngine.innerHTML = '<span>🔥K</span>';
+
+    p3dRoot.dataset.phase = 'playing';
+    p3dRoot.dataset.view = 'exterior';
+    p3dRoot.dataset.station = 'none';
+    p3dRoot.dataset.flashlight = 'on';
+    p3dRoot.dataset.kills = '0';
+    p3dRoot.dataset.hp = String(cfg.playerMaxHp);
+    p3dRoot.dataset.temp = '100';
+    p3dRoot.dataset.frozen = '0';
+    p3dRoot.dataset.moth = '0';
+    p3dRoot.dataset.stalker = 'lurk';
+    p3dRoot.dataset.wolvesFlee = '0';
+    p3dRoot.dataset.scent = '0';
+    p3dRoot.dataset.heat = String(Math.round(thermalHeat));
+    p3dRoot.dataset.heatZone = thermalZone;
+    p3dRoot.dataset.siege = '0';
+    p3dRoot.dataset.flame = 'false';
+    p3dRoot.dataset.engine = 'on';
+    p3dRoot.dataset.frontHull = '100';
+
+    renderBackpack();
+    syncCursorAndReticle();
   };
 
   // =========================================================================
-  // 5. Input Handling (Mouse-Lock Isolated from Carriage / Params Modals!)
+  // Apply Config Live + Console API (`window.snowTrain`)
   // =========================================================================
-  const keys = new Set<string>();
+  const applyConfigLive = () => {
+    (scene.fog as THREE.FogExp2).density = cfg.fogDensity;
+    world.hemiLight.intensity = cfg.ambientIntensity;
+    world.dirLight.intensity = cfg.dirLightIntensity;
+    world.dirLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
+    if (world.dirLight.shadow.map) {
+      world.dirLight.shadow.map.dispose();
+      world.dirLight.shadow.map = null;
+    }
+    for (const pt of world.trainLights) {
+      pt.intensity = cfg.lightIntensity;
+      pt.distance = cfg.lightPoolRadius * 1.9;
+    }
+    world.snowPoints.visible = cfg.snowEnabled;
+    flashlightSpot.intensity = flashlightOn ? cfg.flashlightIntensity : 0;
+    flashlightSpot.angle = (cfg.flashlightAngleDeg * Math.PI) / 180;
+    flashlightSpot.penumbra = cfg.flashlightPenumbra;
+    flashlightSpot.distance = cfg.flashlightDistance;
+    stealthLight.intensity = cfg.stealthLightIntensity;
+    stealthLight.distance = cfg.stealthLightRadius;
+    statsHudEl.style.display = cfg.showStatsHud ? 'inline-flex' : 'none';
+  };
 
-  const isCompactViewport = () =>
-    Boolean(window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 900 || window.innerHeight <= 460);
+  const renderParamsModal = () => {
+    paramsBodyEl.innerHTML = '';
+    for (const row of SNOW_TRAIN_PARAM_ROWS) {
+      const val = cfg[row.key];
+      const div = document.createElement('div');
+      div.className = 'p3d-param-row';
+      let ctrlHtml = '';
+      if (row.kind === 'boolean') {
+        ctrlHtml = `<input type="checkbox" data-key="${row.key}" ${val ? 'checked' : ''} />`;
+      } else if (row.kind === 'select' && row.options) {
+        ctrlHtml = `<select data-key="${row.key}">${row.options
+          .map((opt) => `<option value="${opt}" ${opt === val ? 'selected' : ''}>${opt}</option>`)
+          .join('')}</select>`;
+      } else {
+        ctrlHtml = `<input type="number" data-key="${row.key}" value="${val}" min="${row.min ?? ''}" max="${row.max ?? ''}" step="${row.step ?? 'any'}" />`;
+      }
+      div.innerHTML = `
+        <div class="p3d-param-info">
+          <strong>${row.label}</strong>
+          <small>${row.note}</small>
+        </div>
+        <div class="p3d-param-ctrl">${ctrlHtml}<span style="font-size:10px;color:#94a3b8;">${row.unit}</span></div>
+      `;
+      paramsBodyEl.appendChild(div);
+    }
+  };
 
-  const isUiModalBlocking = () => paramsOpen || carriageModalOpen || phase !== 'playing';
+  const openParamsModal = (open: boolean) => {
+    paramsOpen = open;
+    if (open) {
+      mouseDown = false;
+      renderParamsModal();
+      paramsModalEl.classList.remove('hidden');
+    } else {
+      paramsModalEl.classList.add('hidden');
+    }
+    syncCursorAndReticle();
+  };
 
-  const syncCursorVisibility = () => {
-    const showDefault = isUiModalBlocking() || isCompactViewport();
-    hostEl.classList.toggle('p3d-show-cursor', showDefault);
-    if (showDefault) reticleEl.classList.add('hidden');
+  // Expose live inspection & tuning handle on window.snowTrain
+  (window as unknown as Record<string, unknown>).snowTrain = {
+    get config() {
+      return cfg;
+    },
+    set(partial: Partial<SnowTrainConfig>) {
+      cfg = { ...cfg, ...partial };
+      applyConfigLive();
+      return cfg;
+    },
+    reset: resetRun,
+    enterInterior,
+    exitInterior,
+    toggleStation: toggleMannedStation,
+    setSlotDevice,
+    getState: () => ({
+      phase,
+      viewMode,
+      mannedStation,
+      selectedSlotId,
+      hp: Math.round(playerHp),
+      temp: Math.round(bodyTemp),
+      frozenSlotsCount,
+      flashlightOn,
+      mothOcclusion: Number(mothOcclusion.toFixed(2)),
+      stalkerState: world.stalker.state,
+      wolves: world.wolves.map((w) => ({ id: w.id, state: w.state, hp: w.hp })),
+      scentMaskTimer: Number(scentMaskTimer.toFixed(1)),
+      thermalHeat: Number(thermalHeat.toFixed(1)),
+      thermalZone,
+      activeSwarmers: getActiveSwarmerCount(),
+      frontHullIntegrity: Math.round(frontHullIntegrity),
+      hintUses: { ...hintUses },
+      slots: world.interiorSlots.map((s) => ({ id: s.id, zone: s.zone, device: s.device })),
+    }),
+  };
+
+  // =========================================================================
+  // Event Listeners (Keyboard, Mouse, Hold Buttons)
+  // =========================================================================
+  const updateAimFromMouse = (clientX: number, clientY: number) => {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    mouseClientX = clientX;
+    mouseClientY = clientY;
+    mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    reticleEl.style.left = `${clientX}px`;
+    reticleEl.style.top = `${clientY}px`;
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    mouseInside = true;
+    hasFreshAimSinceReset = true;
+    updateAimFromMouse(e.clientX, e.clientY);
+    syncCursorAndReticle();
+  };
+  const onPointerLeave = () => {
+    mouseInside = false;
+    mouseDown = false;
+    syncCursorAndReticle();
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0 || phase !== 'playing' || paramsOpen) return;
+    if ((e.target as HTMLElement)?.closest('.p3d-topbar-right, .p3d-top-left, .p3d-bottom-hud, .p3d-interior-dock, .p3d-prompt-chip, .p3d-modal')) {
+      return;
+    }
+    if (viewMode === 'interior' && mannedStation === 'none') return;
+    hasFreshAimSinceReset = true;
+    updateAimFromMouse(e.clientX, e.clientY);
+    mouseDown = true;
+    fireWeapon();
+  };
+  const onPointerUp = (e: PointerEvent) => {
+    if (e.button === 0) mouseDown = false;
+  };
+  const onWheel = (e: WheelEvent) => {
+    if (paramsOpen || phase !== 'playing') return;
+    e.preventDefault();
+    targetZoom = Math.max(cfg.cameraZoomMin, Math.min(cfg.cameraZoomMax, targetZoom + (e.deltaY > 0 ? -0.08 : 0.08)));
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLSelectElement ||
-      e.target instanceof HTMLTextAreaElement
-    ) {
-      return;
-    }
     const code = e.code;
-
     if (code === 'Escape') {
       if (paramsOpen) {
-        paramsOpen = false;
-        paramsModalEl.classList.add('hidden');
-        syncCursorVisibility();
-      } else if (carriageModalOpen) {
-        closeCarriageModal();
+        openParamsModal(false);
+        return;
+      }
+      if (mannedStation !== 'none') {
+        toggleMannedStation(mannedStation);
+        return;
       }
       return;
     }
-
-    if (code === 'KeyC' && phase === 'playing' && !paramsOpen) {
-      if (carriageModalOpen) closeCarriageModal();
-      else openCarriageModal();
+    if (paramsOpen) return;
+    if (code === 'Tab' && phase === 'playing') {
+      e.preventDefault();
+      if (viewMode === 'interior') exitInterior();
+      else if (isNearBoardingPoint()) enterInterior();
       return;
     }
-
-    if (code === 'KeyK' && phase === 'playing' && !paramsOpen) {
-      toggleEngine();
-      return;
-    }
-
-    if (carriageModalOpen || paramsOpen) {
-      if (code === 'KeyE' && carriageModalOpen) closeCarriageModal();
-      return;
-    }
-
+    if (e.repeat) return;
     keys.add(code);
+    if (phase !== 'playing') return;
     if (code === 'KeyF') toggleFlashlight();
-    else if (code === 'KeyE') handlePrimaryInteract();
-    else if (code === 'KeyB') burnFuel();
+    else if (code === 'KeyE') handleContextInteract();
+    else if (code === 'KeyR') triggerReload();
+    else if (code === 'KeyB') burnFuelToExtend();
+    else if (code === 'KeyV') activateScentMask();
     else if (code === 'KeyQ') unpackAmmoPack();
-    else if (code === 'KeyR') startReload();
+    else if (code === 'KeyK') toggleEngineCutoff();
   };
 
   const onKeyUp = (e: KeyboardEvent) => {
     keys.delete(e.code);
   };
 
-  const updateMouseNdcFromClient = (clientX: number, clientY: number, hideOverUi = false) => {
-    const rect = renderer.domElement.getBoundingClientRect();
-    mouseNdc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    mouseNdc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-    reticleEl.style.left = `${clientX}px`;
-    reticleEl.style.top = `${clientY}px`;
-    if (hideOverUi || isUiModalBlocking() || isCompactViewport()) {
-      reticleEl.classList.add('hidden');
-    } else {
-      reticleEl.classList.remove('hidden');
-    }
-  };
-
-  const onPointerMove = (e: PointerEvent) => {
-    if (e.pointerType === 'touch') return;
-    const overUi =
-      e.target instanceof Element &&
-      Boolean(
-        e.target.closest('button, a, .p3d-topbar-right, .p3d-bottom-hud, .p3d-modal, .p3d-prompt-chip, .p3d-thermal-card'),
-      );
-    if (!overUi && !isUiModalBlocking()) hasFreshAimSinceReset = true;
-    updateMouseNdcFromClient(e.clientX, e.clientY, overUi);
-  };
-
-  const onPointerDown = (e: PointerEvent) => {
-    if (e.pointerType === 'touch' || e.button !== 0 || isUiModalBlocking()) return;
-    if (e.target !== renderer.domElement) return;
-    updateMouseNdcFromClient(e.clientX, e.clientY, false);
-    isFiringHeld = true;
-    if (fireCooldown <= 0) fireOneShot();
-  };
-
-  const onPointerUp = () => {
-    isFiringHeld = false;
-  };
-
-  const onWheel = (e: WheelEvent) => {
-    if (isUiModalBlocking()) return;
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 0.91 : 1.1;
-    camera.zoom = THREE.MathUtils.clamp(camera.zoom * factor, cfg.cameraZoomMin, cfg.cameraZoomMax);
-    camera.updateProjectionMatrix();
-  };
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('pointermove', onPointerMove);
-  window.addEventListener('pointerdown', onPointerDown);
-  window.addEventListener('pointerup', onPointerUp);
-  renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
-
-  // Topbar & HUD button handlers
-  document.getElementById('p3d-btn-carriage')?.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    if (carriageModalOpen) closeCarriageModal();
-    else openCarriageModal();
-  });
-  btnFlashEl.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    toggleFlashlight();
-  });
-  document.getElementById('p3d-btn-burn')?.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    burnFuel();
-  });
-  btnEngineEl.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    toggleEngine();
-  });
-  promptChipEl.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    handlePrimaryInteract();
-  });
-  document.getElementById('p3d-btn-restart')?.addEventListener('click', () => resetRun());
-
-  // 2B Carriage Production Modal Actions
-  document.getElementById('p3d-carriage-close')?.addEventListener('click', () => closeCarriageModal());
-  btnEngineModalEl.addEventListener('click', () => {
-    toggleEngine();
-    updateCarriageUi();
-  });
-  btnLaunchModalEl.addEventListener('click', () => {
-    if (countItems('melt', true) >= cfg.meltMaterialsRequired) triggerLaunchSequence();
-  });
-
-  btnFeedThawEl.addEventListener('click', () => {
-    if (thawState !== 'idle' || flamethrowerEquipped) return;
-    if (!consumeUnfrozenItem('organ')) {
-      showToast('需先擊殺冰封異獸並拾取未結凍「🧬 熱核器官」！', 'danger', 2.2);
-      return;
-    }
-    thawState = 'running';
-    thawProgress = 0;
-    showToast('🧪 解凍廂啟動：正在加工「熱浪噴射組件」…（總熱能上升）', 'warm', 2.4);
-    updateCarriageUi();
-    updateThermalHud();
-  });
-
-  btnPreheatThawEl.addEventListener('click', () => {
-    thawPreheatOn = !thawPreheatOn;
-    showToast(
-      thawPreheatOn ? '⚡ 解凍廂高壓預熱開啟（加速爐熱輸出）' : '⏹ 解凍廂高壓預熱關閉',
-      thawPreheatOn ? 'warm' : 'normal',
-      2.0,
-    );
-    updateCarriageUi();
-    updateThermalHud();
-  });
-
-  btnClaimThawEl.addEventListener('click', () => {
-    if (thawState !== 'ready') return;
-    thawState = 'idle';
-    thawProgress = 0;
-    flamethrowerEquipped = true;
-    updateAmmoUi();
-    updateCarriageUi();
-    showToast('🔥 已裝備「熱浪噴射組件」！步槍已升級為範圍噴火＋碎冰特效！', 'warm', 3.0);
-  });
-
-  const startProcessor = (recipe: ProcRecipe) => {
-    if (procState !== 'idle') return;
-    const fedRaw = consumeUnfrozenItem('raw') || consumeUnfrozenItem('melt');
-    if (!fedRaw) {
-      showToast('背包無可用未結凍「⚙ 凍結原料」（請開貨箱搜刮或回光池解凍）', 'danger', 2.2);
-      return;
-    }
-    procRecipe = recipe;
-    procState = 'running';
-    procProgress = 0;
-    showToast(`⚙ 加工廂啟動：壓製${recipe === 'ammo' ? '步槍彈藥 (+36)' : '暖爐燃料 (+1)'}…`, 'warm', 2.2);
-    updateCarriageUi();
-    updateThermalHud();
-  };
-
-  btnProcAmmoEl.addEventListener('click', () => startProcessor('ammo'));
-  btnProcFuelEl.addEventListener('click', () => startProcessor('fuel'));
-
-  btnClaimProcEl.addEventListener('click', () => {
-    if (procState !== 'ready') return;
-    if (procRecipe === 'ammo') {
-      reserveAmmo += 36;
-      procState = 'idle';
-      procProgress = 0;
-      updateAmmoUi();
-      showToast('📦 已領取加工彈藥：備彈 +36 發', 'warm', 2.2);
-    } else {
-      if (!tryAddItem('fuel')) {
-        showToast('❄ 背包滿格，無法領取燃料！', 'danger', 2.0);
-        return;
-      }
-      totalFuelLooted++;
-      procState = 'idle';
-      procProgress = 0;
-      renderBackpackUi();
-      showToast('📦 已領取加工燃料 +1（按 B 可延後風暴 +30s）', 'warm', 2.2);
-    }
-    updateCarriageUi();
-  });
-
-  btnTurretToggleEl.addEventListener('click', () => {
-    turretEnabled = !turretEnabled;
-    showToast(
-      turretEnabled ? '🔫 武裝廂車頂自動炮塔已啟動！（索敵射擊並消耗炮塔備彈）' : '⏹ 武裝廂自動炮塔已關閉',
-      turretEnabled ? 'warm' : 'normal',
-      2.2,
-    );
-    updateCarriageUi();
-    updateThermalHud();
-  });
-
-  btnTurretReloadEl.addEventListener('click', () => {
-    if (reserveAmmo <= 0) return;
-    const take = Math.min(cfg.turretReloadBatch, reserveAmmo);
-    reserveAmmo -= take;
-    turretAmmo += take;
-    updateAmmoUi();
-    updateCarriageUi();
-    showToast(`🔫 已為武裝廂自動炮塔裝填 +${take} 發彈藥`, 'warm', 2.0);
-  });
-
-  backpackBarEl.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-slot-idx]');
-    if (!btn) return;
-    btn.blur();
-    const idx = Number(btn.dataset.slotIdx);
-    const item = backpack[idx];
-    if (!item) return;
-    if (isSlotFrozen(idx)) {
-      showToast(`❄ 第 ${idx + 1} 格「${ITEM_META[item].label}」已結凍鎖定，請回列車暖光池解凍！`, 'danger', 2.4);
-      return;
-    }
-    if (item === 'fuel') burnFuel();
-    else if (item === 'ammo') unpackAmmoPack(idx);
-    else if (item === 'organ' || item === 'raw') openCarriageModal();
-    else showToast('🔷 融軌材料已解凍！集滿 3 份回列車旁按 E 破冰發車', 'warm', 2.2);
-  });
-
-  // =========================================================================
-  // 6. Live Config Application (Modal UI + Console `window.snowTrain`)
-  // =========================================================================
-  const applyConfigLive = (next: SnowTrainConfig) => {
-    const shadowChanged = next.shadowMapSize !== cfg.shadowMapSize;
-    cfg = cloneSnowTrainConfig(next);
-
-    camera.zoom = THREE.MathUtils.clamp(camera.zoom, cfg.cameraZoomMin, cfg.cameraZoomMax);
-    camera.updateProjectionMatrix();
-
-    if (scene.fog instanceof THREE.FogExp2) scene.fog.density = cfg.fogDensity;
-    world.hemiLight.intensity = cfg.ambientIntensity;
-    world.dirLight.intensity = cfg.dirLightIntensity;
-    world.snowPoints.visible = cfg.snowEnabled;
-    statsHudEl.style.display = cfg.showStatsHud ? 'inline-flex' : 'none';
-
-    for (const pt of world.trainLights) {
-      pt.intensity = cfg.lightIntensity;
-      pt.distance = cfg.lightPoolRadius * 1.9;
-    }
-    world.poolGlowMesh.scale.set(cfg.lightPoolRadius * 2.15, cfg.lightPoolRadius * 2.15, 1);
-    world.poolRingMesh.scale.set(cfg.lightPoolRadius, cfg.lightPoolRadius, 1);
-
-    flashlight.distance = cfg.flashlightDistance;
-    flashlight.angle = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(cfg.flashlightAngleDeg, 12, 70));
-    flashlight.penumbra = cfg.flashlightPenumbra;
-    stealthLight.intensity = cfg.stealthLightIntensity;
-    stealthLight.distance = cfg.stealthLightRadius;
-
-    for (const b of world.beasts) {
-      b.maxHp = cfg.beastMaxHp;
-      b.hp = Math.min(b.hp, cfg.beastMaxHp);
-    }
-
-    if (shadowChanged) {
-      const s = cfg.shadowMapSize as ShadowMapSizeOption;
-      world.dirLight.shadow.mapSize.set(s, s);
-      world.dirLight.shadow.map?.dispose();
-      world.dirLight.shadow.map = null;
-    }
-
-    magAmmo = Math.min(magAmmo, cfg.magazineSize);
-    updateAmmoUi();
-    updateThermalHud();
-  };
-
-  const renderParamsModal = () => {
-    paramsBodyEl.innerHTML = SNOW_TRAIN_PARAM_ROWS.map((row) => {
-      const val = cfg[row.key];
-      let inputHtml = '';
-      if (row.kind === 'boolean') {
-        inputHtml = `<input type="checkbox" data-p3d-key="${row.key}" ${val ? 'checked' : ''} />`;
-      } else if (row.kind === 'select' && row.options) {
-        inputHtml = `<select data-p3d-key="${row.key}">${row.options
-          .map((o) => `<option value="${o}" ${Number(val) === o ? 'selected' : ''}>${o}px</option>`)
-          .join('')}</select>`;
-      } else {
-        inputHtml = `<input type="number" data-p3d-key="${row.key}" value="${val}" min="${row.min ?? ''}" max="${row.max ?? ''}" step="${row.step ?? 'any'}" />`;
-      }
-      return `
-        <div class="p3d-param-row">
-          <div class="p3d-param-info">
-            <span>[${row.category}] ${row.label}</span>
-            <small>${row.note}</small>
-          </div>
-          <div class="p3d-param-ctrl">
-            ${inputHtml}
-            ${row.unit ? `<small style="color:#94a3b8;">${row.unit}</small>` : ''}
-          </div>
-        </div>
-      `;
-    }).join('');
-  };
-
-  document.getElementById('p3d-btn-params')?.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).blur();
-    paramsOpen = true;
-    closeCarriageModal();
-    isFiringHeld = false;
-    keys.clear();
-    renderParamsModal();
-    paramsModalEl.classList.remove('hidden');
-    syncCursorVisibility();
-  });
-  document.getElementById('p3d-params-close')?.addEventListener('click', () => {
-    paramsOpen = false;
-    paramsModalEl.classList.add('hidden');
-    syncCursorVisibility();
-  });
-  document.getElementById('p3d-params-reset')?.addEventListener('click', () => {
-    applyConfigLive(DEFAULT_SNOW_TRAIN_CONFIG);
-    renderParamsModal();
-  });
-  document.getElementById('p3d-params-apply')?.addEventListener('click', () => {
-    const next = cloneSnowTrainConfig(cfg);
-    paramsBodyEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-p3d-key]').forEach((el) => {
-      const key = el.dataset.p3dKey as keyof SnowTrainConfig;
-      if (el instanceof HTMLInputElement && el.type === 'checkbox') {
-        (next as unknown as Record<string, unknown>)[key] = el.checked;
-      } else {
-        const num = Number(el.value);
-        if (Number.isFinite(num)) (next as unknown as Record<string, unknown>)[key] = num;
-      }
-    });
-    applyConfigLive(next);
-    paramsOpen = false;
-    paramsModalEl.classList.add('hidden');
-    syncCursorVisibility();
-  });
-
-  // Expose live console tuning & QA telemetry (`window.snowTrain`)
-  const consoleApi = {
-    get config() {
-      return cfg;
-    },
-    set<K extends keyof SnowTrainConfig>(key: K, value: SnowTrainConfig[K]) {
-      const next = cloneSnowTrainConfig(cfg);
-      next[key] = value;
-      applyConfigLive(next);
-      return cfg[key];
-    },
-    apply(patch: Partial<SnowTrainConfig>) {
-      applyConfigLive({ ...cfg, ...patch });
-      return cfg;
-    },
-    reset() {
-      applyConfigLive(DEFAULT_SNOW_TRAIN_CONFIG);
-      return cfg;
-    },
-    restart() {
-      resetRun();
-      return this.getMetrics();
-    },
-    damagePlayer(dmg: number) {
-      applyPlayerDamage(dmg, '實測傷害');
-      return { phase, playerHp };
-    },
-    getMetrics() {
-      let sceneObjects = 0;
-      scene.traverse(() => sceneObjects++);
-      return {
-        phase,
-        playerHp: Math.round(playerHp),
-        bodyTemp: Math.round(bodyTemp),
-        frozenSlots,
-        heatLevel: Math.round(heatLevel),
-        heatZone: getThermalZone(heatLevel, cfg),
-        engineRunning,
-        flamethrowerEquipped,
-        activeSwarmers: getActiveSwarmerCount(),
-        geometries: renderer.info.memory.geometries,
-        textures: renderer.info.memory.textures,
-        sceneObjects,
-        domPopups: worldFxEl.querySelectorAll('.p3d-dmg-pop').length,
-        activeShards: iceShardPool.filter((s) => s.life > 0).length,
-      };
-    },
-  };
-  (window as unknown as { snowTrain?: typeof consoleApi }).snowTrain = consoleApi;
-
-  // =========================================================================
-  // 7. Resize & Main Simulation Loop
-  // =========================================================================
   const onResize = () => {
-    const w = Math.max(320, hostEl.clientWidth);
-    const h = Math.max(200, hostEl.clientHeight);
-    renderer.setSize(w, h);
-    const asp = w / h;
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    const asp = Math.max(0.5, w / h);
     camera.left = -frustumHalfHeight * asp;
     camera.right = frustumHalfHeight * asp;
     camera.top = frustumHalfHeight;
     camera.bottom = -frustumHalfHeight;
     camera.updateProjectionMatrix();
-    syncCursorVisibility();
+    renderer.setSize(w, h);
   };
+
+  canvasHost.addEventListener('pointermove', onPointerMove);
+  canvasHost.addEventListener('pointerleave', onPointerLeave);
+  window.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointerup', onPointerUp);
+  canvasHost.addEventListener('wheel', onWheel, { passive: false });
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
   window.addEventListener('resize', onResize);
 
-  const camTarget = new THREE.Vector3(playerX, 0.8, playerZ - 1.1);
-  const projVec = new THREE.Vector3();
-  const invSqrt2 = Math.SQRT1_2;
-  let lastTimeMs = performance.now();
-  let animTime = 0;
-  let fpsFrames = 0;
+  // Topbar & Dock buttons
+  btnView.addEventListener('click', () => {
+    if (viewMode === 'interior') exitInterior();
+    else enterInterior();
+  });
+  btnExitTrain.addEventListener('click', exitInterior);
+  btnFlash.addEventListener('click', toggleFlashlight);
+  btnBurn.addEventListener('click', burnFuelToExtend);
+  btnScent.addEventListener('click', activateScentMask);
+  attachHoldAction(btnEngine, () => cfg.holdConfirmMs, toggleEngineCutoff);
+  promptChipEl.addEventListener('click', handleContextInteract);
+  btnRestart.addEventListener('click', resetRun);
+
+  btnParams.addEventListener('click', () => openParamsModal(!paramsOpen));
+  paramsCloseBtn.addEventListener('click', () => openParamsModal(false));
+  paramsResetBtn.addEventListener('click', () => {
+    cfg = cloneSnowTrainConfig(DEFAULT_SNOW_TRAIN_CONFIG);
+    applyConfigLive();
+    renderParamsModal();
+  });
+  paramsApplyBtn.addEventListener('click', () => {
+    const inputs = paramsBodyEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-key]');
+    const next = { ...cfg };
+    inputs.forEach((inp) => {
+      const k = inp.dataset.key as keyof SnowTrainConfig;
+      if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
+        (next[k] as unknown) = inp.checked;
+      } else if (k === 'shadowMapSize') {
+        next.shadowMapSize = Number(inp.value) as ShadowMapSizeOption;
+      } else {
+        const num = Number(inp.value);
+        if (Number.isFinite(num)) (next[k] as unknown) = num;
+      }
+    });
+    cfg = next;
+    applyConfigLive();
+    openParamsModal(false);
+  });
+
+  // =========================================================================
+  // Main 60 FPS Simulation & Render Loop
+  // =========================================================================
+  const clock = new THREE.Clock();
+  const camTarget = new THREE.Vector3(spawnX, 0.8, spawnZ);
   let fpsAccum = 0;
+  let fpsFrames = 0;
+  let sceneObjectCount = 0;
+  scene.traverse(() => {
+    sceneObjectCount++;
+  });
+  objValEl.textContent = String(sceneObjectCount);
+  p3dRoot.dataset.objects = String(sceneObjectCount);
 
-  syncFlashlightUi();
-  renderBackpackUi();
-  updateAmmoUi();
-  updateThermalHud();
-  updateCarriageUi();
-  syncCursorVisibility();
+  resetRun();
 
-  const projectToScreen = (wx: number, wy: number, wz: number) => {
-    projVec.set(wx, wy, wz).project(camera);
-    const rect = renderer.domElement.getBoundingClientRect();
+  const updateParticlePool = (pool: ParticleVisual[], dt: number) => {
+    for (const p of pool) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vy -= p.gravity * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y = Math.max(0.06, p.mesh.position.y + p.vy * dt);
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.rotation.x += p.rotSpd * dt;
+      p.mesh.rotation.y += p.rotSpd * 0.7 * dt;
+      const t = 1 - p.life / p.maxLife;
+      p.mesh.scale.setScalar(p.scaleStart + (p.scaleEnd - p.scaleStart) * t);
+    }
+  };
+
+  const projectToScreen = (wx: number, wy: number, wz: number): { x: number; y: number; visible: boolean } => {
+    tempVec3.set(wx, wy, wz).project(camera);
+    const visible = tempVec3.z >= -1 && tempVec3.z <= 1;
     return {
-      x: (projVec.x * 0.5 + 0.5) * rect.width,
-      y: (-projVec.y * 0.5 + 0.5) * rect.height,
-      visible: projVec.z >= -1 && projVec.z <= 1,
+      x: (tempVec3.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-tempVec3.y * 0.5 + 0.5) * window.innerHeight,
+      visible,
     };
   };
 
-  const animate = (nowMs: number) => {
+  const animate = () => {
     requestAnimationFrame(animate);
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTimeMs) / 1000));
-    lastTimeMs = nowMs;
-    animTime += dt;
+    const dt = Math.min(0.05, clock.getDelta());
+    const nowSec = clock.elapsedTime;
 
-    fpsFrames++;
     fpsAccum += dt;
+    fpsFrames++;
     if (fpsAccum >= 0.45) {
       const fps = Math.round(fpsFrames / fpsAccum);
       fpsValEl.textContent = String(fps);
-      rootNode.dataset.fps = String(fps);
-      let objCount = 0;
-      scene.traverse(() => objCount++);
-      objValEl.textContent = String(objCount);
-      rootNode.dataset.objects = String(objCount);
-      const tris = renderer.info.render.triangles;
-      triValEl.textContent = tris >= 1000 ? `${(tris / 1000).toFixed(1)}k` : String(tris);
-      fpsFrames = 0;
+      triValEl.textContent = String(renderer.info.render.triangles);
+      p3dRoot.dataset.fps = String(fps);
       fpsAccum = 0;
+      fpsFrames = 0;
     }
 
-    if (toastTimer > 0) {
-      toastTimer -= dt;
-      if (toastTimer <= 0) toastEl.classList.add('hidden');
+    if (hitVignetteTimer > 0) {
+      hitVignetteTimer = Math.max(0, hitVignetteTimer - dt);
+      if (hitVignetteTimer <= 0) hitVignetteEl.classList.remove('is-hit');
     }
-    if (hitFlashTimer > 0) {
-      hitFlashTimer -= dt;
-      if (hitFlashTimer <= 0) hitVignetteEl.classList.remove('is-hit');
+    if (muzzleFlashTimer > 0) {
+      muzzleFlashTimer -= dt;
+      if (muzzleFlashTimer <= 0) muzzleFlashMesh.visible = false;
     }
-
-    if (flickerTimer > 0) flickerTimer = Math.max(0, flickerTimer - dt);
-    const flickerMul = flickerTimer > 0 ? (Math.sin(animTime * 72) > 0.15 ? 0.12 : 1.15) : 1.0;
-
-    // Warm train light intensity reflects engine ON/OFF
-    const engineLightScale = engineRunning ? 1.0 : 0.32;
-    const warmPulse = 1 + Math.sin(animTime * 3.1) * 0.06 + Math.sin(animTime * 7.3) * 0.025;
-    for (const pt of world.trainLights) {
-      pt.intensity = cfg.lightIntensity * engineLightScale * warmPulse * (flickerTimer > 0 ? 0.72 + 0.28 * flickerMul : 1);
+    if (turretMuzzleTimer > 0) {
+      turretMuzzleTimer -= dt;
+      if (turretMuzzleTimer <= 0) world.turretMuzzleMesh.visible = false;
     }
+    if (recoilOffset > 0) {
+      recoilOffset = Math.max(0, recoilOffset - dt * 1.8);
+      gunGroup.position.z = 0.24 - recoilOffset;
+    }
+    if (camShakeTimer > 0) camShakeTimer = Math.max(0, camShakeTimer - dt);
+    if (spawnGraceSec > 0) spawnGraceSec = Math.max(0, spawnGraceSec - dt);
 
-    // Snow drift
-    if (world.snowPoints.visible) {
-      const pos = world.snowPositions;
-      for (let i = 0; i < pos.length; i += 3) {
-        pos[i] += 0.9 * dt;
-        pos[i + 1] -= 1.85 * dt;
-        pos[i + 2] += 0.45 * dt;
-        if (pos[i + 1] < 0.05) {
-          pos[i] = playerX + (Math.random() - 0.5) * 34;
-          pos[i + 1] = 10.5;
-          pos[i + 2] = playerZ + (Math.random() - 0.5) * 28;
+    // 1. Playing Phase Simulation
+    if (phase === 'playing' && !paramsOpen) {
+      runElapsedSec += dt;
+      stormTimer = Math.max(0, stormTimer - dt);
+      if (stormTimer <= 0) {
+        triggerSettlement('storm');
+      }
+
+      // WASD Movement (Exterior OR 3C Interior Dollhouse!)
+      let moveX = 0;
+      let moveZ = 0;
+      if (mannedStation === 'none') {
+        if (keys.has('KeyW') || keys.has('ArrowUp')) {
+          moveX -= 1;
+          moveZ -= 1;
+        }
+        if (keys.has('KeyS') || keys.has('ArrowDown')) {
+          moveX += 1;
+          moveZ += 1;
+        }
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) {
+          moveX -= 1;
+          moveZ += 1;
+        }
+        if (keys.has('KeyD') || keys.has('ArrowRight')) {
+          moveX += 1;
+          moveZ -= 1;
         }
       }
-      world.snowPoints.geometry.attributes.position.needsUpdate = true;
-    }
 
-    // Bob active Frozen Organ Drops
-    for (const o of world.organDrops) {
-      if (!o.active) continue;
-      o.group.position.y = 0.52 + Math.sin(animTime * 4.2) * 0.14;
-      o.group.rotation.y += dt * 1.8;
-    }
+      if (moveX !== 0 || moveZ !== 0) {
+        const len = Math.hypot(moveX, moveZ);
+        const spd = viewMode === 'interior' ? cfg.playerInteriorSpeed : cfg.playerSpeed;
+        const nx = playerGroup.position.x + (moveX / len) * spd * dt;
+        const nz = playerGroup.position.z + (moveZ / len) * spd * dt;
+        if (viewMode === 'interior') {
+          playerGroup.position.x = Math.max(world.interiorBounds.minX, Math.min(world.interiorBounds.maxX, nx));
+          playerGroup.position.z = Math.max(world.interiorBounds.minZ, Math.min(world.interiorBounds.maxZ, nz));
+          playerGroup.position.y = world.interiorBounds.floorY;
+          playerYaw = Math.atan2(moveX, moveZ);
+          playerGroup.rotation.y = playerYaw;
 
-    // =========================================================================
-    // Active Gameplay Update
-    // =========================================================================
-    if (phase === 'playing') {
-      elapsedSec += dt;
-      stormLeftSec = Math.max(0, stormLeftSec - dt);
-
-      stormTimeEl.textContent = formatClock(stormLeftSec);
-      stormBannerEl.classList.toggle('is-warn', stormLeftSec <= 60 && stormLeftSec > 30);
-      stormBannerEl.classList.toggle('is-danger', stormLeftSec <= 30);
-
-      if (stormLeftSec <= 0) {
-        const distToPool = Math.hypot(playerX - world.poolCenter.x, playerZ - world.poolCenter.z);
-        const inside = distToPool <= cfg.lightPoolRadius;
-        openSettlement(
-          false,
-          inside
-            ? '極寒風暴已吞沒驛站，列車尚未備齊 3 份融軌材料而被冰封在站內。'
-            : '極寒風暴歸零時你仍滯留在黑暗雪原中，未能及時返回列車！',
-        );
+          // Auto-select closest interior slot as player walks along the corridor!
+          let nearestSlot = world.interiorSlots[0];
+          let nearestDist = Infinity;
+          for (const s of world.interiorSlots) {
+            const d = Math.hypot(playerGroup.position.x - s.x, playerGroup.position.z - s.z);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearestSlot = s;
+            }
+          }
+          if (nearestDist < 2.2 && selectedSlotId !== nearestSlot.id) {
+            selectedSlotId = nearestSlot.id;
+            lastDockSig = '';
+          }
+        } else {
+          const resolved = resolveCircleCollidersXZ(nx, nz, PLAYER_RADIUS, world.colliders, world.bounds);
+          playerGroup.position.x = resolved.x;
+          playerGroup.position.z = resolved.z;
+          playerGroup.position.y = Math.abs(Math.sin(nowSec * 12)) * 0.05;
+        }
+      } else if (viewMode === 'exterior') {
+        playerGroup.position.y = 0;
       }
 
-      // --- 2B Carriage Production Progress + Thermal Pool + Chimney Black Smoke + Overload Siege ---
+      // Mouse Raycast -> Y=0 Ground Aiming (for Exterior Player OR Manual Turret / Searchlight!)
+      if (hasFreshAimSinceReset && (viewMode === 'exterior' || mannedStation !== 'none')) {
+        raycaster.setFromCamera(mouseNdc, camera);
+        const hit = raycaster.ray.intersectPlane(groundPlane, aimPoint);
+        if (hit) {
+          if (mannedStation === 'turret') {
+            turretYaw = Math.atan2(aimPoint.x - world.turretOrigin.x, aimPoint.z - world.turretOrigin.z);
+            world.turretYawGroup.rotation.y = turretYaw;
+          } else if (mannedStation === 'searchlight') {
+            searchlightYaw = Math.atan2(aimPoint.x - world.searchlightOrigin.x, aimPoint.z - world.searchlightOrigin.z);
+            world.searchlightYawGroup.rotation.y = searchlightYaw;
+            world.searchlightSpot.target.position.set(aimPoint.x, 0.2, aimPoint.z);
+          } else if (viewMode === 'exterior') {
+            const dx = aimPoint.x - playerGroup.position.x;
+            const dz = aimPoint.z - playerGroup.position.z;
+            if (dx * dx + dz * dz > 0.02) {
+              playerYaw = Math.atan2(dx, dz);
+              playerGroup.rotation.y = playerYaw;
+            }
+          }
+        }
+      }
+
+      // Weapon Cooldowns & Reloads
+      if (fireCooldown > 0) fireCooldown = Math.max(0, fireCooldown - dt);
+      if (turretFireCooldown > 0) turretFireCooldown = Math.max(0, turretFireCooldown - dt);
+      if (reloadTimer > 0) {
+        reloadTimer = Math.max(0, reloadTimer - dt);
+        if (reloadTimer <= 0) {
+          const need = cfg.magazineSize - ammoInMag;
+          const load = Math.min(need, reserveAmmo);
+          ammoInMag += load;
+          reserveAmmo -= load;
+        }
+      }
+      if (turretReloadTimer > 0) {
+        turretReloadTimer = Math.max(0, turretReloadTimer - dt);
+        if (turretReloadTimer <= 0) {
+          const need = cfg.turretMagSize - turretMag;
+          const load = Math.min(need, turretReserve);
+          turretMag += load;
+          turretReserve -= load;
+          lastDockSig = '';
+        }
+      }
+      if (mouseDown) fireWeapon();
+
+      // Temperature, Border Frosting, Safe Healing & Back-to-Front Backpack Freezing
+      const effPoolRadius = getEffectiveLightPoolRadius();
+      world.poolGlowMesh.scale.set(effPoolRadius * 2.15, effPoolRadius * 2.15, 1);
+      world.poolRingMesh.scale.set(effPoolRadius, effPoolRadius, 1);
+
+      const inPool = isPlayerInLightPool();
+      if (inPool) {
+        bodyTemp = Math.min(100, bodyTemp + cfg.thawRatePerSec * dt);
+        const medMult = getDeviceMultiplier('medbay');
+        const healRate = cfg.safePoolHealPerSec * (viewMode === 'interior' && medMult > 0 ? 1 + 0.5 * medMult : 1);
+        playerHp = Math.min(cfg.playerMaxHp, playerHp + healRate * dt);
+      } else {
+        const distFromPool = Math.max(
+          0,
+          Math.hypot(playerGroup.position.x - world.poolCenter.x, playerGroup.position.z - world.poolCenter.z) - effPoolRadius,
+        );
+        bodyTemp = Math.max(0, bodyTemp - (cfg.freezeRateBase + distFromPool * cfg.freezeRatePerMeter) * dt);
+      }
+
+      // 3A Diegetic Frost Border Opacity!
+      const frostRatio = Math.max(0, Math.min(1, (100 - bodyTemp) / 88));
+      frostBorderEl.style.opacity = frostRatio.toFixed(2);
+
+      const nextFrozen = Math.min(cfg.backpackSlots, Math.floor(((100 - bodyTemp) / 100) * cfg.backpackSlots + 0.001));
+      if (nextFrozen !== frozenSlotsCount) {
+        frozenSlotsCount = nextFrozen;
+        lastBackpackSig = '';
+      }
+
+      // Storage Magnet Auto-Pickup Bonus (+100% radius in Rear!)
+      const storageMult = getDeviceMultiplier('storage');
+      if (storageMult > 0 && viewMode === 'exterior') {
+        const pullRadius = 2.6 * storageMult;
+        for (const d of world.organDrops) {
+          if (!d.active) continue;
+          const dx = playerGroup.position.x - d.x;
+          const dz = playerGroup.position.z - d.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < pullRadius && dist > 0.25) {
+            d.x += (dx / dist) * 4.5 * dt;
+            d.z += (dz / dist) * 4.5 * dt;
+            d.group.position.set(d.x, 0.72 + Math.sin(nowSec * 4) * 0.12, d.z);
+          }
+        }
+      }
+
+      // 3C Machine Timers (Scaled by Front/Mid/Rear Zone Multiplier!)
       if (engineRunning) {
         if (thawState === 'running') {
-          thawProgress += dt;
-          if (thawProgress >= cfg.thawOrganSec) {
-            thawProgress = cfg.thawOrganSec;
+          const mult = Math.max(0.5, getDeviceMultiplier('thaw') || 1);
+          thawProgressSec += dt * mult;
+          if (thawProgressSec >= cfg.thawOrganSec) {
             thawState = 'ready';
-            showToast('✅ 解凍廂完成！「🔥 熱浪噴射組件」可領取裝備！', 'warm', 2.8);
+            thawProgressSec = cfg.thawOrganSec;
+            lastDockSig = '';
           }
         }
         if (procState === 'running') {
-          const procDur = procRecipe === 'ammo' ? cfg.processAmmoSec : cfg.processFuelSec;
-          procProgress += dt;
-          if (procProgress >= procDur) {
-            procProgress = procDur;
+          const mult = Math.max(0.5, getDeviceMultiplier('processor') || 1);
+          const dur = procRecipe === 'ammo' ? cfg.processAmmoSec : procRecipe === 'fuel' ? cfg.processFuelSec : cfg.processScentSec;
+          procProgressSec += dt * mult;
+          if (procProgressSec >= dur) {
             procState = 'ready';
-            showToast(`✅ 加工廂完成！可領取${procRecipe === 'ammo' ? '步槍彈藥 (+36)' : '暖爐燃料 (+1)'}`, 'warm', 2.6);
+            procProgressSec = dur;
+            lastDockSig = '';
           }
         }
       }
 
-      // Update carriage LED beacons
-      world.thawCarLedMat.emissiveIntensity = thawState === 'ready' ? 4.0 : thawState === 'running' || thawPreheatOn ? 2.6 : 0.4;
-      world.procCarLedMat.emissiveIntensity = procState === 'ready' ? 4.0 : procState === 'running' ? 2.6 : 0.4;
-      world.turretLedMat.emissiveIntensity = turretEnabled && turretAmmo > 0 && engineRunning ? 3.2 : 0.3;
-
-      // Step Thermal Pool
+      // Thermal Pool & Automatic Interior Lighting (Warm Yellow vs Red Siege Alarm!)
       const activeMachines = getActiveMachineCount();
-      heatLevel = stepThermalPool(heatLevel, activeMachines, engineRunning, dt, cfg);
-      const heatZone = getThermalZone(heatLevel, cfg);
+      thermalHeat = stepThermalPool(thermalHeat, activeMachines, engineRunning, dt, cfg);
+      thermalZone = getThermalZone(thermalHeat, cfg);
+      p3dRoot.dataset.heat = String(Math.round(thermalHeat));
+      p3dRoot.dataset.heatZone = thermalZone;
 
-      // Locomotive Chimney Smoke (Safe wisps / Warn grey / Danger billowing thick BLACK smoke!)
-      if (engineRunning) {
-        const spawnInterval = heatZone === 'danger' ? 0.11 : heatZone === 'warn' ? 0.24 : 0.52;
-        smokeSpawnAccum += dt;
-        if (smokeSpawnAccum >= spawnInterval) {
-          smokeSpawnAccum = 0;
-          spawnChimneySmoke(heatZone);
-        }
-      }
-
-      // Thermal Danger Overload -> Spawn 6-10 Reskinned Heat-Seeking Siege Swarmers!
       if (siegeCooldown > 0) siegeCooldown = Math.max(0, siegeCooldown - dt);
-      if (heatZone === 'danger' && engineRunning && siegeCooldown <= 0 && getActiveSwarmerCount() === 0) {
-        spawnOverloadSiegeWave();
-      }
-      updateThermalHud();
-
-      // --- 2B Armory Auto-Turret Tracking & Firing (consumes turret ammo) ---
-      if (turretFireCooldown > 0) turretFireCooldown -= dt;
-      if (turretMuzzleTimer > 0) {
-        turretMuzzleTimer -= dt;
-        world.turretMuzzleMesh.visible = true;
-      } else {
-        world.turretMuzzleMesh.visible = false;
-      }
-
-      if (engineRunning && turretEnabled && turretAmmo > 0) {
-        let targetX = 0;
-        let targetZ = 0;
-        let bestDist = cfg.turretRange;
-        let targetSwarmer: SiegeSwarmer3D | null = null;
-        let targetBeast: IceBeast3D | null = null;
-
-        // Prioritize closest active siege swarmer, then closest awake ice beast
-        for (const sw of world.swarmers) {
-          if (!sw.active) continue;
-          const d = Math.hypot(sw.x - world.turretOrigin.x, sw.z - world.turretOrigin.z);
-          if (d < bestDist) {
-            bestDist = d;
-            targetSwarmer = sw;
-            targetBeast = null;
-            targetX = sw.x;
-            targetZ = sw.z;
-          }
+      if (thermalZone === 'danger') {
+        smokeTimer -= dt;
+        if (smokeTimer <= 0) {
+          spawnChimneySmoke();
+          smokeTimer = 0.14;
         }
-        if (!targetSwarmer) {
-          for (const b of world.beasts) {
-            if (b.state === 'dead' || b.state === 'dormant') continue;
-            const d = Math.hypot(b.x - world.turretOrigin.x, b.z - world.turretOrigin.z);
-            if (d < bestDist) {
-              bestDist = d;
-              targetBeast = b;
-              targetX = b.x;
-              targetZ = b.z;
-            }
-          }
+        if (siegeCooldown <= 0 && getActiveSwarmerCount() === 0) {
+          spawnSiegeWave();
         }
-
-        if (targetSwarmer || targetBeast) {
-          const desiredYaw = Math.atan2(targetX - world.turretOrigin.x, targetZ - world.turretOrigin.z);
-          const diff = shortestAngleDelta(world.turretYawGroup.rotation.y, desiredYaw);
-          world.turretYawGroup.rotation.y += Math.max(-6 * dt, Math.min(6 * dt, diff));
-
-          if (turretFireCooldown <= 0 && Math.abs(diff) < 0.35) {
-            turretFireCooldown = 1 / Math.max(0.5, cfg.turretFireRatePerSec);
-            turretAmmo--;
-            turretMuzzleTimer = 0.06;
-            spawnTracer(
-              world.turretOrigin.x,
-              world.turretOrigin.y,
-              world.turretOrigin.z,
-              targetX,
-              0.9,
-              targetZ,
-              0x38bdf8,
-            );
-            if (targetSwarmer) {
-              targetSwarmer.hp = Math.max(0, targetSwarmer.hp - cfg.turretDamage);
-              targetSwarmer.hitFlashSec = 0.12;
-              spawnSparks(targetX, 0.7, targetZ, 'amber', 6);
-              spawnWorldPopup(targetX, 1.3, targetZ, `-${cfg.turretDamage} 炮塔`, 'normal');
-              if (targetSwarmer.hp <= 0) killSwarmer(targetSwarmer);
-            } else if (targetBeast) {
-              targetBeast.hp = Math.max(0, targetBeast.hp - Math.round(cfg.turretDamage * 0.75));
-              targetBeast.hitFlashSec = 0.12;
-              spawnSparks(targetX, 1.0, targetZ, 'amber', 6);
-              if (targetBeast.hp <= 0) killBeast(targetBeast);
-            }
-          }
+      } else if (thermalZone === 'warn') {
+        smokeTimer -= dt;
+        if (smokeTimer <= 0) {
+          spawnChimneySmoke();
+          smokeTimer = 0.45;
         }
       }
 
-      // --- WASD Movement (Strictly blocked when Carriage/Params modal open!) ---
-      let inUp = 0;
-      let inRight = 0;
-      if (!isUiModalBlocking()) {
-        if (keys.has('KeyW') || keys.has('ArrowUp')) inUp += 1;
-        if (keys.has('KeyS') || keys.has('ArrowDown')) inUp -= 1;
-        if (keys.has('KeyD') || keys.has('ArrowRight')) inRight += 1;
-        if (keys.has('KeyA') || keys.has('ArrowLeft')) inRight -= 1;
+      const activeSwarmers = getActiveSwarmerCount();
+      p3dRoot.dataset.siege = String(activeSwarmers);
+
+      // 3C Automatic Interior Lighting: Warm Yellow normally, Pulsing Red Alarm during Siege!
+      for (const il of world.interiorLights) {
+        if (activeSwarmers > 0 || thermalZone === 'danger') {
+          const pulse = 0.5 + 0.5 * Math.sin(nowSec * 9.5);
+          il.color.setHex(0xff2626);
+          il.intensity = viewMode === 'interior' ? 9 + pulse * 18 : 4 + pulse * 8;
+        } else {
+          il.color.setHex(0xffcf7a);
+          il.intensity = viewMode === 'interior' ? 16 : 6;
+        }
       }
 
-      let moveX = (-inUp + inRight) * invSqrt2;
-      let moveZ = (-inUp - inRight) * invSqrt2;
-      const moveLen = Math.hypot(moveX, moveZ);
-      if (moveLen > 0.01) {
-        moveX /= moveLen;
-        moveZ /= moveLen;
-        const resolved = resolveCircleCollidersXZ(
-          playerX + moveX * cfg.playerSpeed * dt,
-          playerZ + moveZ * cfg.playerSpeed * dt,
-          PLAYER_RADIUS,
-          world.colliders,
-          world.bounds,
+      // =====================================================================
+      // 3B ECOLOGICAL TRIO SIMULATION
+      // =====================================================================
+      // 1) Frost Moths (Attracted to flashlight, 0 dmg, scatter when light OFF!)
+      mothOcclusion = stepMothOcclusion(mothOcclusion, flashlightOn, inPool, viewMode === 'interior', dt, cfg);
+      const veilAlpha = mothOcclusion < 0.22 ? 0 : Math.min(0.9, (mothOcclusion - 0.16) / 0.76);
+      mothVeilEl.style.opacity = veilAlpha.toFixed(2);
+      p3dRoot.dataset.moth = String(Math.round(mothOcclusion * 100));
+
+      const showMoths = mothOcclusion >= 0.22 && viewMode === 'exterior';
+      for (const m of world.moths) {
+        m.mesh.visible = showMoths;
+        if (!showMoths) continue;
+        m.angle += m.speed * dt;
+        const beamX = playerGroup.position.x + Math.sin(playerYaw) * 2.2;
+        const beamZ = playerGroup.position.z + Math.cos(playerYaw) * 2.2;
+        const rad = m.radius * (1.4 - mothOcclusion * 0.65);
+        m.mesh.position.set(
+          beamX + Math.cos(m.angle) * rad,
+          m.height + Math.sin(nowSec * 8 + m.phase) * 0.35,
+          beamZ + Math.sin(m.angle) * rad,
         );
-        playerX = resolved.x;
-        playerZ = resolved.z;
-        playerBodyGroup.position.y = Math.abs(Math.sin(animTime * 12)) * 0.07;
-      } else {
-        playerBodyGroup.position.y *= 0.85;
+        m.mesh.rotation.y = -m.angle;
+        const flap = Math.sin(nowSec * 36 + m.phase) * 0.85;
+        m.wingL.rotation.z = flap;
+        m.wingR.rotation.z = -flap;
       }
 
-      if (spawnGraceSec > 0) spawnGraceSec = Math.max(0, spawnGraceSec - dt);
-
-      if (!isUiModalBlocking() && hasFreshAimSinceReset) {
-        aimRaycaster.setFromCamera(mouseNdc, camera);
-        const hitPt = aimRaycaster.ray.intersectPlane(groundPlaneY0, aimWorldPoint);
-        if (hitPt) {
-          const adx = hitPt.x - playerX;
-          const adz = hitPt.z - playerZ;
-          if (adx * adx + adz * adz > 0.04) playerYaw = Math.atan2(adx, adz);
+      // 2) Scent Mask Timer & 3 Flanking Frost Wolves
+      if (scentMaskTimer > 0) {
+        scentMaskTimer = Math.max(0, scentMaskTimer - dt);
+        scentMistTick -= dt;
+        if (scentMistTick <= 0) {
+          spawnScentMist(playerGroup.position.x, playerGroup.position.z, 3);
+          scentMistTick = 0.32;
         }
       }
+      scentPillEl.style.display = scentMaskTimer > 0 ? 'inline-flex' : 'none';
+      scentValEl.textContent = `${Math.ceil(scentMaskTimer)}s`;
+      p3dRoot.dataset.scent = String(Math.ceil(scentMaskTimer));
 
-      const fDirX = Math.sin(playerYaw);
-      const fDirZ = Math.cos(playerYaw);
-      flashlight.position.set(playerX + fDirX * 0.25, 2.1, playerZ + fDirZ * 0.25);
-      flashlight.target.position.set(playerX + fDirX * 7.8, 0.0, playerZ + fDirZ * 7.8);
-      flashlight.target.updateMatrixWorld();
-      flashlight.intensity = flashlightOn ? cfg.flashlightIntensity * flickerMul : 0;
-
-      stealthLight.position.set(playerX, 0.9, playerZ);
-      stealthLight.intensity = flashlightOn ? cfg.stealthLightIntensity * 0.5 : cfg.stealthLightIntensity;
-
-      // Temperature & Back-to-Front Backpack Freezing
-      const distToPool = Math.hypot(playerX - world.poolCenter.x, playerZ - world.poolCenter.z);
-      const inLightPool = distToPool <= cfg.lightPoolRadius;
-      if (inLightPool && engineRunning) {
-        bodyTemp = Math.min(100, bodyTemp + cfg.thawRatePerSec * dt);
-        playerHp = Math.min(cfg.playerMaxHp, playerHp + cfg.safePoolHealPerSec * dt);
-      } else if (inLightPool && !engineRunning) {
-        // Engine OFF still protects from rapid deep freeze, cools slowly
-        bodyTemp = Math.max(0, bodyTemp - cfg.freezeRateBase * 0.35 * dt);
-      } else {
-        const outsideDist = distToPool - cfg.lightPoolRadius;
-        const rate = cfg.freezeRateBase + cfg.freezeRatePerMeter * outsideDist;
-        bodyTemp = Math.max(0, bodyTemp - rate * dt);
-      }
-
-      const nextFrozen = Math.min(
-        backpack.length,
-        Math.floor(((100 - bodyTemp) / 100) * backpack.length + 0.0001),
-      );
-      if (nextFrozen !== frozenSlots) {
-        const frozeMore = nextFrozen > frozenSlots;
-        frozenSlots = nextFrozen;
-        renderBackpackUi();
-        if (frozeMore && nextFrozen >= 1) {
-          showToast(`❄ 寒氣逼近！背包第 ${backpack.length - nextFrozen + 1} 格結凍鎖定`, 'normal', 2.0);
-        }
-      }
-
-      rootNode.dataset.temp = String(Math.round(bodyTemp));
-      rootNode.dataset.hp = String(Math.round(playerHp));
-      hpFillEl.style.width = `${Math.max(0, Math.min(100, (playerHp / cfg.playerMaxHp) * 100))}%`;
-      hpValEl.textContent = String(Math.round(playerHp));
-      tempFillEl.style.width = `${Math.round(bodyTemp)}%`;
-      tempValEl.textContent = `${Math.round(bodyTemp)}%`;
-      zoneTagEl.textContent = inLightPool
-        ? engineRunning
-          ? '☀ 暖橙光池（安全解凍）'
-          : '🛑 光池熄爐降溫中'
-        : `❄ 黑暗雪原（凍結 ${frozenSlots}/8 格）`;
-      zoneTagEl.className = `p3d-zone-tag ${inLightPool && engineRunning ? 'is-warm' : 'is-cold'}`;
-
-      const unfrozenMelt = countItems('melt', true);
-      const totalMelt = countItems('melt', false);
-      const meltReady = unfrozenMelt >= cfg.meltMaterialsRequired;
-      meltPillEl.textContent =
-        totalMelt > unfrozenMelt
-          ? `🔷 融軌材料 ${unfrozenMelt}/${cfg.meltMaterialsRequired}（${totalMelt - unfrozenMelt}凍）`
-          : `🔷 融軌材料 ${unfrozenMelt}/${cfg.meltMaterialsRequired}`;
-      meltPillEl.classList.toggle('is-ready', meltReady);
-
-      // Context Interact Prompt (Organ -> Crate -> Train Launch / Carriage UI)
-      nearOrgan = null;
-      for (const o of world.organDrops) {
-        if (o.active && Math.hypot(playerX - o.x, playerZ - o.z) <= 2.3) {
-          nearOrgan = o;
-          break;
-        }
-      }
-
-      nearCrate = null;
-      let bestCrateDist = Infinity;
-      for (const c of world.crates) {
-        if (c.items.length === 0) continue;
-        const d = Math.hypot(playerX - c.x, playerZ - c.z);
-        if (d <= c.interactRadius && d < bestCrateDist) {
-          bestCrateDist = d;
-          nearCrate = c;
-        }
-      }
-
-      nearTrainZone = Math.hypot(playerX - world.boardingPoint.x, playerZ - world.boardingPoint.z) <= world.boardingPoint.radius;
-
-      if (carriageModalOpen || paramsOpen) {
-        promptChipEl.classList.add('hidden');
-      } else if (nearOrgan) {
-        promptTextEl.textContent = '拾取【🧬 凍結熱核器官】（送解凍廂製噴火組件）';
-        promptChipEl.classList.remove('hidden');
-      } else if (nearCrate) {
-        promptTextEl.textContent = `搜刮【${nearCrate.label}】（含 ${nearCrate.items.length} 件物資）`;
-        promptChipEl.classList.remove('hidden');
-      } else if (nearTrainZone) {
-        promptTextEl.textContent = meltReady
-          ? `啟動破冰發車（融軌材料 ${unfrozenMelt}/${cfg.meltMaterialsRequired}）｜按 C 開產線`
-          : '開啟列車產線控台（解凍廂／加工廂／武裝廂）';
-        promptChipEl.classList.remove('hidden');
-      } else {
-        promptChipEl.classList.add('hidden');
-      }
-
-      // Reload & Fire cadence
-      if (reloading) {
-        reloadElapsed += dt;
-        updateAmmoUi();
-        if (reloadElapsed >= cfg.reloadTimeSec) {
-          const need = cfg.magazineSize - magAmmo;
-          const take = Math.min(need, reserveAmmo);
-          magAmmo += take;
-          reserveAmmo -= take;
-          reloading = false;
-          reloadElapsed = 0;
-          updateAmmoUi();
-        }
-      }
-      if (fireCooldown > 0) fireCooldown -= dt;
-      if (isFiringHeld && !reloading && fireCooldown <= 0 && !isUiModalBlocking()) {
-        fireOneShot();
-      }
-
-      // --- 2A Ice Beasts Update ---
-      let stunnedCount = 0;
-      for (const b of world.beasts) {
-        if (b.state === 'dead') {
-          alertEls[b.id]?.classList.add('hidden');
-          continue;
-        }
-
-        b.animPhase += dt * 4.5;
-        const events = stepBeastLogic(
-          b,
+      let wolvesFleeCount = 0;
+      for (const w of world.wolves) {
+        if (w.state === 'dead') continue;
+        const res = stepWolfLogic(
+          w,
           dt,
-          playerX,
-          playerZ,
+          playerGroup.position.x,
+          playerGroup.position.z,
           playerYaw,
           PLAYER_RADIUS,
-          flashlightOn && spawnGraceSec <= 0,
-          inLightPool,
+          inPool,
+          viewMode === 'interior',
+          scentMaskTimer > 0,
           world.poolCenter,
           world.colliders,
           world.bounds,
           cfg,
         );
+        if (w.state === 'flee') wolvesFleeCount++;
+        if (res.biteDamage > 0) damagePlayer(res.biteDamage);
 
-        for (const ev of events) {
-          if (ev.type === 'wake') {
-            triggerBeastAlertEffects(b, ev.reason || '熱源');
-          } else if (ev.type === 'charge_start') {
-            flickerTimer = Math.max(flickerTimer, 0.45);
-            showToast(`⚡ ${b.name}被手電筒照眼激怒！即將直線衝鋒，橫向閃避誘它撞牆！`, 'danger', 2.4);
-          } else if (ev.type === 'wall_stun') {
-            playAudioAsset(iceCrackAudio);
-            spawnIceShatterBurst(b.x, 1.0, b.z, 20);
-            camKickX += (Math.random() - 0.5) * 0.55;
-            camKickZ += (Math.random() - 0.5) * 0.55;
-            spawnWorldPopup(b.x, 2.1, b.z, '💥 撞牆硬直！熱核過熱！', 'weakspot');
-            showToast(`💫 ${b.name}撞擊硬直（${cfg.beastStunDurationSec.toFixed(1)}s）！背後熱核過熱亮起！`, 'warm', 2.6);
-          } else if (ev.type === 'melee_hit' && ev.damage) {
-            applyPlayerDamage(ev.damage, b.name);
-          } else if (ev.type === 'charge_hit' && ev.damage) {
-            const kdx = playerX - b.x;
-            const kdz = playerZ - b.z;
-            const kd = Math.max(0.1, Math.hypot(kdx, kdz));
-            const pushed = resolveCircleCollidersXZ(
-              playerX + (kdx / kd) * 1.4,
-              playerZ + (kdz / kd) * 1.4,
-              PLAYER_RADIUS,
-              world.colliders,
-              world.bounds,
-            );
-            playerX = pushed.x;
-            playerZ = pushed.z;
-            applyPlayerDamage(ev.damage, `${b.name}衝鋒`);
-          }
-        }
-
-        const pSep = resolveCirclePairXZ(playerX, playerZ, PLAYER_RADIUS, b.x, b.z, b.radius, 0.65);
-        if (pSep.collided) {
-          const pr = resolveCircleCollidersXZ(pSep.ax, pSep.az, PLAYER_RADIUS, world.colliders, world.bounds);
-          playerX = pr.x;
-          playerZ = pr.z;
-          const br = resolveCircleCollidersXZ(pSep.bx, pSep.bz, b.radius, world.colliders, world.bounds);
-          b.x = br.x;
-          b.z = br.z;
-        }
-      }
-
-      // Mutual Beast <-> Beast blocking
-      for (let i = 0; i < world.beasts.length; i++) {
-        for (let j = i + 1; j < world.beasts.length; j++) {
-          const a = world.beasts[i];
-          const b = world.beasts[j];
-          if (a.state === 'dead' || b.state === 'dead') continue;
-          const sep = resolveCirclePairXZ(a.x, a.z, a.radius, b.x, b.z, b.radius, 0.5);
+        if (viewMode === 'exterior') {
+          const sep = resolveCirclePairXZ(playerGroup.position.x, playerGroup.position.z, PLAYER_RADIUS, w.x, w.z, w.radius, 0.5);
           if (sep.collided) {
-            const ra = resolveCircleCollidersXZ(sep.ax, sep.az, a.radius, world.colliders, world.bounds);
-            const rb = resolveCircleCollidersXZ(sep.bx, sep.bz, b.radius, world.colliders, world.bounds);
-            a.x = ra.x;
-            a.z = ra.z;
-            b.x = rb.x;
-            b.z = rb.z;
+            playerGroup.position.x = sep.ax;
+            playerGroup.position.z = sep.az;
+            w.x = sep.bx;
+            w.z = sep.bz;
           }
+        }
+        w.group.position.set(w.x, w.state === 'flank' || w.state === 'flee' ? Math.abs(Math.sin(nowSec * 14 + w.animPhase)) * 0.1 : 0, w.z);
+        w.group.rotation.y = w.yaw;
+        w.bodyMat.emissive.setHex(w.hitFlashSec > 0 ? 0xffffff : w.state === 'flee' ? 0x0d9488 : 0x0f172a);
+        w.bodyMat.emissiveIntensity = w.hitFlashSec > 0 ? 1.8 : w.state === 'flee' ? 0.65 : 0.25;
+      }
+      p3dRoot.dataset.wolvesFlee = String(wolvesFleeCount);
+
+      // 3) Vision-Frozen Stalker (Freezes in Flashlight OR Manual Front Searchlight!)
+      let searchlightFreezeCheck = false;
+      if (mannedStation === 'searchlight' && world.stalker.state !== 'dead') {
+        const slSlot = getSlotWithDevice('searchlight');
+        const slMult = slSlot ? evaluateDeviceZone('searchlight', slSlot.zone).multiplier : 1;
+        const sdx = world.stalker.x - world.searchlightOrigin.x;
+        const sdz = world.stalker.z - world.searchlightOrigin.z;
+        const sdist = Math.hypot(sdx, sdz);
+        if (sdist <= cfg.searchlightDistance * slMult && sdist > 0.1) {
+          const dot = Math.sin(searchlightYaw) * (sdx / sdist) + Math.cos(searchlightYaw) * (sdz / sdist);
+          if (dot >= Math.cos(Math.PI / 5.5)) searchlightFreezeCheck = true;
         }
       }
 
-      // --- 2B Heat-Seeking Siege Swarmers Update ---
+      if (world.stalker.state !== 'dead') {
+        const sRes = stepStalkerLogic(
+          world.stalker,
+          dt,
+          playerGroup.position.x,
+          playerGroup.position.z,
+          playerYaw,
+          PLAYER_RADIUS,
+          flashlightOn && spawnGraceSec <= 0,
+          inPool,
+          viewMode === 'interior',
+          searchlightFreezeCheck,
+          world.poolCenter,
+          world.colliders,
+          world.bounds,
+          cfg,
+        );
+        if (sRes.warnIceCrack) playAudioAsset(iceCrackAudio);
+        if (sRes.pounceDamage > 0) damagePlayer(sRes.pounceDamage);
+
+        world.stalker.group.position.set(
+          world.stalker.x,
+          world.stalker.state === 'rush' ? Math.abs(Math.sin(nowSec * 16)) * 0.12 : 0,
+          world.stalker.z,
+        );
+        world.stalker.group.rotation.y = world.stalker.yaw;
+
+        if (world.stalker.hitFlashSec > 0) {
+          world.stalker.bodyMat.emissive.setHex(0xffffff);
+          world.stalker.bodyMat.emissiveIntensity = 1.9;
+        } else if (world.stalker.state === 'frozen') {
+          world.stalker.bodyMat.emissive.setHex(0x38bdf8);
+          world.stalker.bodyMat.emissiveIntensity = 1.55;
+          world.stalker.eyeMat.emissive.setHex(0xe0f2fe);
+        } else if (world.stalker.state === 'pounce_windup') {
+          world.stalker.bodyMat.emissive.setHex(0xdc2626);
+          world.stalker.bodyMat.emissiveIntensity = 1.7;
+          world.stalker.eyeMat.emissive.setHex(0xff2a38);
+        } else {
+          world.stalker.bodyMat.emissive.setHex(0x0f172a);
+          world.stalker.bodyMat.emissiveIntensity = 0.45;
+          world.stalker.eyeMat.emissive.setHex(0x7dd3fc);
+        }
+
+        // World Badge for Stalker
+        const stEl = alertEls.stalker_0;
+        const sc = projectToScreen(world.stalker.x, 3.05, world.stalker.z);
+        if (sc.visible && (world.stalker.state === 'frozen' || world.stalker.state === 'pounce_windup')) {
+          stEl.classList.remove('hidden');
+          stEl.classList.toggle('is-frozen-stalker', world.stalker.state === 'frozen');
+          stEl.classList.toggle('is-charging', world.stalker.state === 'pounce_windup');
+          stEl.textContent = world.stalker.state === 'frozen' ? '❄ 👁' : `◆ ${world.stalker.windupTimer.toFixed(1)}s`;
+          stEl.style.left = `${sc.x}px`;
+          stEl.style.top = `${sc.y}px`;
+        } else {
+          stEl.classList.add('hidden');
+        }
+      }
+      p3dRoot.dataset.stalker = world.stalker.state;
+
+      // =====================================================================
+      // 2A Ice Beasts (Front Hull Collision Damage on Train Crash!)
+      // =====================================================================
+      let stunnedCount = 0;
+      for (const b of world.beasts) {
+        if (b.state === 'dead') continue;
+        const evs = stepBeastLogic(
+          b,
+          dt,
+          playerGroup.position.x,
+          playerGroup.position.z,
+          playerYaw,
+          PLAYER_RADIUS,
+          flashlightOn && spawnGraceSec <= 0 && viewMode === 'exterior',
+          inPool,
+          world.poolCenter,
+          world.colliders,
+          world.bounds,
+          cfg,
+        );
+        for (const ev of evs) {
+          if (ev.type === 'wake' || ev.type === 'charge_start') playAudioAsset(iceCrackAudio);
+          else if (ev.type === 'wall_stun') {
+            playAudioAsset(iceCrackAudio);
+            spawnIceBurst(b.x, 1.1, b.z, 14, 5.2);
+            // 3C Front Hull Collision Priority Damage! (Reduced 30% if Front has Armor/Searchlight!)
+            if (ev.obstacleId === 'snow_train') {
+              const frontSlot = getSlotById('slot_front');
+              const armorMul = frontSlot.device === 'searchlight' ? 0.7 : 1.0;
+              frontHullIntegrity = Math.max(0, frontHullIntegrity - Math.round(14 * armorMul));
+              p3dRoot.dataset.frontHull = String(Math.round(frontHullIntegrity));
+            }
+          } else if (ev.type === 'melee_hit' || ev.type === 'charge_hit') {
+            damagePlayer(ev.damage ?? cfg.beastDamage);
+          }
+        }
+        if (b.state === 'stunned') stunnedCount++;
+
+        if (viewMode === 'exterior') {
+          const sep = resolveCirclePairXZ(playerGroup.position.x, playerGroup.position.z, PLAYER_RADIUS, b.x, b.z, b.radius, 0.7);
+          if (sep.collided) {
+            const pRes = resolveCircleCollidersXZ(sep.ax, sep.az, PLAYER_RADIUS, world.colliders, world.bounds);
+            playerGroup.position.x = pRes.x;
+            playerGroup.position.z = pRes.z;
+            b.x = sep.bx;
+            b.z = sep.bz;
+          }
+        }
+
+        b.group.position.set(b.x, b.state === 'charging' ? Math.abs(Math.sin(nowSec * 22)) * 0.14 : 0, b.z);
+        b.group.rotation.y = b.yaw;
+
+        if (b.hitFlashSec > 0) {
+          for (const sm of b.shellMats) {
+            sm.emissive.setHex(0xffffff);
+            sm.emissiveIntensity = 1.6;
+          }
+        } else if (b.state === 'stunned') {
+          const pulse = 0.5 + 0.5 * Math.sin(nowSec * 18);
+          b.weakspotMat.emissiveIntensity = 4.0 + pulse * 2.5;
+          b.weakspotGlowLight.intensity = 15 + pulse * 8;
+          b.weakspotMesh.scale.setScalar(1.24 + pulse * 0.12);
+          b.eyeMat.emissive.setHex(0x64748b);
+          for (const sm of b.shellMats) {
+            sm.emissive.setHex(0x3b1a14);
+            sm.emissiveIntensity = 0.5;
+          }
+        } else {
+          b.weakspotMesh.scale.setScalar(1.0);
+          b.weakspotMat.emissiveIntensity = b.state === 'dormant' ? 1.4 : 2.6;
+          b.weakspotGlowLight.intensity = b.state === 'dormant' ? 6.5 : 10.5;
+          b.eyeMat.emissive.setHex(b.state === 'charge_windup' || b.state === 'charging' ? 0xff4500 : 0x38bdf8);
+          for (const sm of b.shellMats) {
+            sm.emissive.setHex(0x0b3552);
+            sm.emissiveIntensity = 0.45;
+          }
+        }
+
+        const badge = alertEls[b.id];
+        if (badge) {
+          const sc = projectToScreen(b.x, 2.35, b.z);
+          if (sc.visible && b.state !== 'dormant') {
+            badge.classList.remove('hidden');
+            badge.classList.toggle('is-charging', b.state === 'charge_windup' || b.state === 'charging');
+            badge.classList.toggle('is-stunned', b.state === 'stunned');
+            badge.textContent = b.state === 'stunned' ? `🔥 ${b.stateTimer.toFixed(1)}s` : b.state === 'charging' ? '⚡' : '!';
+            badge.style.left = `${sc.x}px`;
+            badge.style.top = `${sc.y}px`;
+          } else {
+            badge.classList.add('hidden');
+          }
+        }
+      }
+      p3dRoot.dataset.stunned = String(stunnedCount);
+
+      // =====================================================================
+      // 2B + 3C Siege Swarmers (Prioritize Swarming REAR CAR `world.rearSiegeTarget`!)
+      // =====================================================================
       for (const sw of world.swarmers) {
         if (!sw.active) continue;
-        sw.animPhase += dt * 7.5;
-        if (sw.attackCooldown > 0) sw.attackCooldown -= dt;
-        if (sw.hitFlashSec > 0) {
-          sw.hitFlashSec -= dt;
-          sw.coreMat.emissive.setHex(0xffffff);
-          sw.coreMat.emissiveIntensity = 5.5;
-        } else {
-          sw.coreMat.emissive.setHex(0xff3b00);
-          sw.coreMat.emissiveIntensity = 3.2;
-        }
+        if (sw.attackCooldown > 0) sw.attackCooldown = Math.max(0, sw.attackCooldown - dt);
+        if (sw.hitFlashSec > 0) sw.hitFlashSec = Math.max(0, sw.hitFlashSec - dt);
 
-        // Swarmers seek the hot train/player directly!
-        const dx = playerX - sw.x;
-        const dz = playerZ - sw.z;
-        const distP = Math.hypot(dx, dz);
-        if (distP > sw.radius + PLAYER_RADIUS + 0.1) {
-          const res = resolveCircleCollidersXZ(
-            sw.x + (dx / distP) * cfg.swarmerSpeed * dt,
-            sw.z + (dz / distP) * cfg.swarmerSpeed * dt,
-            sw.radius,
-            world.colliders,
-            world.bounds,
-          );
+        // Prioritize Rear Car unless player is very close outside!
+        const dPlayer = Math.hypot(playerGroup.position.x - sw.x, playerGroup.position.z - sw.z);
+        const chasePlayer = viewMode === 'exterior' && dPlayer < 5.5;
+        const tx = chasePlayer ? playerGroup.position.x : world.rearSiegeTarget.x;
+        const tz = chasePlayer ? playerGroup.position.z : world.rearSiegeTarget.z;
+        const dx = tx - sw.x;
+        const dz = tz - sw.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist > sw.radius + 0.45) {
+          const nx = sw.x + (dx / dist) * cfg.swarmerSpeed * dt;
+          const nz = sw.z + (dz / dist) * cfg.swarmerSpeed * dt;
+          const res = resolveCircleCollidersXZ(nx, nz, sw.radius, world.colliders, world.bounds);
           sw.x = res.x;
           sw.z = res.z;
         }
-        sw.yaw = Math.atan2(dx, dz);
-
-        // Mutual Player <-> Swarmer blocking & attack
-        const sSep = resolveCirclePairXZ(playerX, playerZ, PLAYER_RADIUS, sw.x, sw.z, sw.radius, 0.5);
-        if (sSep.collided) {
-          const pr = resolveCircleCollidersXZ(sSep.ax, sSep.az, PLAYER_RADIUS, world.colliders, world.bounds);
-          playerX = pr.x;
-          playerZ = pr.z;
-          const sr = resolveCircleCollidersXZ(sSep.bx, sSep.bz, sw.radius, world.colliders, world.bounds);
-          sw.x = sr.x;
-          sw.z = sr.z;
-        }
-        if (distP <= sw.radius + PLAYER_RADIUS + 0.35 && sw.attackCooldown <= 0) {
-          sw.attackCooldown = 1.15;
-          applyPlayerDamage(cfg.swarmerDamage, '趨熱圍城小怪');
-        }
-
-        sw.group.position.set(sw.x, Math.abs(Math.sin(sw.animPhase)) * 0.1, sw.z);
+        sw.yaw += shortestAngleDelta(sw.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 8);
+        sw.group.position.set(sw.x, Math.abs(Math.sin(nowSec * 14 + sw.animPhase)) * 0.1, sw.z);
         sw.group.rotation.y = sw.yaw;
-      }
+        sw.coreMat.emissiveIntensity = sw.hitFlashSec > 0 ? 7.0 : 3.0;
 
-      // Sync player & beast visual transforms + overheated core / alert badges
-      playerGroup.position.set(playerX, 0, playerZ);
-      playerBodyGroup.rotation.y = playerYaw;
-
-      for (const b of world.beasts) {
-        if (b.state === 'dead') continue;
-        const alertEl = alertEls[b.id];
-        const isStunned = b.state === 'stunned';
-        const isCharging = b.state === 'charging' || b.state === 'charge_windup';
-        if (isStunned) stunnedCount++;
-
-        const bounceY =
-          b.state === 'charging'
-            ? Math.abs(Math.sin(b.animPhase * 4.5)) * 0.14
-            : b.state === 'chase'
-              ? Math.abs(Math.sin(b.animPhase * 2.1)) * 0.08
-              : 0;
-        const shudderX = isStunned ? Math.sin(animTime * 42) * 0.05 : 0;
-        b.group.position.set(b.x + shudderX, bounceY, b.z);
-        b.group.rotation.y = b.yaw;
-        b.group.rotation.x = isStunned ? 0.25 : b.state === 'melee_windup' ? -0.22 : b.state === 'charging' ? 0.12 : 0;
-
-        const corePulse = 1 + Math.sin(b.animPhase * (isStunned ? 4.2 : 1.4)) * 0.24;
-        const coreScale = isStunned ? 1.42 + Math.sin(animTime * 18) * 0.08 : isCharging ? 1.15 : 1.0;
-        b.weakspotMesh.scale.set(coreScale, coreScale, coreScale);
-
-        if (b.hitFlashSec > 0) {
-          b.weakspotMat.emissive.setHex(0xffffff);
-          b.weakspotMat.emissiveIntensity = 6.0;
-        } else if (isStunned) {
-          b.weakspotMat.color.setHex(0xff9f43);
-          b.weakspotMat.emissive.setHex(0xff4500);
-          b.weakspotMat.emissiveIntensity = 7.2 * corePulse;
-          b.weakspotGlowLight.intensity = 28;
-          b.weakspotGlowLight.distance = 8.5;
-        } else {
-          b.weakspotMat.color.setHex(0xff3b47);
-          b.weakspotMat.emissive.setHex(0xff1e2d);
-          b.weakspotMat.emissiveIntensity = (b.state === 'dormant' ? 1.35 : 3.4) * corePulse;
-          b.weakspotGlowLight.intensity = b.state === 'dormant' ? 6.5 : 14;
-          b.weakspotGlowLight.distance = 5.4;
-        }
-
-        if (b.state === 'charge_windup' || b.state === 'charging') {
-          b.eyeMat.color.setHex(0xfef08a);
-          b.eyeMat.emissive.setHex(0xff5500);
-          b.eyeMat.emissiveIntensity = 4.6;
-        } else if (b.state !== 'dormant') {
-          b.eyeMat.color.setHex(0xff3b47);
-          b.eyeMat.emissive.setHex(0xff1e2d);
-          b.eyeMat.emissiveIntensity = isStunned ? 0.6 : 3.0;
-        }
-
-        if (alertEl) {
-          if (b.state === 'dormant') {
-            alertEl.classList.add('hidden');
-          } else {
-            const p = projectToScreen(b.x, 2.35, b.z);
-            if (p.visible) {
-              alertEl.className = `p3d-alert-bubble ${isStunned ? 'is-stunned' : isCharging ? 'is-charging' : ''}`;
-              alertEl.textContent = isStunned
-                ? `💫 硬直 ${b.stateTimer.toFixed(1)}s · 熱核過熱!`
-                : b.state === 'charge_windup'
-                  ? '⚡ 蓄力衝鋒!'
-                  : b.state === 'charging'
-                    ? '⚡ 衝鋒!'
-                    : b.state === 'melee_windup'
-                      ? '⚠ 撲擊!'
-                      : '!';
-              alertEl.style.left = `${p.x}px`;
-              alertEl.style.top = `${p.y}px`;
-            } else {
-              alertEl.classList.add('hidden');
-            }
-          }
+        if (chasePlayer && dPlayer <= sw.radius + PLAYER_RADIUS + 0.5 && sw.attackCooldown <= 0) {
+          sw.attackCooldown = 1.25;
+          damagePlayer(cfg.swarmerDamage);
         }
       }
-      rootNode.dataset.stunned = String(stunnedCount);
+
+      // Organ Drops Float Animation
+      for (const d of world.organDrops) {
+        if (!d.active) continue;
+        d.group.rotation.y += dt * 2.2;
+        d.group.position.y = 0.72 + Math.sin(nowSec * 4.0) * 0.12;
+      }
+
+      // Contextual Key Hint Chip (Auto-hides after 3 proficient uses!)
+      let promptKey = 'E';
+      let promptText = '';
+      if (mannedStation !== 'none') {
+        promptKey = 'Esc';
+        promptText = mannedStation === 'turret' ? '🎯 離座' : '🔦 關燈';
+      } else if (viewMode === 'interior') {
+        if (isNearInteriorDoor() && hintUses.exit < cfg.hintAutoHideUses) {
+          promptText = '🚪';
+        }
+      } else {
+        const nearOrg = findNearestOrganDrop();
+        const nearCr = findNearestCrate();
+        if (nearOrg && hintUses.organ < cfg.hintAutoHideUses) {
+          promptText = '🧬';
+        } else if (nearCr && hintUses.loot < cfg.hintAutoHideUses) {
+          promptText = '📦';
+        } else if (isNearBoardingPoint() && hintUses.board < cfg.hintAutoHideUses) {
+          promptText = '🚂';
+        }
+      }
+
+      if (promptText) {
+        promptKeyEl.textContent = promptKey;
+        promptTextEl.textContent = promptText;
+        promptChipEl.classList.remove('hidden');
+      } else {
+        promptChipEl.classList.add('hidden');
+      }
+
+      // HUD Metric Updates (Zero Sentences!)
+      hpFillEl.style.width = `${Math.round((playerHp / cfg.playerMaxHp) * 100)}%`;
+      hpValEl.textContent = String(Math.round(playerHp));
+      tempIconEl.textContent = inPool ? '☀' : '❄';
+      tempFillEl.style.width = `${Math.round(bodyTemp)}%`;
+      tempValEl.textContent = String(Math.round(bodyTemp));
+      p3dRoot.dataset.hp = String(Math.round(playerHp));
+      p3dRoot.dataset.temp = String(Math.round(bodyTemp));
+
+      // Thermal Needle & LED
+      const needleDeg = -90 + (thermalHeat / 100) * 180;
+      heatNeedleEl.setAttribute('transform', `rotate(${needleDeg.toFixed(1)} 40 40)`);
+      heatValEl.textContent = String(Math.round(thermalHeat));
+      thermalPillEl.classList.toggle('is-warn', thermalZone === 'warn');
+      thermalPillEl.classList.toggle('is-danger', thermalZone === 'danger');
+      heatLedEl.className = `p3d-led ${thermalZone === 'danger' ? 'is-red' : thermalZone === 'warn' ? 'is-amber' : 'is-green'}`;
+
+      stormTimeEl.textContent = formatClock(stormTimer);
+      stormBannerEl.classList.toggle('is-warn', stormTimer <= 60 && stormTimer > 25);
+      stormBannerEl.classList.toggle('is-danger', stormTimer <= 25);
+
+      // Weapon / Station Ammo Pill & Reticle
+      if (mannedStation === 'turret') {
+        weaponIconEl.textContent = '🎯';
+        ammoMagEl.textContent = String(turretMag);
+        ammoResEl.textContent = String(turretReserve);
+        ammoResWrapEl.style.display = '';
+        reticleAmmoEl.textContent = turretReloadTimer > 0 ? 'R' : String(turretMag);
+        const pct = turretReloadTimer > 0 ? 1 - turretReloadTimer / cfg.turretReloadSec : 0;
+        reloadRingEl.style.strokeDashoffset = String(RING_CIRC * (1 - pct));
+      } else if (mannedStation === 'searchlight') {
+        weaponIconEl.textContent = '🔦';
+        const slMult = Math.round((getDeviceMultiplier('searchlight') || 1) * 100);
+        ammoMagEl.textContent = `${slMult}%`;
+        ammoResWrapEl.style.display = 'none';
+        reticleAmmoEl.textContent = '🔦';
+        reloadRingEl.style.strokeDashoffset = String(RING_CIRC);
+      } else {
+        weaponIconEl.textContent = hasFlamethrower ? '🔥' : '🔫';
+        ammoMagEl.textContent = String(ammoInMag);
+        ammoResEl.textContent = String(reserveAmmo);
+        ammoResWrapEl.style.display = '';
+        p3dRoot.dataset.ammo = String(ammoInMag);
+        reticleAmmoEl.textContent = reloadTimer > 0 ? 'R' : String(ammoInMag);
+        reticleAmmoEl.classList.toggle('is-low', ammoInMag > 0 && ammoInMag <= 6);
+        reticleAmmoEl.classList.toggle('is-empty', ammoInMag === 0);
+        const pct = reloadTimer > 0 ? 1 - reloadTimer / cfg.reloadTimeSec : 0;
+        reloadRingEl.style.strokeDashoffset = String(RING_CIRC * (1 - pct));
+      }
+
+      renderBackpack();
+      renderWarnings();
+      renderInteriorDock();
     } else if (phase === 'launching') {
-      launchElapsed += dt;
-      const frac = Math.min(1, launchElapsed / cfg.launchFadeSec);
-      world.trainHeadlight.intensity = 140 + frac * 120;
-      world.trainGroup.position.x = frac * 2.4;
-      world.trainGroup.position.z = Math.sin(animTime * 45) * 0.06;
-
-      for (const m of world.iceBarrierMats) {
-        m.emissive.setHex(0xff8c33);
-        m.emissiveIntensity = 0.8 + frac * 2.4;
-      }
-      world.iceBarrierGroup.scale.set(1 + frac * 0.2, Math.max(0.05, 1 - frac * 0.92), 1 + frac * 0.2);
-
-      if (launchElapsed >= cfg.launchFadeSec) {
-        openSettlement(true, '列車已融穿前方冰封路障，滿載搜刮物資駛離雪地驛站！');
+      launchTimer = Math.max(0, launchTimer - dt);
+      world.trainGroup.position.x += dt * 7.8;
+      const t = 1 - launchTimer / cfg.launchFadeSec;
+      world.iceBarrierGroup.scale.setScalar(Math.max(0.05, 1 - t * 0.95));
+      if (launchTimer <= 0) {
+        triggerSettlement('launch');
       }
     }
 
-    if (muzzleFlashTimer > 0) {
-      muzzleFlashTimer -= dt;
-      muzzleFlashMesh.visible = true;
-      muzzleLight.intensity = flamethrowerEquipped ? 30 : 22;
-    } else {
-      muzzleFlashMesh.visible = false;
-      muzzleLight.intensity = 0;
-    }
+    // Update Particle Pools & Tracers
+    updateParticlePool(iceShardPool, dt);
+    updateParticlePool(sparkPool, dt);
+    updateParticlePool(flamePool, dt);
+    updateParticlePool(smokePool, dt);
+    updateParticlePool(scentPool, dt);
 
     for (const tr of tracerPool) {
-      if (tr.life > 0) {
-        tr.life -= dt;
-        tr.mat.opacity = Math.max(0, tr.life / tr.maxLife);
-        if (tr.life <= 0) tr.mesh.visible = false;
-      }
+      if (tr.life <= 0) continue;
+      tr.life -= dt;
+      if (tr.life <= 0) tr.mesh.visible = false;
+      else tr.mat.opacity = tr.life / tr.maxLife;
     }
 
-    for (const pool of [sparkPool, iceShardPool, flamePool, smokePool]) {
-      for (const sp of pool) {
-        if (sp.life > 0) {
-          sp.life -= dt;
-          sp.vy -= sp.gravity * dt;
-          sp.mesh.position.x += sp.vx * dt;
-          sp.mesh.position.y += sp.vy * dt;
-          sp.mesh.position.z += sp.vz * dt;
-          sp.mesh.rotation.x += sp.rotSpd * dt;
-          sp.mesh.rotation.y += sp.rotSpd * 0.8 * dt;
-          const progress = 1 - Math.max(0, sp.life / sp.maxLife);
-          const sc = sp.scaleStart + (sp.scaleEnd - sp.scaleStart) * progress;
-          sp.mesh.scale.setScalar(sc);
-          if (sp.gravity > 0 && sp.mesh.position.y < 0.06) {
-            sp.mesh.position.y = 0.06;
-            sp.vy *= -0.35;
-            sp.vx *= 0.72;
-            sp.vz *= 0.72;
-          }
-          if (sp.life <= 0) sp.mesh.visible = false;
+    // Snowfall drift
+    if (cfg.snowEnabled) {
+      const posAttr = world.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        let sx = world.snowPositions[i * 3] - dt * 1.4;
+        let sy = world.snowPositions[i * 3 + 1] - dt * 2.2;
+        let sz = world.snowPositions[i * 3 + 2] + dt * 0.7;
+        if (sy < 0) {
+          sy = 10.8;
+          sx = (Math.random() - 0.5) * 48;
+          sz = (Math.random() - 0.5) * 40 + 4;
         }
+        world.snowPositions[i * 3] = sx;
+        world.snowPositions[i * 3 + 1] = sy;
+        world.snowPositions[i * 3 + 2] = sz;
       }
+      posAttr.needsUpdate = true;
     }
 
+    // Update Damage Popups
     for (let i = damagePopups.length - 1; i >= 0; i--) {
-      const pop = damagePopups[i];
-      pop.life -= dt;
-      pop.wy += 1.35 * dt;
-      if (pop.life <= 0) {
-        pop.el.remove();
+      const p = damagePopups[i];
+      p.life -= dt;
+      p.wy += dt * 1.3;
+      if (p.life <= 0) {
+        p.el.remove();
         damagePopups.splice(i, 1);
-      } else {
-        const s = projectToScreen(pop.wx, pop.wy, pop.wz);
-        pop.el.style.left = `${s.x}px`;
-        pop.el.style.top = `${s.y}px`;
-        pop.el.style.opacity = String(Math.min(1, (pop.life / pop.maxLife) * 1.4));
+        continue;
       }
+      const sc = projectToScreen(p.wx, p.wy, p.wz);
+      p.el.style.left = `${sc.x}px`;
+      p.el.style.top = `${sc.y}px`;
+      p.el.style.opacity = String(Math.min(1, (p.life / p.maxLife) * 1.5));
     }
 
-    camKickX *= Math.pow(0.001, dt);
-    camKickZ *= Math.pow(0.001, dt);
-    const lerpT = 1 - Math.exp(-cfg.cameraFollowLerp * dt);
-    camTarget.x += (playerX + camKickX - camTarget.x) * lerpT;
-    camTarget.z += (playerZ - 1.1 + camKickZ - camTarget.z) * lerpT;
+    // Smooth Isometric Camera Follow (Focuses Train Cutaway Indoors / Rear Turret / Front Searchlight!)
+    camera.zoom += (targetZoom - camera.zoom) * Math.min(1, dt * 6.5);
+    camera.updateProjectionMatrix();
 
-    const tiltRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(cfg.cameraTiltDeg, 25, 68));
-    const camDist = 32;
-    const horiz = Math.cos(tiltRad) * camDist;
-    const vert = Math.sin(tiltRad) * camDist;
-    camera.position.set(camTarget.x + horiz * invSqrt2, vert, camTarget.z + horiz * invSqrt2);
-    camera.lookAt(camTarget.x, 0.8, camTarget.z);
+    let desiredX = playerGroup.position.x;
+    let desiredY = viewMode === 'interior' ? 1.5 : 0.8;
+    let desiredZ = playerGroup.position.z;
+    if (mannedStation === 'turret') {
+      desiredX = world.turretOrigin.x + Math.sin(turretYaw) * 3.5;
+      desiredZ = world.turretOrigin.z + Math.cos(turretYaw) * 3.5 + 3.5;
+      desiredY = 1.0;
+    } else if (mannedStation === 'searchlight') {
+      desiredX = world.searchlightOrigin.x + Math.sin(searchlightYaw) * 4.5;
+      desiredZ = world.searchlightOrigin.z + Math.cos(searchlightYaw) * 4.5 + 3.5;
+      desiredY = 1.0;
+    }
+
+    camTarget.x += (desiredX - camTarget.x) * Math.min(1, dt * cfg.cameraFollowLerp);
+    camTarget.y += (desiredY - camTarget.y) * Math.min(1, dt * cfg.cameraFollowLerp);
+    camTarget.z += (desiredZ - camTarget.z) * Math.min(1, dt * cfg.cameraFollowLerp);
+
+    const shake = camShakeTimer > 0 ? (Math.random() - 0.5) * 0.22 : 0;
+    const tiltRad = (cfg.cameraTiltDeg * Math.PI) / 180;
+    const dist = 30;
+    const hDist = Math.cos(tiltRad) * dist;
+    const vDist = Math.sin(tiltRad) * dist;
+    camera.position.set(
+      camTarget.x + hDist * 0.707 + shake,
+      camTarget.y + vDist,
+      camTarget.z + hDist * 0.707 + shake,
+    );
+    camera.lookAt(camTarget);
 
     renderer.render(scene, camera);
   };
 
-  requestAnimationFrame(animate);
+  animate();
 }

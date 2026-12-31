@@ -1,8 +1,11 @@
 /**
- * Pure TypeScript simulation & physics collision helpers for Snow Train `?mode=3d` (Pack 2A + 2B).
- * Zero DOM / WebGL dependency so `scripts/verify-3d.ts` can unit-test swept charge collisions,
- * beast state transitions (flashlight eye enrage -> straight charge -> wall stun -> overheated core),
- * death/KO & 3x clean restart invariants deterministically.
+ * Pure TypeScript simulation & physics collision helpers for Snow Train `?mode=3d` (Pack 2A/2B + 3A/3B/3C).
+ * Zero DOM / WebGL dependency so `scripts/verify-3d.ts` deterministically verifies every gameplay rule:
+ *  - 2A: Swept raycast charge anti-tunneling, flashlight enrage -> wall stun, mutual blocking, KO & 3x restart
+ *  - 2B: Thermal pool safe/warn/danger + engine cutoff cooling
+ *  - 3B: Moths (light attracts, dark scatters, 0 dmg), Frost Wolves (flanking + scent mask dispel),
+ *        Stalker (frozen in vision cone, rushes when unseen, proximity ice-crack warning, 0.5s pounce windup)
+ *  - 3C: Front / Mid / Rear carriage zone bonuses & wrong-zone discounts (never forbidden!)
  */
 
 import { SnowTrainConfig } from './config.ts';
@@ -24,7 +27,7 @@ export interface WorldBoundsXZ {
 }
 
 export interface SweptHitXZ {
-  t: number; // distance along ray [0..maxDist]
+  t: number;
   x: number;
   z: number;
   colliderId: string;
@@ -93,10 +96,7 @@ export function rayIntersectBoxXZ(
   return tmin >= 0 ? tmin : null;
 }
 
-/**
- * Swept circle-vs-AABB & world-boundary lookahead raycast (Minkowski-expanded boxes).
- * Prevents high-speed charging beasts from tunneling through thin crates, walls, train, or ice roadblocks.
- */
+/** Swept circle-vs-AABB & world-boundary lookahead raycast (prevents charge tunneling) */
 export function sweptCircleRaycastXZ(
   ox: number,
   oz: number,
@@ -115,7 +115,6 @@ export function sweptCircleRaycastXZ(
   let bestT = maxDist + 1e-4;
   let bestId: string | null = null;
 
-  // 1. Check all Minkowski-expanded AABB obstacles (train, ice roadblock, crates, containers, snowdrifts)
   for (const c of colliders) {
     const expanded: BoxColliderXZ = {
       id: c.id,
@@ -132,7 +131,6 @@ export function sweptCircleRaycastXZ(
     }
   }
 
-  // 2. Check outer station perimeter boundary walls
   const checkPlane = (t: number, id: string) => {
     if (t >= 0 && t <= maxDist && t < bestT) {
       bestT = t;
@@ -146,15 +144,9 @@ export function sweptCircleRaycastXZ(
 
   if (bestId === null) return null;
   const safeT = Math.max(0, bestT - 0.03);
-  return {
-    t: bestT,
-    x: ox + nx * safeT,
-    z: oz + nz * safeT,
-    colliderId: bestId,
-  };
+  return { t: bestT, x: ox + nx * safeT, z: oz + nz * safeT, colliderId: bestId };
 }
 
-/** Resolve circle-vs-AABB collisions on XZ ground plane (no external physics engine) */
 export function resolveCircleCollidersXZ(
   x: number,
   z: number,
@@ -197,7 +189,6 @@ export function resolveCircleCollidersXZ(
   return { x: rx, z: rz };
 }
 
-/** Resolve mutual circle-vs-circle blocking (Player <-> Beast, Beast <-> Beast) */
 export function resolveCirclePairXZ(
   ax: number,
   az: number,
@@ -211,9 +202,7 @@ export function resolveCirclePairXZ(
   const dz = az - bz;
   const minDist = ar + br;
   const distSq = dx * dx + dz * dz;
-  if (distSq >= minDist * minDist) {
-    return { ax, az, bx, bz, collided: false };
-  }
+  if (distSq >= minDist * minDist) return { ax, az, bx, bz, collided: false };
   const dist = Math.sqrt(distSq);
   const nx = dist > 1e-5 ? dx / dist : 1;
   const nz = dist > 1e-5 ? dz / dist : 0;
@@ -228,7 +217,6 @@ export function resolveCirclePairXZ(
   };
 }
 
-/** Shortest signed angle delta from angle `a` to angle `b` in [-PI, PI] */
 export function shortestAngleDelta(fromRad: number, toRad: number): number {
   let diff = (toRad - fromRad) % (Math.PI * 2);
   if (diff > Math.PI) diff -= Math.PI * 2;
@@ -236,7 +224,6 @@ export function shortestAngleDelta(fromRad: number, toRad: number): number {
   return diff;
 }
 
-/** Check if player's flashlight SpotLight is shining onto a beast (and optionally directly into its eyes/front) */
 export function isFlashlightIlluminatingBeast(
   playerX: number,
   playerZ: number,
@@ -260,14 +247,10 @@ export function isFlashlightIlluminatingBeast(
   const inBeam = dotBeam >= halfBeamCos;
   if (!inBeam) return { inBeam: false, hitEyes: false, dist };
 
-  // Eyes face local +Z (sin(beast.yaw), cos(beast.yaw)); check if beast front faces generally toward player
   const bFrontX = Math.sin(beast.yaw);
   const bFrontZ = Math.cos(beast.yaw);
-  const toPlayerX = -toBeastX;
-  const toPlayerZ = -toBeastZ;
-  const eyeDot = bFrontX * toPlayerX + bFrontZ * toPlayerZ;
-  const hitEyes = eyeDot >= 0.12; // ~83° frontal vision arc of the beast's eyes
-  return { inBeam, hitEyes, dist };
+  const eyeDot = bFrontX * -toBeastX + bFrontZ * -toBeastZ;
+  return { inBeam, hitEyes: eyeDot >= 0.12, dist };
 }
 
 export interface BeastStepEvent {
@@ -278,10 +261,6 @@ export interface BeastStepEvent {
   damage?: number;
 }
 
-/**
- * Step a single Ice Beast's 2A behavior state machine + swept charge anti-tunneling collision.
- * Pure & deterministic — shared by runtime `src/3d/app.ts` and automated verification `scripts/verify-3d.ts`.
- */
 export function stepBeastLogic(
   b: BeastLogicState,
   dt: number,
@@ -308,24 +287,22 @@ export function stepBeastLogic(
   const distPlayer = Math.hypot(dxToPlayer, dzToPlayer);
   const lightCheck = isFlashlightIlluminatingBeast(playerX, playerZ, playerYaw, flashlightOn, b, cfg);
 
-  // 1. Dormant ice statue
   if (b.state === 'dormant') {
     if (distPlayer <= cfg.beastWakeProximityDist) {
       b.state = 'chase';
       b.stateTimer = 0;
-      events.push({ type: 'wake', beastId: b.id, reason: '過於靠近' });
+      events.push({ type: 'wake', beastId: b.id, reason: 'proximity' });
     } else if (lightCheck.inBeam) {
       b.state = 'charge_windup';
       b.stateTimer = cfg.beastChargeWindupSec;
       b.yaw = Math.atan2(dxToPlayer, dzToPlayer);
       b.chargeHitPlayer = false;
-      events.push({ type: 'wake', beastId: b.id, reason: '手電筒照眼激怒' });
+      events.push({ type: 'wake', beastId: b.id, reason: 'flashlight' });
       events.push({ type: 'charge_start', beastId: b.id });
     }
     return events;
   }
 
-  // 2. Stunned after crashing into wall/crate/train (1.5–2s overheated dorsal core window!)
   if (b.state === 'stunned') {
     b.stateTimer -= dt;
     if (b.stateTimer <= 0) {
@@ -338,7 +315,6 @@ export function stepBeastLogic(
     return events;
   }
 
-  // 3. Charge windup telegraph (locks charge vector before bull-rush)
   if (b.state === 'charge_windup') {
     const targetYaw = Math.atan2(dxToPlayer, dzToPlayer);
     const delta = shortestAngleDelta(b.yaw, targetYaw);
@@ -352,10 +328,8 @@ export function stepBeastLogic(
     return events;
   }
 
-  // 4. Straight-line Charge with ultra-slow turning + SWEPT RAYCAST forward collision check!
   if (b.state === 'charging') {
     b.stateTimer -= dt;
-    // Extremely slow turning during charge so player can sidestep & bait into walls/crates/train
     const targetYaw = Math.atan2(dxToPlayer, dzToPlayer);
     const turnDelta = shortestAngleDelta(b.yaw, targetYaw);
     const maxTurn = cfg.beastChargeTurnRate * dt;
@@ -365,7 +339,6 @@ export function stepBeastLogic(
     const dirZ = Math.cos(b.yaw);
     const stepDist = cfg.beastChargeSpeed * dt;
 
-    // Swept lookahead raycast against ALL solid obstacles (train, ice roadblock, crates, shelters, perimeter)
     const hit = sweptCircleRaycastXZ(b.x, b.z, dirX, dirZ, stepDist + 0.08, b.radius, colliders, bounds);
     if (hit) {
       b.x = hit.x;
@@ -378,11 +351,9 @@ export function stepBeastLogic(
       return events;
     }
 
-    // Advance cleanly along charge vector
     b.x += dirX * stepDist;
     b.z += dirZ * stepDist;
 
-    // Check impact against player during rush
     const pDistAfter = Math.hypot(playerX - b.x, playerZ - b.z);
     if (!b.chargeHitPlayer && pDistAfter <= b.radius + playerRadius + 0.18) {
       b.chargeHitPlayer = true;
@@ -397,7 +368,6 @@ export function stepBeastLogic(
     return events;
   }
 
-  // 5. Normal melee windup telegraph (prevents instant unfair chip damage)
   if (b.state === 'melee_windup') {
     b.yaw = Math.atan2(dxToPlayer, dzToPlayer);
     b.stateTimer -= dt;
@@ -412,8 +382,6 @@ export function stepBeastLogic(
     return events;
   }
 
-  // 6. Standard Chase state
-  // Flashlight shining into beast's eyes builds enrage quickly -> triggers straight bull-rush charge!
   if (b.chargeCooldown <= 0 && lightCheck.inBeam && lightCheck.hitEyes && distPlayer >= 3.2) {
     b.eyeLitAccum += dt;
     if (b.eyeLitAccum >= cfg.beastEyeEnrageSec) {
@@ -428,14 +396,9 @@ export function stepBeastLogic(
     b.eyeLitAccum = Math.max(0, b.eyeLitAccum - dt * 1.4);
   }
 
-  // Move toward player while respecting warm light pool safe boundary & solid colliders
   if (distPlayer > b.radius + playerRadius + 0.25) {
-    const nxStep = (dxToPlayer / distPlayer) * cfg.beastSpeed * dt;
-    const nzStep = (dzToPlayer / distPlayer) * cfg.beastSpeed * dt;
-    let nx = b.x + nxStep;
-    let nz = b.z + nzStep;
-
-    // Respect warm orange safe island border during normal chase
+    let nx = b.x + (dxToPlayer / distPlayer) * cfg.beastSpeed * dt;
+    let nz = b.z + (dzToPlayer / distPlayer) * cfg.beastSpeed * dt;
     const pdx = nx - poolCenter.x;
     const pdz = nz - poolCenter.z;
     const pDist = Math.hypot(pdx, pdz);
@@ -444,7 +407,6 @@ export function stepBeastLogic(
       nx = poolCenter.x + (pdx / pDist) * minSafeDist;
       nz = poolCenter.z + (pdz / pDist) * minSafeDist;
     }
-
     const res = resolveCircleCollidersXZ(nx, nz, b.radius, colliders, bounds);
     b.x = res.x;
     b.z = res.z;
@@ -454,7 +416,6 @@ export function stepBeastLogic(
   const yawDiff = shortestAngleDelta(b.yaw, desiredYaw);
   b.yaw += Math.max(-4.5 * dt, Math.min(4.5 * dt, yawDiff));
 
-  // Trigger melee windup when close & off cooldown
   if (distPlayer <= b.radius + playerRadius + 0.55 && !inLightPool && b.attackCooldown <= 0) {
     b.state = 'melee_windup';
     b.stateTimer = cfg.beastMeleeWindupSec;
@@ -463,7 +424,9 @@ export function stepBeastLogic(
   return events;
 }
 
-/** Pure thermal pool zone helper (used by 2B runtime & verification tests) */
+// =========================================================================
+// 2B: Thermal Pool Helpers
+// =========================================================================
 export type ThermalZone = 'safe' | 'warn' | 'danger';
 
 export function getThermalZone(heat: number, cfg: SnowTrainConfig): ThermalZone {
@@ -487,4 +450,314 @@ export function stepThermalPool(
     return Math.min(targetHeat, currentHeat + cfg.heatRiseRate * dt);
   }
   return Math.max(targetHeat, currentHeat - cfg.heatPassiveCoolRate * dt);
+}
+
+// =========================================================================
+// 3B: Ecological Trio Logic — Moths, Flanking Frost Wolves, Vision-Frozen Stalker
+// =========================================================================
+
+/**
+ * Moths are attracted to flashlight / heat outside the train, obscuring player vision (0 damage),
+ * and scatter cleanly when flashlight is turned OFF (`F`) or player enters the train interior!
+ */
+export function stepMothOcclusion(
+  currentOcclusion: number,
+  flashlightOn: boolean,
+  inLightPool: boolean,
+  inInterior: boolean,
+  dt: number,
+  cfg: SnowTrainConfig,
+): number {
+  if (inInterior || !flashlightOn) {
+    return Math.max(0, currentOcclusion - cfg.mothScatterRate * dt);
+  }
+  // Outside the train with flashlight ON attracts dense vision-obscuring moth swarm; light pool has mild stray attraction
+  const target = inLightPool ? 0.12 : 0.92;
+  if (currentOcclusion < target) {
+    return Math.min(target, currentOcclusion + cfg.mothAttractRate * dt);
+  }
+  return Math.max(target, currentOcclusion - cfg.mothScatterRate * 0.65 * dt);
+}
+
+export interface WolfLogicState {
+  id: string;
+  flankAngleOffset: number; // +65deg left, -65deg right, +165deg rear
+  spawnX: number;
+  spawnZ: number;
+  x: number;
+  z: number;
+  yaw: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  state: 'prowl' | 'flank' | 'flee' | 'dead';
+  attackCooldown: number;
+  hitFlashSec: number;
+}
+
+export function stepWolfLogic(
+  w: WolfLogicState,
+  dt: number,
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  playerRadius: number,
+  inLightPool: boolean,
+  inInterior: boolean,
+  scentMaskActive: boolean,
+  poolCenter: { x: number; z: number },
+  colliders: BoxColliderXZ[],
+  bounds: WorldBoundsXZ,
+  cfg: SnowTrainConfig,
+): { biteDamage: number } {
+  if (w.state === 'dead') return { biteDamage: 0 };
+  if (w.attackCooldown > 0) w.attackCooldown = Math.max(0, w.attackCooldown - dt);
+  if (w.hitFlashSec > 0) w.hitFlashSec = Math.max(0, w.hitFlashSec - dt);
+
+  const dxP = playerX - w.x;
+  const dzP = playerZ - w.z;
+  const distP = Math.hypot(dxP, dzP);
+
+  // Scent Mask dispels wolves immediately -> flee outward away from player!
+  if (scentMaskActive) {
+    w.state = 'flee';
+    const awayDist = Math.max(0.01, distP);
+    const nx = w.x - (dxP / awayDist) * cfg.wolfSpeed * 1.25 * dt;
+    const nz = w.z - (dzP / awayDist) * cfg.wolfSpeed * 1.25 * dt;
+    const res = resolveCircleCollidersXZ(nx, nz, w.radius, colliders, bounds);
+    w.x = res.x;
+    w.z = res.z;
+    w.yaw = Math.atan2(-dxP, -dzP);
+    return { biteDamage: 0 };
+  }
+
+  // If player is inside train or safe pool, prowl outside safe ring
+  if (inInterior || inLightPool || distP > 19.5) {
+    w.state = 'prowl';
+    const pdx = w.x - poolCenter.x;
+    const pdz = w.z - poolCenter.z;
+    const pDist = Math.hypot(pdx, pdz);
+    if (pDist < cfg.lightPoolRadius + 2.5 && pDist > 0.01) {
+      const nx = poolCenter.x + (pdx / pDist) * (cfg.lightPoolRadius + 2.5);
+      const nz = poolCenter.z + (pdz / pDist) * (cfg.lightPoolRadius + 2.5);
+      const res = resolveCircleCollidersXZ(nx, nz, w.radius, colliders, bounds);
+      w.x = res.x;
+      w.z = res.z;
+    }
+    w.yaw = Math.atan2(dxP, dzP);
+    return { biteDamage: 0 };
+  }
+
+  // Active pack flanking: approach flank offset angle around player's side/back before darting in!
+  w.state = 'flank';
+  const flankYaw = playerYaw + w.flankAngleOffset;
+  const useFlankPoint = distP > cfg.wolfFlankRadius * 0.72;
+  const targetX = useFlankPoint ? playerX + Math.sin(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerX;
+  const targetZ = useFlankPoint ? playerZ + Math.cos(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerZ;
+  const tx = targetX - w.x;
+  const tz = targetZ - w.z;
+  const tDist = Math.max(0.01, Math.hypot(tx, tz));
+
+  let nx = w.x + (tx / tDist) * cfg.wolfSpeed * dt;
+  let nz = w.z + (tz / tDist) * cfg.wolfSpeed * dt;
+
+  // Respect warm light pool safe boundary
+  const pdx = nx - poolCenter.x;
+  const pdz = nz - poolCenter.z;
+  const pDist = Math.hypot(pdx, pdz);
+  const minSafe = cfg.lightPoolRadius + 0.4;
+  if (pDist < minSafe && pDist > 0.01) {
+    nx = poolCenter.x + (pdx / pDist) * minSafe;
+    nz = poolCenter.z + (pdz / pDist) * minSafe;
+  }
+
+  const res = resolveCircleCollidersXZ(nx, nz, w.radius, colliders, bounds);
+  w.x = res.x;
+  w.z = res.z;
+  w.yaw = Math.atan2(dxP, dzP);
+
+  if (distP <= w.radius + playerRadius + 0.55 && w.attackCooldown <= 0) {
+    w.attackCooldown = 1.35;
+    return { biteDamage: cfg.wolfDamage };
+  }
+  return { biteDamage: 0 };
+}
+
+export type StalkerState = 'lurk' | 'frozen' | 'rush' | 'pounce_windup' | 'dead';
+
+export interface StalkerLogicState {
+  id: string;
+  spawnX: number;
+  spawnZ: number;
+  x: number;
+  z: number;
+  yaw: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  state: StalkerState;
+  windupTimer: number;
+  attackCooldown: number;
+  warnPlayed: boolean;
+  hitFlashSec: number;
+}
+
+export interface StalkerStepResult {
+  inSightFrozen: boolean;
+  warnIceCrack: boolean;
+  pounceDamage: number;
+}
+
+/**
+ * 3B Stalker (Weeping Angel):
+ * - Illuminated by player's flashlight SpotLight cone (or manual train searchlight beam!) -> INSTANTLY FREEZES!
+ * - Unseen (player looks away OR turns flashlight OFF to shake moths) -> RUSHES at high speed!
+ * - Plays ice-crack warning when closing within `stalkerWarnDist`.
+ * - 0.5s pounce windup telegraph before dealing damage!
+ */
+export function stepStalkerLogic(
+  s: StalkerLogicState,
+  dt: number,
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  playerRadius: number,
+  flashlightOn: boolean,
+  inLightPool: boolean,
+  inInterior: boolean,
+  searchlightFreezeCheck: boolean,
+  poolCenter: { x: number; z: number },
+  colliders: BoxColliderXZ[],
+  bounds: WorldBoundsXZ,
+  cfg: SnowTrainConfig,
+): StalkerStepResult {
+  if (s.state === 'dead') return { inSightFrozen: false, warnIceCrack: false, pounceDamage: 0 };
+  if (s.attackCooldown > 0) s.attackCooldown = Math.max(0, s.attackCooldown - dt);
+  if (s.hitFlashSec > 0) s.hitFlashSec = Math.max(0, s.hitFlashSec - dt);
+
+  const dxToStalker = s.x - playerX;
+  const dzToStalker = s.z - playerZ;
+  const distPlayer = Math.hypot(dxToStalker, dzToStalker);
+
+  // Check if player's active vision cone (SpotLight ON) OR manned Searchlight illuminates the Stalker!
+  let inSight = searchlightFreezeCheck;
+  if (!inInterior && flashlightOn && distPlayer <= cfg.flashlightDistance && distPlayer > 0.01) {
+    const fDirX = Math.sin(playerYaw);
+    const fDirZ = Math.cos(playerYaw);
+    const dot = fDirX * (dxToStalker / distPlayer) + fDirZ * (dzToStalker / distPlayer);
+    const halfCos = Math.cos(((cfg.flashlightAngleDeg * 1.08) * Math.PI) / 180);
+    if (dot >= halfCos) inSight = true;
+  }
+
+  // FREEZE IMMEDIATELY when looked at inside the vision cone!
+  if (inSight) {
+    s.state = 'frozen';
+    s.windupTimer = 0;
+    return { inSightFrozen: true, warnIceCrack: false, pounceDamage: 0 };
+  }
+
+  // If player is safely inside the train or warm light pool, stalker lurks outside safe border
+  if (inInterior || inLightPool) {
+    s.state = 'lurk';
+    s.windupTimer = 0;
+    s.warnPlayed = false;
+    return { inSightFrozen: false, warnIceCrack: false, pounceDamage: 0 };
+  }
+
+  // 0.5s Pounce Windup (only fires if still unseen when timer completes!)
+  if (s.state === 'pounce_windup') {
+    s.yaw = Math.atan2(-dxToStalker, -dzToStalker);
+    s.windupTimer -= dt;
+    if (s.windupTimer <= 0) {
+      s.state = 'rush';
+      s.attackCooldown = 1.6;
+      if (distPlayer <= cfg.stalkerPounceRange + 0.55) {
+        return { inSightFrozen: false, warnIceCrack: false, pounceDamage: cfg.stalkerDamage };
+      }
+    }
+    return { inSightFrozen: false, warnIceCrack: false, pounceDamage: 0 };
+  }
+
+  // Unseen outside safe pool -> RUSH toward player at high speed!
+  s.state = 'rush';
+  let warnIceCrack = false;
+  if (distPlayer <= cfg.stalkerWarnDist && !s.warnPlayed) {
+    s.warnPlayed = true;
+    warnIceCrack = true;
+  } else if (distPlayer > cfg.stalkerWarnDist + 3.5) {
+    s.warnPlayed = false;
+  }
+
+  if (distPlayer <= cfg.stalkerPounceRange && s.attackCooldown <= 0) {
+    s.state = 'pounce_windup';
+    s.windupTimer = cfg.stalkerPounceWindupSec; // 0.5s windup!
+    return { inSightFrozen: false, warnIceCrack, pounceDamage: 0 };
+  }
+
+  if (distPlayer > 0.2) {
+    const dirX = -dxToStalker / distPlayer;
+    const dirZ = -dzToStalker / distPlayer;
+    let nx = s.x + dirX * cfg.stalkerRushSpeed * dt;
+    let nz = s.z + dirZ * cfg.stalkerRushSpeed * dt;
+
+    // Never enter the warm light pool safe island
+    const pdx = nx - poolCenter.x;
+    const pdz = nz - poolCenter.z;
+    const pDist = Math.hypot(pdx, pdz);
+    const minSafe = cfg.lightPoolRadius + 0.35;
+    if (pDist < minSafe && pDist > 0.01) {
+      nx = poolCenter.x + (pdx / pDist) * minSafe;
+      nz = poolCenter.z + (pdz / pDist) * minSafe;
+    }
+
+    const res = resolveCircleCollidersXZ(nx, nz, s.radius, colliders, bounds);
+    s.x = res.x;
+    s.z = res.z;
+    s.yaw = Math.atan2(dirX, dirZ);
+  }
+
+  return { inSightFrozen: false, warnIceCrack, pounceDamage: 0 };
+}
+
+// =========================================================================
+// 3C: Carriage Front / Mid / Rear Zone Bonus & Discount Rules (Never Forbidden!)
+// =========================================================================
+export type CarriageZone = 'front' | 'mid' | 'rear';
+export type InteriorDeviceType = 'empty' | 'thaw' | 'processor' | 'turret' | 'medbay' | 'searchlight' | 'storage' | 'heater';
+
+export interface ZoneEvaluation {
+  matched: boolean;
+  multiplier: number; // e.g. 1.30 (+30%), 1.25 (+25%), 1.35 (+35%), 2.00 (+100%), or 0.80 (-20%)
+  badgeText: string;  // icon + compact % badge, no sentence!
+}
+
+export function evaluateDeviceZone(device: InteriorDeviceType, zone: CarriageZone): ZoneEvaluation {
+  if (device === 'empty') return { matched: true, multiplier: 1.0, badgeText: '—' };
+  switch (device) {
+    case 'searchlight':
+      return zone === 'front'
+        ? { matched: true, multiplier: 1.3, badgeText: '▲ +30%' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
+    case 'thaw':
+    case 'processor':
+      return zone === 'mid'
+        ? { matched: true, multiplier: 1.25, badgeText: '▲ +25%' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
+    case 'medbay':
+      return zone === 'mid'
+        ? { matched: true, multiplier: 1.3, badgeText: '▲ +30%' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
+    case 'heater':
+      return zone === 'mid'
+        ? { matched: true, multiplier: 1.35, badgeText: '▲ 全車覆蓋' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ 單區 -20%' };
+    case 'turret':
+      return zone === 'rear'
+        ? { matched: true, multiplier: 1.35, badgeText: '▲ +35%' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
+    case 'storage':
+      return zone === 'rear'
+        ? { matched: true, multiplier: 2.0, badgeText: '▲ +100%' }
+        : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
+  }
 }

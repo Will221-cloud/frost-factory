@@ -326,6 +326,144 @@ import {
   );
 }
 
+import {
+  WolfLogicState,
+  StalkerLogicState,
+  evaluateDeviceZone,
+  stepMothOcclusion,
+  stepStalkerLogic,
+  stepWolfLogic,
+} from '../src/3d/logic.ts';
+
+// =========================================================================
+// Test 7 (3B): Moths Attract to Flashlight (0 dmg) & Scatter When Light OFF
+// =========================================================================
+{
+  let occ = 0;
+  for (let i = 0; i < 30; i++) occ = stepMothOcclusion(occ, true, false, false, 0.1, cfg);
+  const roseWithLight = occ >= 0.85;
+  for (let i = 0; i < 20; i++) occ = stepMothOcclusion(occ, false, false, false, 0.1, cfg);
+  const scatteredWhenOff = occ <= 0.05;
+
+  check(
+    '3B Moth Swarm Light Attraction & Light-OFF Scatter (0 dmg)',
+    roseWithLight && scatteredWhenOff,
+    `litPeak>=0.85(${roseWithLight}), offScatter<=0.05(${scatteredWhenOff}, final=${occ.toFixed(2)})`,
+  );
+}
+
+// =========================================================================
+// Test 8 (3B): Flanking Frost Wolves + Scent Mask Dispel
+// =========================================================================
+{
+  const w: WolfLogicState = {
+    id: 'wolf_0',
+    flankAngleOffset: 1.15,
+    spawnX: -12,
+    spawnZ: 15,
+    x: -12,
+    z: 15,
+    yaw: 0,
+    radius: 0.62,
+    hp: cfg.wolfMaxHp,
+    maxHp: cfg.wolfMaxHp,
+    state: 'prowl',
+    attackCooldown: 0,
+    hitFlashSec: 0,
+  };
+  // Player outside pool without scent mask -> wolf enters flank state & closes in
+  const startDist = Math.hypot(w.x - (-10), w.z - 10);
+  for (let i = 0; i < 12; i++) {
+    stepWolfLogic(w, 0.1, -10, 10, 0, 0.48, false, false, false, poolCenter, colliders, bounds, cfg);
+  }
+  const enteredFlank = w.state === 'flank';
+  const closedIn = Math.hypot(w.x - (-10), w.z - 10) < startDist;
+
+  // Activate Scent Mask -> wolf immediately flees away!
+  const beforeFlee = Math.hypot(w.x - (-10), w.z - 10);
+  for (let i = 0; i < 12; i++) {
+    stepWolfLogic(w, 0.1, -10, 10, 0, 0.48, false, false, true, poolCenter, colliders, bounds, cfg);
+  }
+  const fledAway = w.state === 'flee' && Math.hypot(w.x - (-10), w.z - 10) > beforeFlee + 2.0;
+
+  check(
+    '3B Frost Wolf Flanking & Scent Mask Dispel',
+    enteredFlank && closedIn && fledAway,
+    `flank=${enteredFlank}, closedIn=${closedIn}, fledOnScent=${fledAway}`,
+  );
+}
+
+// =========================================================================
+// Test 9 (3B): Stalker Vision-Cone Freeze, Unseen Rush, Ice-Crack Warn & 0.5s Pounce Windup
+// =========================================================================
+{
+  const s: StalkerLogicState = {
+    id: 'stalker_0',
+    spawnX: 2,
+    spawnZ: 17,
+    x: 2,
+    z: 17,
+    yaw: 0,
+    radius: 0.72,
+    hp: cfg.stalkerMaxHp,
+    maxHp: cfg.stalkerMaxHp,
+    state: 'lurk',
+    windupTimer: 0,
+    attackCooldown: 0,
+    warnPlayed: false,
+    hitFlashSec: 0,
+  };
+  // Player at (2, 10) looking straight +Z (yaw = 0) with flashlight ON -> Stalker MUST FREEZE!
+  const rFreeze = stepStalkerLogic(s, 0.1, 2, 10, 0, 0.48, true, false, false, false, poolCenter, colliders, bounds, cfg);
+  const frozenStill = rFreeze.inSightFrozen && s.state === 'frozen' && s.z === 17;
+
+  // Player turns back (yaw = PI) -> Stalker rushes toward player, triggers ice-crack warning, enters 0.5s pounce windup!
+  let sawWarn = false;
+  let sawWindup = false;
+  let sawPounceDmg = false;
+  for (let i = 0; i < 40; i++) {
+    const res = stepStalkerLogic(s, 0.05, 2, 10, Math.PI, 0.48, true, false, false, false, poolCenter, colliders, bounds, cfg);
+    if (res.warnIceCrack) sawWarn = true;
+    if ((s.state as string) === 'pounce_windup') sawWindup = true;
+    if (res.pounceDamage > 0) {
+      sawPounceDmg = true;
+      break;
+    }
+  }
+
+  check(
+    '3B Stalker Cone-Freeze, Unseen Rush, Ice-Crack Warn & 0.5s Pounce',
+    frozenStill && sawWarn && sawWindup && sawPounceDmg,
+    `frozenInCone=${frozenStill}, warnCrack=${sawWarn}, windup0.5s=${sawWindup}, pounceDmg=${sawPounceDmg}`,
+  );
+}
+
+// =========================================================================
+// Test 10 (3C): Carriage Front / Mid / Rear Zone Bonuses & Wrong-Zone Discount (Never Forbidden)
+// =========================================================================
+{
+  const fLight = evaluateDeviceZone('searchlight', 'front'); // +30%
+  const fWrong = evaluateDeviceZone('searchlight', 'rear');  // -20% (allowed)
+  const mProc = evaluateDeviceZone('processor', 'mid');      // +25%
+  const mMed = evaluateDeviceZone('medbay', 'mid');          // +30%
+  const rTurret = evaluateDeviceZone('turret', 'rear');      // +35%
+  const rStore = evaluateDeviceZone('storage', 'rear');      // +100%
+
+  const ok =
+    fLight.matched && fLight.multiplier === 1.3 &&
+    !fWrong.matched && fWrong.multiplier === 0.8 &&
+    mProc.matched && mProc.multiplier === 1.25 &&
+    mMed.matched && mMed.multiplier === 1.3 &&
+    rTurret.matched && rTurret.multiplier === 1.35 &&
+    rStore.matched && rStore.multiplier === 2.0;
+
+  check(
+    '3C Carriage Front/Mid/Rear Zone Bonuses & Wrong-Zone Discount',
+    ok,
+    `front=+30%(${fLight.multiplier}), wrong=-20%(${fWrong.multiplier}), mid=+25%/+30%(${mProc.multiplier}/${mMed.multiplier}), rear=+35%/+100%(${rTurret.multiplier}/${rStore.multiplier})`,
+  );
+}
+
 const passed = results.filter((r) => r.pass).length;
 console.log(`\nOverall Snow Train 3D Verification: ${passed}/${results.length} CHECKS PASSED`);
 if (passed !== results.length) {
