@@ -761,3 +761,234 @@ export function evaluateDeviceZone(device: InteriorDeviceType, zone: CarriageZon
         : { matched: false, multiplier: 0.8, badgeText: '▼ -20%' };
   }
 }
+
+// =========================================================================
+// 5A & 5B: Turret Smoothing, Stuck Recovery, Anti-Cheese, LOS Occlusion,
+//          2-Stage Sound Alert, Head/Body Part Damage, Silent Melee Backstab
+// =========================================================================
+
+/** 5A #1: Smooth Turret / Searchlight Yaw with near-distance deadzone (<= 1.5m holds angle) & max angular speed */
+export function stepSmoothTurretYaw(
+  currentYaw: number,
+  originX: number,
+  originZ: number,
+  targetX: number,
+  targetZ: number,
+  dt: number,
+  deadzoneMeters = 1.5,
+  maxAngSpeed = 4.0,
+  smoothLerp = 9.0,
+): number {
+  const dx = targetX - originX;
+  const dz = targetZ - originZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist <= deadzoneMeters || dist < 1e-4) {
+    return currentYaw; // Near deadzone: hold angle cleanly without jitter!
+  }
+  const desired = Math.atan2(dx, dz);
+  const delta = shortestAngleDelta(currentYaw, desired);
+  const lerped = delta * Math.min(1, smoothLerp * dt);
+  const maxStep = maxAngSpeed * dt;
+  const clamped = Math.max(-maxStep, Math.min(maxStep, lerped));
+  return currentYaw + clamped;
+}
+
+/** 5B: Line-of-Sight ray occlusion check against bullet-blocking covers on XZ plane */
+export function hasLineOfSightXZ(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  colliders: BoxColliderXZ[],
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.2) return true;
+  const nx = dx / dist;
+  const nz = dz / dist;
+  for (const c of colliders) {
+    if (!c.blocksBullets) continue;
+    const t = rayIntersectBoxXZ(ax, az, nx, nz, c);
+    if (t !== null && t > 0.08 && t < dist - 0.35) {
+      return false; // Blocked by solid cover!
+    }
+  }
+  return true;
+}
+
+/** 5B: Two-Stage Sound Alertness (`unaware` -> `suspicious` (?) -> `hostile` (!)) */
+export type EnemyAlertStage = 'unaware' | 'suspicious' | 'hostile';
+
+export function evaluateSoundAlert(
+  current: EnemyAlertStage,
+  distToSound: number,
+  soundRadius: number,
+): EnemyAlertStage {
+  if (distToSound > soundRadius) return current;
+  if (current === 'unaware') {
+    return distToSound <= soundRadius * 0.42 ? 'hostile' : 'suspicious';
+  }
+  return 'hostile'; // Second sound within radius escalates suspicious -> hostile!
+}
+
+/** 5A #5: Stuck Obstacle Unstuck / Vault Recovery (speed ≈ 0 for >= 1.5s -> forced sidestep/vault) */
+export interface StuckTrackable {
+  x: number;
+  z: number;
+  radius: number;
+  stuckTimer?: number;
+}
+
+export function stepStuckRecovery(
+  e: StuckTrackable,
+  prevX: number,
+  prevZ: number,
+  intendedDirX: number,
+  intendedDirZ: number,
+  isTryingToMove: boolean,
+  dt: number,
+  colliders: BoxColliderXZ[],
+  bounds: WorldBoundsXZ,
+  stuckThresholdSec = 1.5,
+): boolean {
+  if (!isTryingToMove) {
+    e.stuckTimer = 0;
+    return false;
+  }
+  const moved = Math.hypot(e.x - prevX, e.z - prevZ);
+  const speed = moved / Math.max(1e-4, dt);
+  if (speed < 0.38) {
+    e.stuckTimer = (e.stuckTimer ?? 0) + dt;
+    if (e.stuckTimer >= stuckThresholdSec) {
+      e.stuckTimer = 0;
+      const len = Math.max(1e-4, Math.hypot(intendedDirX, intendedDirZ));
+      const nx = intendedDirX / len;
+      const nz = intendedDirZ / len;
+      // Try lateral edge-buffered sidestep (+perp, -perp) then vault forward past thin cover
+      const candidates: Array<[number, number]> = [
+        [e.x - nz * (e.radius + 1.15) + nx * 0.45, e.z + nx * (e.radius + 1.15) + nz * 0.45],
+        [e.x + nz * (e.radius + 1.15) + nx * 0.45, e.z - nx * (e.radius + 1.15) + nz * 0.45],
+        [e.x + nx * (e.radius + 1.85), e.z + nz * (e.radius + 1.85)],
+      ];
+      let best = { x: e.x, z: e.z, gain: -1 };
+      for (const [cx, cz] of candidates) {
+        const res = resolveCircleCollidersXZ(cx, cz, e.radius + 0.2, colliders, bounds);
+        const gain = Math.hypot(res.x - e.x, res.z - e.z);
+        if (gain > best.gain) best = { x: res.x, z: res.z, gain };
+      }
+      e.x = best.x;
+      e.z = best.z;
+      return true;
+    }
+  } else {
+    e.stuckTimer = Math.max(0, (e.stuckTimer ?? 0) - dt * 1.5);
+  }
+  return false;
+}
+
+/** 5A #4: Safe-Zone Anti-Cheese Behavior — hit enemies retreat/flank to cover; heavy beasts ram pool border draining heat! */
+export function computeAntiCheeseEvadeStep(
+  ex: number,
+  ez: number,
+  playerX: number,
+  playerZ: number,
+  poolCenter: { x: number; z: number },
+  poolRadius: number,
+  speed: number,
+  dt: number,
+  isHeavyBeast: boolean,
+  colliders: BoxColliderXZ[],
+  bounds: WorldBoundsXZ,
+  radius: number,
+): { x: number; z: number; slammedPoolBorder: boolean } {
+  const dxFromPool = ex - poolCenter.x;
+  const dzFromPool = ez - poolCenter.z;
+  const distPool = Math.max(0.01, Math.hypot(dxFromPool, dzFromPool));
+
+  // Heavy Ice Beast can slam the light pool perimeter to drain train thermal pool!
+  if (isHeavyBeast && distPool <= poolRadius + 1.45) {
+    // Bounce back outward slightly after border ram so it doesn't freeze in place
+    const nx = poolCenter.x + (dxFromPool / distPool) * (poolRadius + 2.4);
+    const nz = poolCenter.z + (dzFromPool / distPool) * (poolRadius + 2.4);
+    const res = resolveCircleCollidersXZ(nx, nz, radius + 0.15, colliders, bounds);
+    return { x: res.x, z: res.z, slammedPoolBorder: true };
+  }
+
+  // Otherwise retreat outward + circle laterally away from player's firing line toward cover!
+  const awayX = ex - playerX;
+  const awayZ = ez - playerZ;
+  const awayLen = Math.max(0.01, Math.hypot(awayX, awayZ));
+  const rx = awayX / awayLen;
+  const rz = awayZ / awayLen;
+  const moveX = (rx * 0.72 - rz * 0.69) * speed * dt;
+  const moveZ = (rz * 0.72 + rx * 0.69) * speed * dt;
+  const res = resolveCircleCollidersXZ(ex + moveX, ez + moveZ, radius + 0.15, colliders, bounds);
+  return { x: res.x, z: res.z, slammedPoolBorder: false };
+}
+
+/** 5B: Head vs Body Part Damage Computation */
+export function computePartDamage(
+  baseDmg: number,
+  hitPart: 'head' | 'weakspot' | 'body' | 'shell',
+  headshotMul = 1.8,
+): { damage: number; isCritical: boolean } {
+  if (hitPart === 'head') return { damage: Math.round(baseDmg * headshotMul), isCritical: true };
+  if (hitPart === 'weakspot') return { damage: Math.round(baseDmg), isCritical: true };
+  if (hitPart === 'body') return { damage: Math.round(baseDmg), isCritical: false };
+  return { damage: 0, isCritical: false };
+}
+
+/** 5B: Silent Melee & Backstab Execution Evaluation */
+export function evaluateMeleeHit(
+  playerX: number,
+  playerZ: number,
+  playerYaw: number,
+  enemyX: number,
+  enemyZ: number,
+  enemyYaw: number,
+  range: number,
+  baseDmg: number,
+  backstabMul = 2.8,
+): { hit: boolean; isBackstab: boolean; damage: number } {
+  const dx = enemyX - playerX;
+  const dz = enemyZ - playerZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist > range || dist < 1e-4) return { hit: false, isBackstab: false, damage: 0 };
+  const pDirX = Math.sin(playerYaw);
+  const pDirZ = Math.cos(playerYaw);
+  const toEnemyX = dx / dist;
+  const toEnemyZ = dz / dist;
+  const coneDot = pDirX * toEnemyX + pDirZ * toEnemyZ;
+  if (coneDot < 0.32) return { hit: false, isBackstab: false, damage: 0 }; // ~142 deg forward arc
+
+  // Backstab if player is attacking along enemy's facing direction (from behind!)
+  const eDirX = Math.sin(enemyYaw);
+  const eDirZ = Math.cos(enemyYaw);
+  const backDot = toEnemyX * eDirX + toEnemyZ * eDirZ;
+  const isBackstab = backDot >= 0.32;
+  return {
+    hit: true,
+    isBackstab,
+    damage: Math.round(baseDmg * (isBackstab ? backstabMul : 1.0)),
+  };
+}
+
+/** 5B: Deterministic 30-50% Random Cover/Crate Subset Selector (Fixed POIs + Non-Dead-End Randomization) */
+export function selectRandomizedCoverIndices(totalAnchors: number, seed: number): number[] {
+  let state = (seed ^ 0x9e3779b9) >>> 0;
+  const nextRand = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const indices = Array.from({ length: totalAnchors }, (_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+  const minCount = Math.max(1, Math.ceil(totalAnchors * 0.3));
+  const maxCount = Math.max(minCount, Math.floor(totalAnchors * 0.5));
+  const count = minCount + Math.floor(nextRand() * (maxCount - minCount + 1));
+  return indices.slice(0, count).sort((a, b) => a - b);
+}
+

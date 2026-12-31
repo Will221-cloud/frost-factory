@@ -11,15 +11,23 @@ import {
   CarriageZone,
   InteriorDeviceType,
   ThermalZone,
+  computeAntiCheeseEvadeStep,
+  computePartDamage,
   evaluateDeviceZone,
+  evaluateMeleeHit,
+  evaluateSoundAlert,
   getThermalZone,
+  hasLineOfSightXZ,
   rayIntersectBoxXZ,
   resolveCircleCollidersXZ,
   resolveCirclePairXZ,
+  selectRandomizedCoverIndices,
   shortestAngleDelta,
   stepBeastLogic,
   stepMothOcclusion,
+  stepSmoothTurretYaw,
   stepStalkerLogic,
+  stepStuckRecovery,
   stepThermalPool,
   stepWolfLogic,
 } from './logic.ts';
@@ -69,6 +77,14 @@ interface ParticleVisual {
   gravity: number;
 }
 
+interface SoundRingVisual {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
+
 interface DamagePopup {
   el: HTMLDivElement;
   wx: number;
@@ -84,24 +100,24 @@ type MannedStation = 'none' | 'turret' | 'searchlight';
 type ProcRecipe = 'ammo' | 'fuel' | 'scent';
 type HintKind = 'loot' | 'board' | 'exit' | 'organ' | 'launch';
 
-const ITEM_META: Record<LootItemKind, { icon: string; cls: string }> = {
-  melt: { icon: '🔷', cls: 'has-melt' },
-  fuel: { icon: '🛢', cls: 'has-fuel' },
-  ammo: { icon: '🔫', cls: 'has-ammo' },
-  raw: { icon: '⚙', cls: 'has-raw' },
-  organ: { icon: '🧬', cls: 'has-organ' },
-  scent: { icon: '💨', cls: 'has-scent' },
+const ITEM_META: Record<LootItemKind, { icon: string; name: string; desc: string; cls: string }> = {
+  melt: { icon: '🔷', name: '融軌材料', desc: '集滿 3 份可在車廂破冰發車前往下一站。', cls: 'has-melt' },
+  fuel: { icon: '🛢', name: '高熱燃料', desc: '按 B 或點擊燃燒，可延後風暴倒數 +30 秒。', cls: 'has-fuel' },
+  ammo: { icon: '🔫', name: '步槍彈藥', desc: '拾取時自動拆開直接入庫 +24 發備彈。', cls: 'has-ammo' },
+  raw: { icon: '⚙', name: '加工原料', desc: '投入車廂加工機製造物資，或用於建造暖爐／醫療床。', cls: 'has-raw' },
+  organ: { icon: '🧬', name: '凍結熱核器官', desc: '異獸掉落，投入解凍機可製成噴火步槍組件。', cls: 'has-organ' },
+  scent: { icon: '💨', name: '氣味遮蔽劑', desc: '按 V 或點擊施放，立即驅散包抄的冰原狼群。', cls: 'has-scent' },
 };
 
-const DEVICE_META: Record<InteriorDeviceType, { icon: string; label: string }> = {
-  empty: { icon: '＋', label: '空槽' },
-  searchlight: { icon: '🔦', label: '探照燈' },
-  thaw: { icon: '🧪', label: '解凍機' },
-  processor: { icon: '⚙', label: '加工機' },
-  turret: { icon: '🎯', label: '手動炮塔' },
-  medbay: { icon: '🩺', label: '醫療床' },
-  storage: { icon: '📦', label: '磁吸倉' },
-  heater: { icon: '🔥', label: '暖爐' },
+const DEVICE_META: Record<InteriorDeviceType, { icon: string; label: string; desc: string; rawCost: number }> = {
+  empty: { icon: '＋', label: '空槽', desc: '可點擊下方設備清單直接於此插槽建造。', rawCost: 0 },
+  searchlight: { icon: '🔦', label: '探照燈', desc: '手動轉向高能光束，照到追獵者即刻凍結（前區 +30%）。', rawCost: 0 },
+  thaw: { icon: '🧪', label: '解凍機', desc: '投入異獸熱核器官，解凍產出熱浪噴火組件（中區 +25%）。', rawCost: 0 },
+  processor: { icon: '⚙', label: '加工機', desc: '將原料加工成彈藥、燃料或氣味遮蔽劑（中區 +25%）。', rawCost: 0 },
+  turret: { icon: '🎯', label: '手動炮塔', desc: '手動瞄準重火力雙聯炮塔，防禦圍城（後區 +35%）。', rawCost: 0 },
+  medbay: { icon: '🩺', label: '醫療床', desc: '在車內大幅加速回復生命值（中區 +30%，需原料×1）。', rawCost: 1 },
+  storage: { icon: '📦', label: '磁吸倉', desc: '自動磁吸周圍掉落物，後區放對範圍 +100%（免費）。', rawCost: 0 },
+  heater: { icon: '🔥', label: '暖爐', desc: '擴大車外暖光安全池，中區全車覆蓋（需原料×2）。', rawCost: 2 },
 };
 
 const ZONE_LABEL: Record<CarriageZone, string> = {
@@ -208,12 +224,12 @@ function attachHoldAction(
 }
 
 export function mountPrototype3D(rootEl: HTMLElement): void {
-  document.title = 'Frost Factory · 裝甲雪國列車 4（?mode=3d）';
+  document.title = 'Frost Factory · 裝甲雪國列車 5（?mode=3d）';
   let cfg: SnowTrainConfig = cloneSnowTrainConfig(DEFAULT_SNOW_TRAIN_CONFIG);
   let paramsOpen = false;
   let routeModalOpen = false;
 
-  // Static pre-baked royalty-free MP3 assets (ZERO runtime Web Audio API synthesis!)
+  // Static pre-baked royalty-free audio assets (ZERO runtime Web Audio API synthesis!)
   const iceCrackAudio = new Audio('/audio/ice-crack.mp3');
   iceCrackAudio.preload = 'auto';
   iceCrackAudio.volume = 0.72;
@@ -222,11 +238,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   iceMeltAudio.preload = 'auto';
   iceMeltAudio.volume = 0.78;
 
+  const hitImpactAudio = new Audio('/audio/hit-impact.wav');
+  hitImpactAudio.preload = 'auto';
+  hitImpactAudio.volume = 0.62;
+
   rootEl.innerHTML = `
     <div id="p3d-root" class="p3d-root"
       data-fps="0" data-objects="0" data-ammo="${cfg.magazineSize}"
       data-flashlight="on" data-temp="100" data-frozen="0"
       data-melt="0" data-phase="playing" data-kills="0" data-hp="${cfg.playerMaxHp}"
+      data-stamina="${cfg.playerMaxStamina}" data-suppressor="off" data-flare="0" data-dodge="0"
+      data-gibs="0" data-decals="0" data-ghost="" data-feed-bubbles="0" data-random-covers="0"
       data-stunned="0" data-heat="22" data-heat-zone="safe" data-siege="0"
       data-flame="false" data-engine="on" data-view="exterior" data-station="none"
       data-moth="0" data-stalker="lurk" data-wolves-flee="0" data-scent="0"
@@ -239,58 +261,59 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       <!-- 3A Diegetic Frost Border (Body Temperature = Screen Border Frosting!) -->
       <div id="p3d-frost-border" class="p3d-frost-border"></div>
 
-      <!-- 3B Moth Swarm Vision Occlusion Overlay (0 damage, scatters when light OFF!) -->
-      <div id="p3d-moth-veil" class="p3d-moth-veil">
-        <svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-          <g class="p3d-moth-cluster" fill="#0f172a" stroke="#cbd5e1" stroke-opacity="0.55" stroke-width="2">
-            <path d="M 520 260 C 460 200, 420 270, 500 300 C 440 310, 470 365, 525 320 C 580 365, 610 310, 550 300 C 630 270, 590 200, 530 260 Z" opacity="0.82"/>
-            <path d="M 740 310 C 675 245, 645 325, 720 350 C 660 360, 695 415, 745 370 C 795 415, 830 360, 770 350 C 845 325, 815 245, 750 310 Z" opacity="0.86"/>
-            <path d="M 630 410 C 570 350, 540 420, 610 445 C 555 455, 585 505, 635 465 C 685 505, 715 455, 660 445 C 730 420, 700 350, 640 410 Z" opacity="0.78"/>
-            <path d="M 410 380 C 365 335, 345 390, 395 408 C 355 418, 380 455, 415 425 C 450 455, 475 418, 435 408 C 485 390, 465 335, 420 380 Z" opacity="0.72"/>
-            <path d="M 865 235 C 820 190, 800 245, 850 265 C 810 275, 835 312, 870 282 C 905 312, 930 275, 890 265 C 940 245, 920 190, 875 235 Z" opacity="0.7"/>
-            <path d="M 615 190 C 575 150, 555 200, 600 218 C 565 225, 585 260, 620 232 C 655 260, 675 225, 640 218 C 685 200, 665 150, 625 190 Z" opacity="0.68"/>
-            <path d="M 330 210 C 295 175, 280 220, 320 235 C 290 245, 305 275, 335 250 C 365 275, 380 245, 350 235 C 390 220, 375 175, 340 210 Z" opacity="0.58"/>
-            <path d="M 920 430 C 885 395, 870 440, 910 455 C 880 465, 895 495, 925 470 C 955 495, 970 465, 940 455 C 980 440, 965 395, 930 430 Z" opacity="0.62"/>
-          </g>
-        </svg>
+      <!-- 5A Floating Hover Tooltip (Icon + Name + 1-Line Function) -->
+      <div id="p3d-tooltip" class="p3d-tooltip hidden" role="tooltip">
+        <div id="p3d-tooltip-title" class="p3d-tooltip-title"></div>
+        <div id="p3d-tooltip-desc" class="p3d-tooltip-desc"></div>
       </div>
 
       <!-- Hit damage flash vignette -->
       <div id="p3d-hit-vignette" class="p3d-hit-vignette"></div>
 
-      <!-- World-projected damage popups & creature icon badges -->
+      <!-- World-projected damage popups, creature alert badges & 5A machine feed prompt bubbles -->
       <div id="p3d-world-fx" class="p3d-world-fx">
         <div id="p3d-alert-beast_west" class="p3d-alert-bubble hidden">!</div>
         <div id="p3d-alert-beast_east" class="p3d-alert-bubble hidden">!</div>
         <div id="p3d-alert-stalker_0" class="p3d-alert-bubble hidden">👁</div>
+        <div id="p3d-alert-wolf_0" class="p3d-alert-bubble hidden">?</div>
+        <div id="p3d-alert-wolf_1" class="p3d-alert-bubble hidden">?</div>
+        <div id="p3d-alert-wolf_2" class="p3d-alert-bubble hidden">?</div>
+        <div id="p3d-feed-thaw" class="p3d-feed-bubble hidden"><span class="p3d-feed-icon">🧬</span><span>可投器官！</span></div>
+        <div id="p3d-feed-processor" class="p3d-feed-bubble hidden"><span class="p3d-feed-icon">⚙</span><span>可投原料！</span></div>
+        <div id="p3d-feed-turret" class="p3d-feed-bubble hidden"><span class="p3d-feed-icon">🔫</span><span>可補炮彈！</span></div>
       </div>
 
-      <!-- 3A Zero-Sentence Icon + Number Top-Left HUD -->
+      <!-- 3A+5A Icon + Number Top-Left HUD (Hover any pill for Tooltip!) -->
       <div class="p3d-top-left">
         <div id="p3d-stats-hud" class="p3d-stats-pill">
-          <span>3D·v4</span>
+          <span>3D·v5</span>
           <span>FPS <strong id="p3d-fps-val">--</strong></span>
           <span>OBJ <strong id="p3d-obj-val">--</strong></span>
           <span>TRI <strong id="p3d-tri-val">--</strong></span>
         </div>
         <div class="p3d-hud-row">
-          <div class="p3d-metric-pill" title="HP">
+          <div class="p3d-metric-pill" data-tip-title="❤ 生命值" data-tip-desc="歸零觸發緊急撤退；回到列車暖光池或醫療床自動回血。">
             <span>❤</span>
             <div class="p3d-mini-bar is-hp"><div id="p3d-hp-fill" style="width:100%"></div></div>
             <span id="p3d-hp-val">${cfg.playerMaxHp}</span>
           </div>
-          <div class="p3d-metric-pill" title="體溫">
+          <div class="p3d-metric-pill" data-tip-title="☀ 體溫值" data-tip-desc="離開光池會降溫並由後往前凍結背包格，回暖光池迅速解凍。">
             <span id="p3d-temp-icon">☀</span>
             <div class="p3d-mini-bar is-temp"><div id="p3d-temp-fill" style="width:100%"></div></div>
             <span id="p3d-temp-val">100</span>
           </div>
-          <div id="p3d-scent-pill" class="p3d-metric-pill" style="display:none;border-color:rgba(45,212,191,0.8);color:#99f6e4;">
+          <div class="p3d-metric-pill" data-tip-title="⚡ 體力條" data-tip-desc="用於空格翻滾（帶無敵幀）與 C／右鍵靜音近戰背刺處決。">
+            <span>⚡</span>
+            <div class="p3d-mini-bar is-stamina"><div id="p3d-stamina-fill" style="width:100%"></div></div>
+            <span id="p3d-stamina-val">${cfg.playerMaxStamina}</span>
+          </div>
+          <div id="p3d-scent-pill" class="p3d-metric-pill" style="display:none;border-color:rgba(45,212,191,0.8);color:#99f6e4;" data-tip-title="💨 氣味遮蔽中" data-tip-desc="持續期間冰原狼會立刻撤離無法近身包抄。">
             <span>💨</span>
             <span id="p3d-scent-val">0s</span>
           </div>
         </div>
         <!-- Compact Thermal Needle Gauge + Tri-Color LED + Engine Cutoff -->
-        <div id="p3d-thermal-pill" class="p3d-thermal-pill">
+        <div id="p3d-thermal-pill" class="p3d-thermal-pill" data-tip-title="🔥 列車熱能池" data-tip-desc="車廂機台運轉越多熱能越高，進入紅區會冒黑煙並引來圍城。">
           <svg class="p3d-gauge-svg" viewBox="0 0 80 46" aria-label="熱能儀表">
             <path d="M 10 40 A 30 30 0 0 1 40 10" fill="none" stroke="#22c55e" stroke-width="6" stroke-linecap="round" />
             <path d="M 40 10 A 30 30 0 0 1 64 22" fill="none" stroke="#f59e0b" stroke-width="6" />
@@ -302,30 +325,32 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           </svg>
           <span id="p3d-heat-led" class="p3d-led is-green"></span>
           <strong id="p3d-heat-val" style="font-size:14px;font-variant-numeric:tabular-nums;">22</strong>
-          <button id="p3d-btn-engine" class="p3d-btn" style="min-height:36px;min-width:44px;padding:0 7px;font-size:12px;" type="button" title="長按 0.5s 或按 K 熄爐"><span>🔥K</span></button>
+          <button id="p3d-btn-engine" class="p3d-btn" style="min-height:36px;min-width:44px;padding:0 7px;font-size:12px;" type="button" data-tip-title="🔥 引擎熄爐 [K]" data-tip-desc="長按 0.5 秒或按 K 關閉引擎快速降溫，防止熱能過載圍城。"><span>🔥K</span></button>
         </div>
       </div>
 
       <!-- Top-Center Storm Clock + Melt Goal + 4C Current Station Pill -->
-      <div id="p3d-storm-banner" class="p3d-storm-banner">
+      <div id="p3d-storm-banner" class="p3d-storm-banner" style="pointer-events:auto;" data-tip-title="⛈ 風暴倒數與融軌目標" data-tip-desc="歸零前需回車或燒燃料延時；集滿 3 份融軌材料即可發車。">
         <span>⛈</span>
         <span id="p3d-storm-time" class="p3d-storm-time">03:00</span>
         <span id="p3d-melt-pill" class="p3d-melt-pill">🔷 0/3</span>
         <span id="p3d-station-pill" class="p3d-station-pill">⛏ 礦業 · 🌌 · Lv1</span>
       </div>
 
-      <!-- 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink, Zero Sentences!) -->
+      <!-- 3A Triple-Encoded Warning Tray (Color + Geometric Shape + Blink) -->
       <div id="p3d-warn-tray" class="p3d-warn-tray"></div>
 
-      <!-- Top-Right Icon Action Bar (>= 44x44px) -->
+      <!-- Top-Right Icon Action Bar (>= 44x44px, with 5A Hover Tooltip + First-Guide Blink!) -->
       <div class="p3d-topbar-right">
-        <button id="p3d-btn-route" class="p3d-btn" type="button" title="驛站路線圖 [M]"><span>🗺 M</span></button>
-        <button id="p3d-btn-view" class="p3d-btn is-accent" type="button" title="進入/離開列車剖面 [E]"><span>🚂 E</span></button>
-        <button id="p3d-btn-flash" class="p3d-btn is-warm" type="button" title="手電筒開關 [F]"><span>🔦 F</span></button>
-        <button id="p3d-btn-burn" class="p3d-btn" type="button" title="燒燃料 +30s [B]"><span>🛢 B</span></button>
-        <button id="p3d-btn-scent" class="p3d-btn" type="button" title="氣味遮蔽驅狼 [V]"><span>💨 V</span></button>
-        <button id="p3d-btn-params" class="p3d-btn" type="button" title="集中參數表"><span>⚙</span></button>
-        <a class="p3d-btn" href="/" title="返回入口"><span>↩</span></a>
+        <button id="p3d-btn-route" class="p3d-btn is-first-guide" type="button" data-tip-title="🗺 驛站路線圖 [M]" data-tip-desc="開啟或關閉遠征分叉路線圖（再按 M 即可關閉）。"><span>🗺 M</span></button>
+        <button id="p3d-btn-view" class="p3d-btn is-accent is-first-guide" type="button" data-tip-title="🚂 車廂剖面 [E]" data-tip-desc="進出放大版車廂室內，檢視插槽建造與投料加工。"><span>🚂 E</span></button>
+        <button id="p3d-btn-flash" class="p3d-btn is-warm is-first-guide" type="button" data-tip-title="🔦 手電筒 [F]" data-tip-desc="開燈照明並凍結追獵者；關燈可散開撲向光束的飛蛾。"><span>🔦 F</span></button>
+        <button id="p3d-btn-flare" class="p3d-btn is-first-guide" type="button" data-tip-title="💡 光誘餌 [G]" data-tip-desc="朝瞄準方向丟出高熱照明彈，立即引開纏繞光束的飛蛾群。"><span>💡 G</span></button>
+        <button id="p3d-btn-suppressor" class="p3d-btn is-first-guide" type="button" data-tip-title="🔇 消音器 [T]" data-tip-desc="裝卸步槍消音器，將開火聲波警戒半徑由 16.5m 縮減至 7.2m。"><span>🔊 T</span></button>
+        <button id="p3d-btn-burn" class="p3d-btn" type="button" data-tip-title="🛢 燃燒燃料 [B]" data-tip-desc="消耗 1 桶燃料立即延後風暴倒數 +30 秒。"><span>🛢 B</span></button>
+        <button id="p3d-btn-scent" class="p3d-btn" type="button" data-tip-title="💨 氣味遮蔽 [V]" data-tip-desc="施放遮蔽霧氣，立刻驅散所有包抄側翼的冰原狼。"><span>💨 V</span></button>
+        <button id="p3d-btn-params" class="p3d-btn" type="button" data-tip-title="⚙ 參數表" data-tip-desc="即時調整震屏開關、炮塔死區、光池、飛蛾與難度參數。"><span>⚙</span></button>
+        <a class="p3d-btn" href="/" data-tip-title="↩ 返回入口" data-tip-desc="離開 3D 裝甲雪國列車原型並返回模式入口頁。"><span>↩</span></a>
       </div>
 
       <!-- Contextual Key Hint Chip (Auto-hides after 3 proficient uses!) -->
@@ -333,7 +358,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         <kbd id="p3d-prompt-key">E</kbd><span id="p3d-prompt-text">📦</span>
       </button>
 
-      <!-- 3C+4B Interior Dollhouse Cutaway Dock (5 Slots + SVG Progress Ring + Tri-Color LED + 0.5s Hold!) -->
+      <!-- 3C+4B+5A Interior Dollhouse Cutaway Dock -->
       <div id="p3d-interior-dock" class="p3d-interior-dock hidden" role="region" aria-label="車廂插槽面板">
         <div class="p3d-dock-head">
           <div style="display:flex;align-items:center;gap:6px;">
@@ -342,7 +367,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <span id="p3d-dock-hull" style="color:#94a3b8;font-size:11px;">🛡 100%</span>
-            <button id="p3d-btn-exit-train" class="p3d-btn" style="min-height:36px;padding:0 8px;" type="button"><span>🚪 下車</span></button>
+            <button id="p3d-btn-exit-train" class="p3d-btn" style="min-height:36px;padding:0 8px;" type="button" data-tip-title="🚪 離開車廂" data-tip-desc="回到列車外月台暖光池繼續搜刮與戰鬥。"><span>🚪 下車</span></button>
           </div>
         </div>
         <div id="p3d-zone-tabs" class="p3d-zone-tabs"></div>
@@ -355,7 +380,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       </div>
 
       <!-- Bottom-Right Weapon / Manual Station Ammo Box -->
-      <div id="p3d-ammo-box" class="p3d-ammo-box">
+      <div id="p3d-ammo-box" class="p3d-ammo-box" data-tip-title="🔫 武器與彈藥" data-tip-desc="左鍵射擊、R 換彈、C／右鍵靜音近戰背刺、空格翻滾閃避。">
         <span id="p3d-weapon-icon">🔫</span>
         <strong id="p3d-ammo-mag">${cfg.magazineSize}</strong>
         <span id="p3d-ammo-res-wrap">/ <span id="p3d-ammo-res">${cfg.startingReserveAmmo}</span></span>
@@ -436,7 +461,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const p3dRoot = rootEl.querySelector<HTMLDivElement>('#p3d-root')!;
   const canvasHost = rootEl.querySelector<HTMLDivElement>('#p3d-canvas-host')!;
   const frostBorderEl = rootEl.querySelector<HTMLDivElement>('#p3d-frost-border')!;
-  const mothVeilEl = rootEl.querySelector<HTMLDivElement>('#p3d-moth-veil')!;
+  const tooltipEl = rootEl.querySelector<HTMLDivElement>('#p3d-tooltip')!;
+  const tooltipTitleEl = rootEl.querySelector<HTMLDivElement>('#p3d-tooltip-title')!;
+  const tooltipDescEl = rootEl.querySelector<HTMLDivElement>('#p3d-tooltip-desc')!;
   const hitVignetteEl = rootEl.querySelector<HTMLDivElement>('#p3d-hit-vignette')!;
   const worldFxEl = rootEl.querySelector<HTMLDivElement>('#p3d-world-fx')!;
   const statsHudEl = rootEl.querySelector<HTMLDivElement>('#p3d-stats-hud')!;
@@ -448,6 +475,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const tempIconEl = rootEl.querySelector<HTMLElement>('#p3d-temp-icon')!;
   const tempFillEl = rootEl.querySelector<HTMLDivElement>('#p3d-temp-fill')!;
   const tempValEl = rootEl.querySelector<HTMLElement>('#p3d-temp-val')!;
+  const staminaFillEl = rootEl.querySelector<HTMLDivElement>('#p3d-stamina-fill')!;
+  const staminaValEl = rootEl.querySelector<HTMLElement>('#p3d-stamina-val')!;
   const scentPillEl = rootEl.querySelector<HTMLDivElement>('#p3d-scent-pill')!;
   const scentValEl = rootEl.querySelector<HTMLElement>('#p3d-scent-val')!;
   const thermalPillEl = rootEl.querySelector<HTMLDivElement>('#p3d-thermal-pill')!;
@@ -463,6 +492,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const btnRoute = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-route')!;
   const btnView = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-view')!;
   const btnFlash = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-flash')!;
+  const btnFlare = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-flare')!;
+  const btnSuppressor = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-suppressor')!;
   const btnBurn = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-burn')!;
   const btnScent = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-scent')!;
   const btnParams = rootEl.querySelector<HTMLButtonElement>('#p3d-btn-params')!;
@@ -511,6 +542,15 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     beast_west: rootEl.querySelector<HTMLDivElement>('#p3d-alert-beast_west')!,
     beast_east: rootEl.querySelector<HTMLDivElement>('#p3d-alert-beast_east')!,
     stalker_0: rootEl.querySelector<HTMLDivElement>('#p3d-alert-stalker_0')!,
+    wolf_0: rootEl.querySelector<HTMLDivElement>('#p3d-alert-wolf_0')!,
+    wolf_1: rootEl.querySelector<HTMLDivElement>('#p3d-alert-wolf_1')!,
+    wolf_2: rootEl.querySelector<HTMLDivElement>('#p3d-alert-wolf_2')!,
+  };
+
+  const feedBubbleEls = {
+    thaw: rootEl.querySelector<HTMLDivElement>('#p3d-feed-thaw')!,
+    processor: rootEl.querySelector<HTMLDivElement>('#p3d-feed-processor')!,
+    turret: rootEl.querySelector<HTMLDivElement>('#p3d-feed-turret')!,
   };
 
   // =========================================================================
@@ -851,8 +891,76 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     tr.life = tr.maxLife;
   };
 
+  // 5B Pre-Allocated Sound Wave Rings, Gib Chunks, Blood Decals & Melee Arc (ZERO runtime allocations!)
+  const soundRingPool: SoundRingVisual[] = [];
+  const soundRingGeo = new THREE.RingGeometry(0.84, 1.0, 32);
+  for (let i = 0; i < 10; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(soundRingGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.05;
+    mesh.visible = false;
+    scene.add(mesh);
+    soundRingPool.push({ mesh, mat, life: 0, maxLife: 0.55, maxRadius: 8 });
+  }
+  let soundRingCursor = 0;
+
+  const gibPool: ParticleVisual[] = [];
+  const gibGeo = new THREE.DodecahedronGeometry(0.18, 0);
+  const gibMat = new THREE.MeshStandardMaterial({
+    color: 0x7f1d1d,
+    emissive: new THREE.Color(0x450a0a),
+    emissiveIntensity: 0.45,
+    roughness: 0.55,
+  });
+  for (let i = 0; i < cfg.gibPoolMax; i++) {
+    const mesh = new THREE.Mesh(gibGeo, gibMat);
+    mesh.visible = false;
+    scene.add(mesh);
+    gibPool.push({ mesh, vx: 0, vy: 0, vz: 0, rotSpd: 0, life: 0, maxLife: 1.4, scaleStart: 1, scaleEnd: 0.72, gravity: 15 });
+  }
+  let gibCursor = 0;
+
+  const decalPool: THREE.Mesh[] = [];
+  const decalGeo = new THREE.CircleGeometry(0.55, 12);
+  const decalMat = new THREE.MeshBasicMaterial({
+    color: 0x6b0f1a,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  for (let i = 0; i < cfg.bloodDecalPoolMax; i++) {
+    const mesh = new THREE.Mesh(decalGeo, decalMat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.025;
+    mesh.visible = false;
+    scene.add(mesh);
+    decalPool.push(mesh);
+  }
+  let decalCursor = 0;
+  let activeDecalCount = 0;
+
+  const meleeSlashMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.75,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const meleeSlashMesh = new THREE.Mesh(new THREE.RingGeometry(0.6, 2.35, 18, 1, -Math.PI * 0.4, Math.PI * 0.8), meleeSlashMat);
+  meleeSlashMesh.rotation.x = -Math.PI / 2;
+  meleeSlashMesh.position.set(0, 0.92, 0.2);
+  meleeSlashMesh.visible = false;
+  playerGroup.add(meleeSlashMesh);
+
   // =========================================================================
-  // Core Game State (3A + 3B + 3C + 4A + 4B + 4C)
+  // Core Game State (3A + 3B + 3C + 4A + 4B + 4C + 5A + 5B)
   // =========================================================================
   let phase: RunPhase = 'playing';
   let viewMode: ViewMode = 'exterior';
@@ -880,6 +988,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let hitVignetteTimer = 0;
   let spawnGraceSec = 1.5;
   let frontHullIntegrity = 100;
+
+  // 5A & 5B Stamina, Dodge Roll, Melee, Suppressor, Light Flare Decoy, Ghost Preview
+  let stamina = cfg.playerMaxStamina;
+  let dodgeTimer = 0;
+  let dodgeIFrameTimer = 0;
+  let dodgeCooldown = 0;
+  let dodgeDirX = 0;
+  let dodgeDirZ = 1;
+  let meleeCooldown = 0;
+  let meleeFlashTimer = 0;
+  let suppressorOn = false;
+  let flareTimer = 0;
+  let flareX = 0;
+  let flareZ = 0;
+  let footstepRingTimer = 0;
+  let previewGhostDevice: Exclude<InteriorDeviceType, 'empty'> | null = null;
 
   // Player Weapon & Tactile Recoil
   let ammoInMag = cfg.magazineSize;
@@ -942,11 +1066,134 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let hasFreshAimSinceReset = false;
   const aimPoint = new THREE.Vector3(spawnX, 0, spawnZ - 3);
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const interiorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -world.interiorBounds.floorY);
   const raycaster = new THREE.Raycaster();
   let playerYaw = Math.PI * 0.85; // Faces locomotive away from south monsters!
 
   const damagePopups: DamagePopup[] = [];
   const tempVec3 = new THREE.Vector3();
+
+  // =========================================================================
+  // 5A Hover Tooltip & First-Guide Delegation
+  // =========================================================================
+  const positionTooltip = (clientX: number, clientY: number) => {
+    const pad = 14;
+    const w = tooltipEl.offsetWidth || 220;
+    const h = tooltipEl.offsetHeight || 54;
+    const left = clientX + pad + w > window.innerWidth ? Math.max(8, clientX - w - pad) : clientX + pad;
+    const top = clientY + pad + h > window.innerHeight ? Math.max(8, clientY - h - pad) : clientY + pad;
+    tooltipEl.style.left = `${left}px`;
+    tooltipEl.style.top = `${top}px`;
+  };
+
+  p3dRoot.addEventListener('pointerover', (e) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip-title]');
+    if (!target) return;
+    if (target.classList.contains('is-first-guide')) target.classList.remove('is-first-guide');
+    tooltipTitleEl.textContent = target.dataset.tipTitle ?? '';
+    tooltipDescEl.textContent = target.dataset.tipDesc ?? '';
+    tooltipEl.classList.remove('hidden');
+    positionTooltip(e.clientX, e.clientY);
+  });
+
+  p3dRoot.addEventListener('pointermove', (e) => {
+    if (tooltipEl.classList.contains('hidden')) return;
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip-title]');
+    if (!target) {
+      tooltipEl.classList.add('hidden');
+      return;
+    }
+    positionTooltip(e.clientX, e.clientY);
+  });
+
+  p3dRoot.addEventListener('pointerout', (e) => {
+    const related = (e.relatedTarget as HTMLElement | null)?.closest<HTMLElement>('[data-tip-title]');
+    if (!related) tooltipEl.classList.add('hidden');
+  });
+
+  // =========================================================================
+  // 5B Visual Sound Wave Rings & Two-Stage Enemy Alert (? -> !) + Capped Gibs/Decals
+  // =========================================================================
+  const emitSoundWave = (wx: number, wz: number, radius: number, colorHex = 0xfbbf24) => {
+    const sr = soundRingPool[soundRingCursor];
+    soundRingCursor = (soundRingCursor + 1) % soundRingPool.length;
+    sr.mesh.position.set(wx, 0.05, wz);
+    sr.mesh.scale.setScalar(0.35);
+    sr.mat.color.setHex(colorHex);
+    sr.mat.opacity = 0.78;
+    sr.mesh.visible = true;
+    sr.maxRadius = radius;
+    sr.maxLife = Math.min(0.75, 0.28 + radius * 0.025);
+    sr.life = sr.maxLife;
+
+    // Two-stage acoustic alert across Beasts, Wolves & Stalker!
+    for (const b of world.beasts) {
+      if (b.state === 'dead') continue;
+      const dist = Math.hypot(b.x - wx, b.z - wz);
+      const nextStage = evaluateSoundAlert(b.alertStage, dist, radius);
+      if (nextStage !== b.alertStage) {
+        b.alertStage = nextStage;
+        b.suspiciousX = wx;
+        b.suspiciousZ = wz;
+        if (nextStage === 'hostile' && b.state === 'dormant') {
+          b.state = 'chase';
+          playAudioAsset(iceCrackAudio);
+        }
+      } else if (nextStage === 'suspicious' && dist <= radius) {
+        b.suspiciousX = wx;
+        b.suspiciousZ = wz;
+      }
+    }
+    for (const w of world.wolves) {
+      if (w.state === 'dead') continue;
+      const dist = Math.hypot(w.x - wx, w.z - wz);
+      const nextStage = evaluateSoundAlert(w.alertStage, dist, radius);
+      if (nextStage !== w.alertStage) {
+        w.alertStage = nextStage;
+        w.suspiciousX = wx;
+        w.suspiciousZ = wz;
+      }
+    }
+    if (world.stalker.state !== 'dead') {
+      const dist = Math.hypot(world.stalker.x - wx, world.stalker.z - wz);
+      const nextStage = evaluateSoundAlert(world.stalker.alertStage, dist, radius);
+      if (nextStage !== world.stalker.alertStage) {
+        world.stalker.alertStage = nextStage;
+        world.stalker.suspiciousX = wx;
+        world.stalker.suspiciousZ = wz;
+      }
+    }
+  };
+
+  const spawnGibsAndDecal = (wx: number, wy: number, wz: number, count: number, dropDecal = true) => {
+    for (let i = 0; i < count; i++) {
+      const g = gibPool[gibCursor];
+      gibCursor = (gibCursor + 1) % gibPool.length;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.4 + Math.random() * 4.2;
+      g.mesh.position.set(wx, Math.max(0.3, wy), wz);
+      g.mesh.scale.setScalar(0.75 + Math.random() * 0.65);
+      g.mesh.visible = true;
+      g.vx = Math.cos(ang) * spd;
+      g.vy = 2.6 + Math.random() * 3.4;
+      g.vz = Math.sin(ang) * spd;
+      g.rotSpd = 8 + Math.random() * 8;
+      g.maxLife = 1.15 + Math.random() * 0.45;
+      g.life = g.maxLife;
+      g.scaleStart = g.mesh.scale.x;
+      g.scaleEnd = 0.55;
+      g.gravity = 15.5;
+    }
+    if (dropDecal && decalPool.length > 0) {
+      const d = decalPool[decalCursor];
+      decalCursor = (decalCursor + 1) % decalPool.length;
+      if (!d.visible) activeDecalCount++;
+      d.position.set(wx + (Math.random() - 0.5) * 0.4, 0.025, wz + (Math.random() - 0.5) * 0.4);
+      d.scale.setScalar(0.65 + Math.random() * 0.75);
+      d.visible = true;
+      p3dRoot.dataset.decals = String(activeDecalCount);
+    }
+  };
 
   // =========================================================================
   // Helpers: Slot & Zone Queries
@@ -1041,20 +1288,48 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     const showEnlargedInterior = viewMode === 'interior' && mannedStation === 'none' && phase === 'playing';
     world.trainExteriorGroup.visible = !showEnlargedInterior;
     world.trainInteriorGroup.visible = showEnlargedInterior;
+    if (!showEnlargedInterior) {
+      feedBubbleEls.thaw.classList.add('hidden');
+      feedBubbleEls.processor.classList.add('hidden');
+      feedBubbleEls.turret.classList.add('hidden');
+    }
   };
 
   // =========================================================================
-  // 3C + 4B Cutaway Enlarged Interior Mode & Manual Stations
+  // 3C + 4B + 5A Cutaway Enlarged Interior Mode, Ghost Preview & Manual Stations
   // =========================================================================
+  const clearAllSlotGhosts = () => {
+    previewGhostDevice = null;
+    p3dRoot.dataset.ghost = '';
+    for (const s of world.interiorSlots) {
+      for (const k of Object.keys(s.ghostGroups) as Array<Exclude<InteriorDeviceType, 'empty'>>) {
+        s.ghostGroups[k].visible = false;
+      }
+    }
+  };
+
+  const setSlotGhostPreview = (slotId: string, dev: Exclude<InteriorDeviceType, 'empty'> | null) => {
+    clearAllSlotGhosts();
+    if (!dev || viewMode !== 'interior') return;
+    const slot = getSlotById(slotId);
+    if (slot.ghostGroups[dev]) {
+      slot.ghostGroups[dev].visible = true;
+      previewGhostDevice = dev;
+      p3dRoot.dataset.ghost = `${slot.id}:${dev}`;
+    }
+  };
+
   const applySlot3DVisuals = (slot: InteriorSlot3D) => {
     const devKeys = Object.keys(slot.modelGroups) as Array<Exclude<InteriorDeviceType, 'empty'>>;
     for (const k of devKeys) {
       slot.modelGroups[k].visible = slot.device === k;
+      slot.ghostGroups[k].visible = false;
     }
+    slot.emptyHighlightMesh.visible = slot.device === 'empty';
     const ev = evaluateDeviceZone(slot.device, slot.zone);
     if (slot.device === 'empty') {
-      slot.ledMat.color.setHex(0x64748b);
-      slot.ledMat.emissive.setHex(0x475569);
+      slot.ledMat.color.setHex(0x38bdf8);
+      slot.ledMat.emissive.setHex(0x0ea5e9);
     } else if (ev.matched) {
       slot.ledMat.color.setHex(0x22c55e);
       slot.ledMat.emissive.setHex(0x16a34a);
@@ -1066,7 +1341,14 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
   const setSlotDevice = (slotId: string, newDev: InteriorDeviceType) => {
     const slot = getSlotById(slotId);
-    // Keep unique active stations cleanly: if installing a non-empty device already on another slot, move it!
+    // 5A #9 Check raw material cost if building a new costed device not already installed elsewhere
+    const cost = DEVICE_META[newDev].rawCost;
+    const alreadyOwnedElsewhere = newDev !== 'empty' && world.interiorSlots.some((o) => o.device === newDev);
+    if (cost > 0 && !alreadyOwnedElsewhere) {
+      if (countUsableItem('raw') < cost) return;
+      for (let i = 0; i < cost; i++) consumeUsableItem('raw');
+      lastBackpackSig = '';
+    }
     if (newDev !== 'empty') {
       for (const other of world.interiorSlots) {
         if (other.id !== slot.id && other.device === newDev) {
@@ -1076,6 +1358,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
     }
     slot.device = newDev;
+    clearAllSlotGhosts();
     applySlot3DVisuals(slot);
     if (mannedStation === 'turret' && !getSlotWithDevice('turret')) mannedStation = 'none';
     if (mannedStation === 'searchlight' && !getSlotWithDevice('searchlight')) mannedStation = 'none';
@@ -1107,6 +1390,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     viewMode = 'exterior';
     mannedStation = 'none';
     mouseDown = false;
+    clearAllSlotGhosts();
     syncTrainVisualMode();
     world.searchlightSpot.intensity = 0;
     playerGroup.position.set(world.boardingPoint.x, 0, world.boardingPoint.z + 0.65);
@@ -1144,7 +1428,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   // =========================================================================
-  // Gameplay Actions (Backpack, Processing, Launch, Thermal, Combat)
+  // Gameplay Actions (Backpack, Processing, Launch, Thermal, Combat, 5A/5B)
   // =========================================================================
   const toggleFlashlight = () => {
     if (phase !== 'playing') return;
@@ -1153,6 +1437,160 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     btnFlash.classList.toggle('is-warm', flashlightOn);
     btnFlash.innerHTML = flashlightOn ? '<span>🔦 F</span>' : '<span>🌑 F</span>';
     p3dRoot.dataset.flashlight = flashlightOn ? 'on' : 'off';
+  };
+
+  /** 5A #6 Toss Light Flare Decoy [G] to immediately pull beam-swarming moths away! */
+  const tossFlareDecoy = () => {
+    if (phase !== 'playing' || viewMode !== 'exterior') return;
+    const rawX = playerGroup.position.x + Math.sin(playerYaw) * 5.2;
+    const rawZ = playerGroup.position.z + Math.cos(playerYaw) * 5.2;
+    const clamped = resolveCircleCollidersXZ(rawX, rawZ, 0.35, world.colliders, world.bounds);
+    flareX = clamped.x;
+    flareZ = clamped.z;
+    flareTimer = cfg.flareDecoyDurationSec;
+    world.flareDecoyGroup.position.set(flareX, 0, flareZ);
+    world.flareDecoyGroup.visible = true;
+    btnFlare.classList.add('is-warm');
+    p3dRoot.dataset.flare = String(Math.ceil(flareTimer));
+    spawnSparks(flareX, 0.4, flareZ, 8);
+    spawnDamagePopup('💡 光誘餌', flareX, 1.25, flareZ, 'normal');
+  };
+
+  /** 5B Toggle Rifle Suppressor [T] — shrinks gunshot sound alert radius from 16.5m to 7.2m! */
+  const toggleSuppressor = () => {
+    if (phase !== 'playing') return;
+    suppressorOn = !suppressorOn;
+    btnSuppressor.classList.toggle('is-accent', suppressorOn);
+    btnSuppressor.innerHTML = suppressorOn ? '<span>🔇 T</span>' : '<span>🔊 T</span>';
+    p3dRoot.dataset.suppressor = suppressorOn ? 'on' : 'off';
+    spawnDamagePopup(suppressorOn ? '🔇 消音 ON' : '🔊 消音 OFF', playerGroup.position.x, 1.9, playerGroup.position.z, 'normal');
+  };
+
+  /** 5B Dodge Roll [Space] — Stamina cost + Cooldown + Short Invulnerability Frames! */
+  const triggerDodgeRoll = () => {
+    if (phase !== 'playing' || viewMode !== 'exterior' || mannedStation !== 'none') return;
+    if (dodgeTimer > 0 || dodgeCooldown > 0 || stamina < cfg.dodgeCost) return;
+    stamina = Math.max(0, stamina - cfg.dodgeCost);
+    dodgeTimer = cfg.dodgeDurationSec;
+    dodgeIFrameTimer = cfg.dodgeIFrameSec;
+    dodgeCooldown = cfg.dodgeCooldownSec;
+
+    let dx = 0;
+    let dz = 0;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) { dx -= 1; dz -= 1; }
+    if (keys.has('KeyS') || keys.has('ArrowDown')) { dx += 1; dz += 1; }
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) { dx -= 1; dz += 1; }
+    if (keys.has('KeyD') || keys.has('ArrowRight')) { dx += 1; dz -= 1; }
+    const len = Math.hypot(dx, dz);
+    if (len > 0.01) {
+      dodgeDirX = dx / len;
+      dodgeDirZ = dz / len;
+    } else {
+      dodgeDirX = Math.sin(playerYaw);
+      dodgeDirZ = Math.cos(playerYaw);
+    }
+    emitSoundWave(playerGroup.position.x, playerGroup.position.z, cfg.footstepSoundRadius * 0.9, 0x38bdf8);
+    spawnDamagePopup('⚡ 翻滾', playerGroup.position.x, 1.75, playerGroup.position.z, 'normal');
+  };
+
+  /** 5B Silent Melee & Backstab Execution [C / Right-Click] — Stamina cost + Stagger + Backstab 2.8x! */
+  const performMeleeAttack = () => {
+    if (phase !== 'playing' || viewMode !== 'exterior' || mannedStation !== 'none') return;
+    if (meleeCooldown > 0 || stamina < cfg.meleeCost) return;
+    stamina = Math.max(0, stamina - cfg.meleeCost);
+    meleeCooldown = cfg.meleeCooldownSec;
+    meleeFlashTimer = 0.14;
+    meleeSlashMesh.visible = true;
+
+    const px = playerGroup.position.x;
+    const pz = playerGroup.position.z;
+    // Ultra-quiet melee ring (1.8m) — does not alert distant enemies!
+    emitSoundWave(px, pz, cfg.meleeSoundRadius, 0x7dd3fc);
+
+    let landedAny = false;
+
+    for (const b of world.beasts) {
+      if (b.state === 'dead') continue;
+      const res = evaluateMeleeHit(px, pz, playerYaw, b.x, b.z, b.yaw, cfg.meleeRange + b.radius * 0.5, cfg.meleeDamage, cfg.meleeBackstabMul);
+      if (!res.hit) continue;
+      landedAny = true;
+      b.hp -= res.damage;
+      b.hitFlashSec = 0.16;
+      b.staggerTimer = cfg.hitStaggerSec * 1.6;
+      b.alertStage = 'hostile';
+      if (b.state === 'dormant') b.state = 'chase';
+      spawnSparks(b.x, 1.0, b.z, 8);
+      spawnGibsAndDecal(b.x, 0.9, b.z, res.isBackstab ? 6 : 3, true);
+      spawnDamagePopup(res.isBackstab ? `🗡 背刺 -${res.damage}` : `🔪 -${res.damage}`, b.x, 2.0, b.z, 'weakspot');
+      if (b.hp <= 0) handleBeastKilled(b);
+    }
+    for (const w of world.wolves) {
+      if (w.state === 'dead') continue;
+      const res = evaluateMeleeHit(px, pz, playerYaw, w.x, w.z, w.yaw, cfg.meleeRange + w.radius * 0.4, cfg.meleeDamage, cfg.meleeBackstabMul);
+      if (!res.hit) continue;
+      landedAny = true;
+      w.hp -= res.damage;
+      w.hitFlashSec = 0.16;
+      w.staggerTimer = cfg.hitStaggerSec * 1.6;
+      w.alertStage = 'hostile';
+      spawnSparks(w.x, 0.7, w.z, 6);
+      spawnGibsAndDecal(w.x, 0.65, w.z, res.isBackstab ? 5 : 3, true);
+      spawnDamagePopup(res.isBackstab ? `🗡 背刺 -${res.damage}` : `🔪 -${res.damage}`, w.x, 1.4, w.z, 'weakspot');
+      if (w.hp <= 0) {
+        w.state = 'dead';
+        w.group.visible = false;
+        alertEls[w.id]?.classList.add('hidden');
+        totalKills++;
+        p3dRoot.dataset.kills = String(totalKills);
+        spawnIceBurst(w.x, 0.6, w.z, 10, 4.5);
+      }
+    }
+    if (world.stalker.state !== 'dead') {
+      const s = world.stalker;
+      const res = evaluateMeleeHit(px, pz, playerYaw, s.x, s.z, s.yaw, cfg.meleeRange + s.radius * 0.4, cfg.meleeDamage, cfg.meleeBackstabMul);
+      if (res.hit) {
+        landedAny = true;
+        s.hp -= res.damage;
+        s.hitFlashSec = 0.16;
+        s.staggerTimer = cfg.hitStaggerSec * 1.6;
+        s.alertStage = 'hostile';
+        spawnSparks(s.x, 1.4, s.z, 8);
+        spawnGibsAndDecal(s.x, 1.3, s.z, res.isBackstab ? 6 : 3, true);
+        spawnDamagePopup(res.isBackstab ? `🗡 背刺 -${res.damage}` : `🔪 -${res.damage}`, s.x, 2.3, s.z, 'weakspot');
+        if (s.hp <= 0) {
+          s.state = 'dead';
+          s.group.visible = false;
+          alertEls.stalker_0.classList.add('hidden');
+          totalKills++;
+          p3dRoot.dataset.kills = String(totalKills);
+          spawnIceBurst(s.x, 1.3, s.z, 22, 6.2);
+        }
+      }
+    }
+    for (const sw of world.swarmers) {
+      if (!sw.active) continue;
+      const res = evaluateMeleeHit(px, pz, playerYaw, sw.x, sw.z, sw.yaw, cfg.meleeRange + sw.radius * 0.4, cfg.meleeDamage, cfg.meleeBackstabMul);
+      if (!res.hit) continue;
+      landedAny = true;
+      sw.hp -= res.damage;
+      sw.hitFlashSec = 0.14;
+      sw.staggerTimer = cfg.hitStaggerSec * 1.5;
+      spawnSparks(sw.x, 0.7, sw.z, 5);
+      spawnGibsAndDecal(sw.x, 0.6, sw.z, 3, true);
+      spawnDamagePopup(res.isBackstab ? `🗡 背刺 -${res.damage}` : `🔪 -${res.damage}`, sw.x, 1.3, sw.z, 'weakspot');
+      if (sw.hp <= 0) {
+        sw.active = false;
+        sw.group.visible = false;
+        totalKills++;
+        p3dRoot.dataset.kills = String(totalKills);
+        spawnIceBurst(sw.x, 0.7, sw.z, 10, 4.5);
+      }
+    }
+
+    if (landedAny) {
+      playAudioAsset(hitImpactAudio);
+      if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.08);
+    }
   };
 
   const burnFuelToExtend = () => {
@@ -1300,7 +1738,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     p3dRoot.dataset.ruinedNodes = String(ruinedCount);
   };
 
-  /** Applies the current route node's industry crates, enemy roster, weather & mutation WITHOUT wiping train builds/tech! */
+  /** Applies the current route node's industry crates, enemy roster, weather, 5B random covers & mutation WITHOUT wiping train builds/tech! */
   const applyCurrentStationToWorld = (isArrivalFromPrevious: boolean) => {
     const cur = getCurrentNode(expeditionMap);
     activeEnemyProfile = buildStationEnemyProfile(cur);
@@ -1311,6 +1749,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     (scene.fog as THREE.FogExp2).color.setHex(wMeta.fogHex);
     (scene.fog as THREE.FogExp2).density = cfg.fogDensity * wMeta.fogMul;
 
+    // 5B Activate 30-50% Randomized Covers deterministically per station seed (Fixed POIs + zero dead ends!)
+    const activeCoverIdxs = new Set(selectRandomizedCoverIndices(world.randomCovers.length, expeditionSeed + cur.depth * 97 + cur.laneIndex * 13));
+    world.colliders.length = 0;
+    for (const c of world.baseColliders) world.colliders.push(c);
+    let activeCoverCount = 0;
+    for (let i = 0; i < world.randomCovers.length; i++) {
+      const rc = world.randomCovers[i];
+      rc.active = activeCoverIdxs.has(i);
+      rc.group.visible = rc.active;
+      if (rc.active) {
+        world.colliders.push(rc.collider);
+        activeCoverCount++;
+      }
+    }
+    p3dRoot.dataset.randomCovers = String(activeCoverCount);
+
     // Station arrival perks (permanent tech preserved!)
     if (isArrivalFromPrevious) {
       if (cur.industry === 'processing') {
@@ -1318,7 +1772,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       } else if (cur.industry === 'agri') {
         addItemToBackpack('scent');
       }
-      // Consume 3 melt materials used to break ice if present
       for (let m = 0; m < cfg.meltMaterialsRequired; m++) consumeUsableItem('melt');
     }
 
@@ -1329,6 +1782,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     emergencyRetreatPending = false;
     pendingNextNodeId = null;
     playerHp = cfg.playerMaxHp;
+    stamina = cfg.playerMaxStamina;
+    dodgeTimer = 0;
+    dodgeIFrameTimer = 0;
+    dodgeCooldown = 0;
+    meleeCooldown = 0;
+    meleeFlashTimer = 0;
+    meleeSlashMesh.visible = false;
+    flareTimer = 0;
+    world.flareDecoyGroup.visible = false;
+    btnFlare.classList.remove('is-warm');
+    p3dRoot.dataset.flare = '0';
     bodyTemp = 100;
     frozenSlotsCount = 0;
     stormTimer = cfg.stormDurationSec;
@@ -1345,6 +1809,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     interiorDockEl.classList.add('hidden');
     routeModalEl.classList.add('hidden');
     routeModalOpen = false;
+    clearAllSlotGhosts();
     p3dRoot.dataset.routeOpen = 'false';
     p3dRoot.dataset.phase = 'playing';
     p3dRoot.dataset.view = 'exterior';
@@ -1394,6 +1859,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       b.hitFlashSec = 0;
       b.chargeHitPlayer = false;
       b.lastStunObstacle = null;
+      b.alertStage = 'unaware';
+      b.suspiciousX = b.spawnX;
+      b.suspiciousZ = b.spawnZ;
+      b.staggerTimer = 0;
+      b.evadeTimer = 0;
+      b.stuckTimer = 0;
+      b.shockCooldown = 0;
       b.group.visible = active;
       b.group.position.set(b.x, 0, b.z);
       b.group.rotation.y = b.yaw;
@@ -1411,8 +1883,15 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       w.state = active ? 'prowl' : 'dead';
       w.attackCooldown = 0;
       w.hitFlashSec = 0;
+      w.alertStage = 'unaware';
+      w.suspiciousX = w.spawnX;
+      w.suspiciousZ = w.spawnZ;
+      w.staggerTimer = 0;
+      w.evadeTimer = 0;
+      w.stuckTimer = 0;
       w.group.visible = active;
       w.group.position.set(w.x, 0, w.z);
+      alertEls[w.id]?.classList.add('hidden');
     }
 
     world.stalker.x = world.stalker.spawnX;
@@ -1425,12 +1904,19 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     world.stalker.attackCooldown = 0;
     world.stalker.warnPlayed = false;
     world.stalker.hitFlashSec = 0;
+    world.stalker.alertStage = 'unaware';
+    world.stalker.suspiciousX = world.stalker.spawnX;
+    world.stalker.suspiciousZ = world.stalker.spawnZ;
+    world.stalker.staggerTimer = 0;
+    world.stalker.stuckTimer = 0;
     world.stalker.group.visible = activeEnemyProfile.stalkerActive;
     world.stalker.group.position.set(world.stalker.x, 0, world.stalker.z);
     alertEls.stalker_0.classList.add('hidden');
 
     for (const sw of world.swarmers) {
       sw.active = false;
+      sw.staggerTimer = 0;
+      sw.stuckTimer = 0;
       sw.group.visible = false;
     }
     for (const d of world.organDrops) {
@@ -1708,10 +2194,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   const damagePlayer = (amount: number) => {
-    if (phase !== 'playing' || viewMode === 'interior' || spawnGraceSec > 0) return;
+    if (phase !== 'playing' || viewMode === 'interior' || spawnGraceSec > 0 || dodgeIFrameTimer > 0) return;
     playerHp = Math.max(0, playerHp - amount);
     hitVignetteTimer = 0.34;
     hitVignetteEl.classList.add('is-hit');
+    if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.11);
     p3dRoot.dataset.hp = String(Math.round(playerHp));
     if (playerHp <= 0) {
       triggerSettlement('dead');
@@ -1719,7 +2206,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   // =========================================================================
-  // Realistic Manual Combat (Rifle / Flamethrower + Manual Rear Turret!)
+  // Realistic Manual Combat (5A Hit Feel + 5B Head/Body Part Damage + Sound Waves + Gibs!)
   // =========================================================================
   const fireManualTurret = () => {
     if (phase !== 'playing' || mannedStation !== 'turret') return;
@@ -1731,19 +2218,21 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     const slot = getSlotWithDevice('turret');
     const mult = slot ? evaluateDeviceZone('turret', slot.zone).multiplier : 1;
-    const dmg = Math.round(cfg.turretDamage * mult);
+    const baseDmg = Math.round(cfg.turretDamage * mult);
 
     turretMag--;
     turretFireCooldown = 1 / Math.max(0.5, cfg.turretFireRatePerSec);
     turretMuzzleTimer = 0.06;
     world.turretMuzzleMesh.visible = true;
-    camShakeTimer = 0.09;
+    if (cfg.screenShakeEnabled) camShakeTimer = 0.09;
 
     const muzzlePos = new THREE.Vector3(
       world.turretOrigin.x + Math.sin(turretYaw) * 1.4,
       world.turretOrigin.y + 0.52,
       world.turretOrigin.z + Math.cos(turretYaw) * 1.4,
     );
+    emitSoundWave(world.turretOrigin.x, world.turretOrigin.z, cfg.gunshotSoundRadius * 1.15, 0xfb923c);
+
     const dir = new THREE.Vector3(aimPoint.x - muzzlePos.x, 0.65 - muzzlePos.y, aimPoint.z - muzzlePos.z).normalize();
     raycaster.set(muzzlePos, dir);
     raycaster.far = cfg.turretRange;
@@ -1766,14 +2255,25 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (hits.length > 0) {
       const h = hits[0];
       endPos.copy(h.point);
-      const ud = h.object.userData as { beastId?: string; swarmerId?: string; wolfId?: string; stalkerId?: string; hitPart?: string };
+      const ud = h.object.userData as {
+        beastId?: string;
+        swarmerId?: string;
+        wolfId?: string;
+        stalkerId?: string;
+        hitPart?: 'head' | 'weakspot' | 'body' | 'shell';
+      };
+      const part = ud.hitPart ?? 'body';
       if (ud.swarmerId) {
         const sw = world.swarmers.find((s) => s.id === ud.swarmerId && s.active);
         if (sw) {
-          sw.hp -= dmg;
-          sw.hitFlashSec = 0.12;
-          spawnSparks(h.point.x, h.point.y, h.point.z, 5);
-          spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
+          const pd = computePartDamage(baseDmg, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+          sw.hp -= pd.damage;
+          sw.hitFlashSec = 0.14;
+          sw.staggerTimer = cfg.hitStaggerSec;
+          playAudioAsset(hitImpactAudio);
+          spawnSparks(h.point.x, h.point.y, h.point.z, 6);
+          spawnGibsAndDecal(h.point.x, h.point.y, h.point.z, pd.isCritical ? 4 : 2, true);
+          spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
           if (sw.hp <= 0) {
             sw.active = false;
             sw.group.visible = false;
@@ -1785,23 +2285,35 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       } else if (ud.wolfId) {
         const w = world.wolves.find((x) => x.id === ud.wolfId && x.state !== 'dead');
         if (w) {
-          w.hp -= dmg;
-          w.hitFlashSec = 0.12;
-          spawnSparks(h.point.x, h.point.y, h.point.z, 5);
-          spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
+          const pd = computePartDamage(baseDmg, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+          w.hp -= pd.damage;
+          w.hitFlashSec = 0.14;
+          w.staggerTimer = cfg.hitStaggerSec;
+          w.evadeTimer = 2.4;
+          w.alertStage = 'hostile';
+          playAudioAsset(hitImpactAudio);
+          spawnSparks(h.point.x, h.point.y, h.point.z, 6);
+          spawnGibsAndDecal(h.point.x, h.point.y, h.point.z, pd.isCritical ? 4 : 2, true);
+          spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, h.point.x, h.point.y + 0.6, h.point.z, 'weakspot');
           if (w.hp <= 0) {
             w.state = 'dead';
             w.group.visible = false;
+            alertEls[w.id]?.classList.add('hidden');
             totalKills++;
             p3dRoot.dataset.kills = String(totalKills);
             spawnIceBurst(w.x, 0.6, w.z, 10, 4.5);
           }
         }
       } else if (ud.stalkerId && world.stalker.state !== 'dead') {
-        world.stalker.hp -= dmg;
+        const pd = computePartDamage(baseDmg, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+        world.stalker.hp -= pd.damage;
         world.stalker.hitFlashSec = 0.14;
-        spawnSparks(h.point.x, h.point.y, h.point.z, 6);
-        spawnDamagePopup(`-${dmg}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
+        world.stalker.staggerTimer = cfg.hitStaggerSec;
+        world.stalker.alertStage = 'hostile';
+        playAudioAsset(hitImpactAudio);
+        spawnSparks(h.point.x, h.point.y, h.point.z, 7);
+        spawnGibsAndDecal(h.point.x, h.point.y, h.point.z, pd.isCritical ? 5 : 2, true);
+        spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
         if (world.stalker.hp <= 0) {
           world.stalker.state = 'dead';
           world.stalker.group.visible = false;
@@ -1814,11 +2326,21 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const b = world.beasts.find((x) => x.id === ud.beastId && x.state !== 'dead');
         if (b) {
           const isOverheat = b.state === 'stunned';
-          const dealt = ud.hitPart === 'weakspot' || isOverheat ? Math.round(dmg * (isOverheat ? cfg.beastOverheatDamageMul : 1)) : Math.round(dmg * 0.45);
+          const dealt =
+            part === 'head'
+              ? Math.round(baseDmg * cfg.headshotDamageMul)
+              : part === 'weakspot' || isOverheat
+                ? Math.round(baseDmg * (isOverheat ? cfg.beastOverheatDamageMul : 1))
+                : Math.round(baseDmg * 0.45);
           b.hp -= dealt;
           b.hitFlashSec = 0.14;
-          spawnSparks(h.point.x, h.point.y, h.point.z, 6);
-          spawnDamagePopup(`-${dealt}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
+          b.staggerTimer = cfg.hitStaggerSec;
+          b.evadeTimer = 2.6;
+          b.alertStage = 'hostile';
+          playAudioAsset(hitImpactAudio);
+          spawnSparks(h.point.x, h.point.y, h.point.z, 7);
+          spawnGibsAndDecal(h.point.x, h.point.y, h.point.z, 3, true);
+          spawnDamagePopup(part === 'head' ? `💥爆頭 -${dealt}` : `-${dealt}`, h.point.x, h.point.y + 0.7, h.point.z, 'weakspot');
           if (b.hp <= 0) handleBeastKilled(b);
         }
       }
@@ -1846,23 +2368,29 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     muzzleFlashTimer = 0.055;
     muzzleFlashMesh.visible = true;
     recoilOffset = Math.min(0.32, recoilOffset + cfg.rifleRecoilKick);
-    camShakeTimer = 0.06;
+    if (cfg.screenShakeEnabled) camShakeTimer = 0.06;
 
     const muzzlePos = new THREE.Vector3();
     muzzleFlashMesh.getWorldPosition(muzzlePos);
 
-    // Gunshot wakes nearby dormant beasts
+    // 5B Visual Gunshot Sound Wave Ring (Suppressor shrinks 16.5m -> 7.2m!)
+    const soundRadius = suppressorOn ? cfg.suppressedSoundRadius : cfg.gunshotSoundRadius;
+    emitSoundWave(playerGroup.position.x, playerGroup.position.z, soundRadius, suppressorOn ? 0x38bdf8 : 0xfbbf24);
+
+    // Gunshot wakes nearby dormant beasts within active sound radius
     for (const b of world.beasts) {
       if (b.state === 'dormant') {
         const d = Math.hypot(b.x - playerGroup.position.x, b.z - playerGroup.position.z);
-        if (d <= cfg.beastWakeGunshotDist) {
+        if (d <= soundRadius) {
           b.state = 'chase';
+          b.alertStage = 'hostile';
           playAudioAsset(iceCrackAudio);
         }
       }
     }
 
     const dir = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
+    const playerInSafePoolNow = isPlayerInLightPool();
 
     if (hasFlamethrower) {
       spawnFlameJet(muzzlePos.x, muzzlePos.y, muzzlePos.z, dir.x, dir.z);
@@ -1874,19 +2402,27 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (dist > cfg.flameRange || dist < 0.01) return false;
         return (dx / dist) * dir.x + (dz / dist) * dir.z >= halfConeCos;
       };
+      let hitAnyFlame = false;
       for (const b of world.beasts) {
         if (b.state === 'dead' || !checkCone(b.x, b.z)) continue;
+        hitAnyFlame = true;
         const dmg = Math.round(cfg.flameDamage * (b.state === 'stunned' ? cfg.beastOverheatDamageMul : 1));
         b.hp -= dmg;
         b.hitFlashSec = 0.14;
+        b.staggerTimer = cfg.hitStaggerSec;
+        if (playerInSafePoolNow) b.evadeTimer = 2.6;
         spawnIceBurst(b.x, 1.0, b.z, 6, 4.2);
+        spawnGibsAndDecal(b.x, 0.9, b.z, 3, true);
         spawnDamagePopup(`🔥-${dmg}`, b.x, 1.9, b.z, 'weakspot');
         if (b.hp <= 0) handleBeastKilled(b);
       }
       for (const sw of world.swarmers) {
         if (!sw.active || !checkCone(sw.x, sw.z)) continue;
+        hitAnyFlame = true;
         sw.hp -= cfg.flameDamage;
         sw.hitFlashSec = 0.12;
+        sw.staggerTimer = cfg.hitStaggerSec;
+        spawnGibsAndDecal(sw.x, 0.6, sw.z, 2, true);
         spawnDamagePopup(`🔥-${cfg.flameDamage}`, sw.x, 1.3, sw.z, 'weakspot');
         if (sw.hp <= 0) {
           sw.active = false;
@@ -1898,20 +2434,28 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
       for (const w of world.wolves) {
         if (w.state === 'dead' || !checkCone(w.x, w.z)) continue;
+        hitAnyFlame = true;
         w.hp -= cfg.flameDamage;
         w.hitFlashSec = 0.12;
+        w.staggerTimer = cfg.hitStaggerSec;
+        if (playerInSafePoolNow) w.evadeTimer = 2.4;
+        spawnGibsAndDecal(w.x, 0.6, w.z, 2, true);
         spawnDamagePopup(`🔥-${cfg.flameDamage}`, w.x, 1.2, w.z, 'weakspot');
         if (w.hp <= 0) {
           w.state = 'dead';
           w.group.visible = false;
+          alertEls[w.id]?.classList.add('hidden');
           totalKills++;
           p3dRoot.dataset.kills = String(totalKills);
           spawnIceBurst(w.x, 0.6, w.z, 8, 4.5);
         }
       }
       if (world.stalker.state !== 'dead' && checkCone(world.stalker.x, world.stalker.z)) {
+        hitAnyFlame = true;
         world.stalker.hp -= cfg.flameDamage;
         world.stalker.hitFlashSec = 0.12;
+        world.stalker.staggerTimer = cfg.hitStaggerSec;
+        spawnGibsAndDecal(world.stalker.x, 1.3, world.stalker.z, 3, true);
         spawnDamagePopup(`🔥-${cfg.flameDamage}`, world.stalker.x, 2.2, world.stalker.z, 'weakspot');
         if (world.stalker.hp <= 0) {
           world.stalker.state = 'dead';
@@ -1922,12 +2466,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           spawnIceBurst(world.stalker.x, 1.3, world.stalker.z, 20, 6.0);
         }
       }
+      if (hitAnyFlame) playAudioAsset(hitImpactAudio);
       if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
       return;
     }
 
-    // Standard Rifle Raycast
-    let maxDist = 24;
+    // Standard Rifle Raycast (with 5A Hit Feel + 5B Head/Body Part Damage + Gibs!)
+    let maxDist = 26;
     for (const c of world.colliders) {
       if (!c.blocksBullets) continue;
       const t = rayIntersectBoxXZ(muzzlePos.x, muzzlePos.z, dir.x, dir.z, c);
@@ -1947,21 +2492,33 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (world.stalker.state !== 'dead') targets.push(...world.stalker.hitMeshes);
 
     let hitPoint: THREE.Vector3 | null = null;
-    for (const yOff of [0, 0.36, -0.2]) {
+    for (const yOff of [0, 0.38, -0.22]) {
       raycaster.set(new THREE.Vector3(muzzlePos.x, muzzlePos.y + yOff, muzzlePos.z), dir);
       raycaster.far = maxDist;
       const hits = raycaster.intersectObjects(targets, false);
       if (hits.length > 0) {
         const hit = hits[0];
         hitPoint = hit.point.clone();
-        const ud = hit.object.userData as { beastId?: string; swarmerId?: string; wolfId?: string; stalkerId?: string; hitPart?: string };
+        const ud = hit.object.userData as {
+          beastId?: string;
+          swarmerId?: string;
+          wolfId?: string;
+          stalkerId?: string;
+          hitPart?: 'head' | 'weakspot' | 'body' | 'shell';
+        };
+        const part = ud.hitPart ?? 'body';
         if (ud.swarmerId) {
           const sw = world.swarmers.find((s) => s.id === ud.swarmerId && s.active);
           if (sw) {
-            sw.hp -= cfg.weakspotDamage;
-            sw.hitFlashSec = 0.12;
-            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
-            spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'weakspot');
+            const pd = computePartDamage(cfg.weakspotDamage, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+            sw.hp -= pd.damage;
+            sw.hitFlashSec = 0.14;
+            sw.staggerTimer = cfg.hitStaggerSec;
+            playAudioAsset(hitImpactAudio);
+            if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.07);
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 6);
+            spawnGibsAndDecal(hitPoint.x, hitPoint.y, hitPoint.z, pd.isCritical ? 4 : 2, true);
+            spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'weakspot');
             if (sw.hp <= 0) {
               sw.active = false;
               sw.group.visible = false;
@@ -1975,13 +2532,21 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (ud.wolfId) {
           const w = world.wolves.find((x) => x.id === ud.wolfId && x.state !== 'dead');
           if (w) {
-            w.hp -= cfg.weakspotDamage;
-            w.hitFlashSec = 0.12;
-            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
-            spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'weakspot');
+            const pd = computePartDamage(cfg.weakspotDamage, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+            w.hp -= pd.damage;
+            w.hitFlashSec = 0.14;
+            w.staggerTimer = cfg.hitStaggerSec;
+            w.alertStage = 'hostile';
+            if (playerInSafePoolNow) w.evadeTimer = 2.4;
+            playAudioAsset(hitImpactAudio);
+            if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.07);
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 6);
+            spawnGibsAndDecal(hitPoint.x, hitPoint.y, hitPoint.z, pd.isCritical ? 4 : 2, true);
+            spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, hitPoint.x, hitPoint.y + 0.5, hitPoint.z, pd.isCritical ? 'weakspot' : 'normal');
             if (w.hp <= 0) {
               w.state = 'dead';
               w.group.visible = false;
+              alertEls[w.id]?.classList.add('hidden');
               totalKills++;
               p3dRoot.dataset.kills = String(totalKills);
               spawnIceBurst(w.x, 0.6, w.z, 10, 4.5);
@@ -1990,10 +2555,16 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           break;
         }
         if (ud.stalkerId && world.stalker.state !== 'dead') {
-          world.stalker.hp -= cfg.weakspotDamage;
-          world.stalker.hitFlashSec = 0.14;
-          spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 6);
-          spawnDamagePopup(`-${cfg.weakspotDamage}`, hitPoint.x, hitPoint.y + 0.7, hitPoint.z, 'weakspot');
+          const pd = computePartDamage(cfg.weakspotDamage, part === 'shell' ? 'body' : part, cfg.headshotDamageMul);
+          world.stalker.hp -= pd.damage;
+          world.stalker.hitFlashSec = 0.15;
+          world.stalker.staggerTimer = cfg.hitStaggerSec;
+          world.stalker.alertStage = 'hostile';
+          playAudioAsset(hitImpactAudio);
+          if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.07);
+          spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 7);
+          spawnGibsAndDecal(hitPoint.x, hitPoint.y, hitPoint.z, pd.isCritical ? 5 : 2, true);
+          spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `-${pd.damage}`, hitPoint.x, hitPoint.y + 0.7, hitPoint.z, pd.isCritical ? 'weakspot' : 'normal');
           if (world.stalker.hp <= 0) {
             world.stalker.state = 'dead';
             world.stalker.group.visible = false;
@@ -2008,17 +2579,27 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (beast) {
           if (beast.state === 'dormant') {
             beast.state = 'chase';
+            beast.alertStage = 'hostile';
             playAudioAsset(iceCrackAudio);
           }
-          if (ud.hitPart === 'weakspot') {
-            const dmg = Math.round(cfg.weakspotDamage * (beast.state === 'stunned' ? cfg.beastOverheatDamageMul : 1));
-            beast.hp -= dmg;
-            beast.hitFlashSec = 0.15;
-            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 7);
-            spawnDamagePopup(`-${dmg}`, hitPoint.x, hitPoint.y + 0.6, hitPoint.z, 'weakspot');
+          if (playerInSafePoolNow) beast.evadeTimer = 2.6;
+          if (part === 'weakspot' || part === 'head') {
+            const pd = computePartDamage(
+              cfg.weakspotDamage * (beast.state === 'stunned' ? cfg.beastOverheatDamageMul : 1),
+              part,
+              cfg.headshotDamageMul,
+            );
+            beast.hp -= pd.damage;
+            beast.hitFlashSec = 0.16;
+            beast.staggerTimer = cfg.hitStaggerSec;
+            playAudioAsset(hitImpactAudio);
+            if (cfg.screenShakeEnabled) camShakeTimer = Math.max(camShakeTimer, 0.08);
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 8);
+            spawnGibsAndDecal(hitPoint.x, hitPoint.y, hitPoint.z, 4, true);
+            spawnDamagePopup(part === 'head' ? `💥爆頭 -${pd.damage}` : `🔥-${pd.damage}`, hitPoint.x, hitPoint.y + 0.6, hitPoint.z, 'weakspot');
             if (beast.hp <= 0) handleBeastKilled(beast);
           } else {
-            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 5);
+            spawnSparks(hitPoint.x, hitPoint.y, hitPoint.z, 6);
             spawnDamagePopup('⚡0', hitPoint.x, hitPoint.y + 0.5, hitPoint.z, 'ricochet');
           }
           break;
@@ -2027,12 +2608,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     }
 
     const endPos = hitPoint ?? muzzlePos.clone().addScaledVector(dir, maxDist);
-    spawnTracer(muzzlePos, endPos, 0xfef08a);
+    spawnTracer(muzzlePos, endPos, suppressorOn ? 0x7dd3fc : 0xfef08a);
     if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
   };
 
   // =========================================================================
-  // Context [E] Interaction (Loot Crate / Organ / Board Train / Exit Train)
+  // Context [E] Interaction (Loot Crate + 5B Auto-Unpack Ammo / Organ / Train)
   // =========================================================================
   const findNearestCrate = (): LootCrate3D | null => {
     if (viewMode !== 'exterior') return null;
@@ -2112,6 +2693,15 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       let picked = 0;
       while (crate.items.length > 0) {
         const nextItem = crate.items[0];
+        // 5B Auto-Unpack Picked Ammo directly into reserveAmmo (no backpack clutter / manual unpack!)
+        if (nextItem === 'ammo') {
+          crate.items.shift();
+          reserveAmmo += cfg.ammoPackAmount;
+          picked++;
+          totalLootCollected++;
+          spawnDamagePopup(`+${cfg.ammoPackAmount} 🔫`, crate.x, 1.35, crate.z, 'normal');
+          continue;
+        }
         if (!addItemToBackpack(nextItem)) break;
         crate.items.shift();
         picked++;
@@ -2135,7 +2725,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   // =========================================================================
-  // 3A + 3C Interior Dock Renderer (5 Slot Cards: Icon + SVG Progress Ring + Tri-Color LED + 0.5s Hold!)
+  // 3A + 3C + 5A Interior Dock Renderer (Hover Ghost Preview + One-Click Build + Red Missing Cost!)
   // =========================================================================
   const getSlotProgressAndLed = (slot: InteriorSlot3D): { pct: number; led: 'green' | 'amber' | 'red' } => {
     const ev = evaluateDeviceZone(slot.device, slot.zone);
@@ -2172,6 +2762,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     const meta = DEVICE_META[sel.device];
     const melts = countUsableItem('melt');
     const organs = countUsableItem('organ');
+    const raws = countUsableItem('raw');
 
     const sig = [
       sel.id,
@@ -2183,13 +2774,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       engineRunning,
       melts,
       organs,
+      raws,
       turretMag,
       turretReserve,
       Math.round(frontHullIntegrity),
       world.interiorSlots.map((s) => `${s.id}:${s.device}`).join(','),
     ].join('|');
 
-    // Always smoothly update SVG progress rings even without rebuilding DOM buttons!
     if (sig === lastDockSig) {
       for (const s of world.interiorSlots) {
         const ring = zoneTabsEl.querySelector<SVGCircleElement>(`[data-ring="${s.id}"]`);
@@ -2210,7 +2801,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     dockZoneBadgeEl.className = `p3d-zone-bonus ${ev.matched ? 'is-good' : 'is-bad'}`;
     dockHullEl.textContent = `🛡 ${Math.round(frontHullIntegrity)}%`;
 
-    // 5 Slot Cards (Icon + SVG Progress Ring + Tri-Color LED)
+    // 5 Slot Cards (Icon + SVG Progress Ring + Tri-Color LED + Hover Tooltip!)
     zoneTabsEl.innerHTML = '';
     for (const s of world.interiorSlots) {
       const sm = DEVICE_META[s.device];
@@ -2219,6 +2810,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       tab.type = 'button';
       tab.className = `p3d-slot-tab${s.id === sel.id ? ' is-selected' : ''}`;
       tab.dataset.slotId = s.id;
+      tab.dataset.tipTitle = `${sm.icon} ${ZONE_LABEL[s.zone]}區·${sm.label}`;
+      tab.dataset.tipDesc = sm.desc;
       tab.innerHTML = `
         <span data-led="${s.id}" class="p3d-slot-led-dot p3d-led is-${st.led}"></span>
         <div class="p3d-slot-ring-wrap">
@@ -2234,19 +2827,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       `;
       tab.addEventListener('click', () => {
         selectedSlotId = s.id;
+        clearAllSlotGhosts();
         lastDockSig = '';
         renderInteriorDock();
       });
       zoneTabsEl.appendChild(tab);
     }
 
-    // Slot-specific 0.5s Hold-to-Act buttons (Zero sentences!)
+    // Slot-specific actions + 5A #9 Intuitive One-Click Build List with Hover 3D Ghost Preview & Missing-Material Red Label!
     dockActionsEl.innerHTML = '';
     const addHoldBtn = (
       id: string,
       label: string,
       cls: string,
       disabled: boolean,
+      tipTitle: string,
+      tipDesc: string,
       onConfirm: () => void,
     ) => {
       const b = document.createElement('button');
@@ -2254,53 +2850,93 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       b.type = 'button';
       b.className = `p3d-btn ${cls}`;
       b.disabled = disabled;
+      b.dataset.tipTitle = tipTitle;
+      b.dataset.tipDesc = tipDesc;
       b.innerHTML = `<span>${label}</span>`;
       attachHoldAction(b, () => cfg.holdConfirmMs, onConfirm);
       dockActionsEl.appendChild(b);
     };
 
     if (sel.device === 'thaw') {
-      addHoldBtn('p3d-act-thaw-feed', `🧬 投料 (${organs})`, 'is-accent', !engineRunning || organs <= 0 || thawState === 'running' || thawState === 'ready', feedThawOrgan);
-      addHoldBtn('p3d-act-thaw-preheat', thawState === 'preheat' ? '⏹ 停預熱' : '⚡ 預熱', '', !engineRunning || thawState === 'running' || thawState === 'ready', toggleThawPreheat);
-      addHoldBtn('p3d-act-thaw-claim', '🔥 領取', 'is-warm', thawState !== 'ready', claimThawReward);
+      addHoldBtn('p3d-act-thaw-feed', `🧬 投料 (${organs})`, 'is-accent', !engineRunning || organs <= 0 || thawState === 'running' || thawState === 'ready', '🧬 投入熱核器官', '長按 0.5 秒將異獸器官投入解凍機。', feedThawOrgan);
+      addHoldBtn('p3d-act-thaw-preheat', thawState === 'preheat' ? '⏹ 停預熱' : '⚡ 預熱', '', !engineRunning || thawState === 'running' || thawState === 'ready', '⚡ 預熱解凍機', '預先加溫以測試熱能池負載。', toggleThawPreheat);
+      addHoldBtn('p3d-act-thaw-claim', '🔥 領取', 'is-warm', thawState !== 'ready', '🔥 領取噴火組件', '裝備熱浪噴射組件，步槍改為範圍火焰噴射！', claimThawReward);
     } else if (sel.device === 'processor') {
-      addHoldBtn('p3d-act-proc-ammo', '🔫 +36', '', !engineRunning || procState !== 'idle', () => startProcessor('ammo'));
-      addHoldBtn('p3d-act-proc-fuel', '🛢 +1', '', !engineRunning || procState !== 'idle', () => startProcessor('fuel'));
-      addHoldBtn('p3d-act-proc-scent', '💨 +1', 'is-accent', !engineRunning || procState !== 'idle', () => startProcessor('scent'));
-      addHoldBtn('p3d-act-proc-claim', '📦 領取', 'is-warm', procState !== 'ready', claimProcessorReward);
+      addHoldBtn('p3d-act-proc-ammo', `🔫 +36 (${raws})`, '', !engineRunning || procState !== 'idle', '⚙ 加工步槍彈藥', '長按 0.5 秒加工製造 +36 發步槍備彈。', () => startProcessor('ammo'));
+      addHoldBtn('p3d-act-proc-fuel', '🛢 +1', '', !engineRunning || procState !== 'idle', '⚙ 加工高熱燃料', '長按 0.5 秒製造 1 桶可延時風暴的高熱燃料。', () => startProcessor('fuel'));
+      addHoldBtn('p3d-act-proc-scent', '💨 +1', 'is-accent', !engineRunning || procState !== 'idle', '⚙ 加工氣味遮蔽', '長按 0.5 秒製造驅散冰原狼群的氣味遮蔽劑。', () => startProcessor('scent'));
+      addHoldBtn('p3d-act-proc-claim', '📦 領取', 'is-warm', procState !== 'ready', '📦 領取加工成品', '領取加工完成物資至背包或彈藥庫。', claimProcessorReward);
     } else if (sel.device === 'turret') {
       addHoldBtn(
         'p3d-act-man-turret',
         mannedStation === 'turret' ? '⏹ 離座' : `🎯 操縱 (${turretMag}/${turretReserve})`,
         'is-warm',
         false,
+        '🎯 手動操縱炮塔',
+        '進入雙聯裝炮塔手動瞄準射擊（具備 1.5m 防晃死區）。',
         () => toggleMannedStation('turret'),
       );
-      addHoldBtn('p3d-act-turret-load', '🔫 +18', 'is-accent', false, loadTurretAmmo);
+      addHoldBtn('p3d-act-turret-load', '🔫 +18', 'is-accent', false, '🔫 裝填炮塔彈藥', '轉移 18 發備彈至炮塔彈庫。', loadTurretAmmo);
     } else if (sel.device === 'searchlight') {
       addHoldBtn(
         'p3d-act-man-light',
         mannedStation === 'searchlight' ? '⏹ 關燈' : '🔦 操縱',
         'is-warm',
         !engineRunning,
+        '🔦 手動操縱探照燈',
+        '轉動高能探照燈掃描雪原並凍結追獵者。',
         () => toggleMannedStation('searchlight'),
       );
     }
 
-    // Build / Swap Device buttons (Always allowed on ANY zone — right zone bonus, wrong zone discount!)
+    // 5A #9 Intuitive One-Click Build List: Hover shows 3D translucent cyan ghost preview, missing raw shows RED cost label!
     const buildChoices: InteriorDeviceType[] =
       sel.device === 'empty'
-        ? ['medbay', 'storage', 'heater', 'turret', 'searchlight', 'thaw', 'processor']
-        : ['medbay', 'storage', 'heater', 'empty'];
+        ? ['storage', 'medbay', 'heater', 'turret', 'searchlight', 'thaw', 'processor']
+        : ['storage', 'medbay', 'heater', 'empty'];
 
     for (const dev of buildChoices) {
       if (dev === sel.device) continue;
       const dm = DEVICE_META[dev];
       const devEval = evaluateDeviceZone(dev, sel.zone);
-      const tag = dev === 'empty' ? '✕ 拆' : `${dm.icon} ${devEval.badgeText.replace(' ', '')}`;
-      addHoldBtn(`p3d-build-${dev}`, tag, dev === 'empty' ? '' : devEval.matched ? 'is-accent' : '', false, () =>
-        setSlotDevice(sel.id, dev),
-      );
+      const alreadyOwnedElsewhere = dev !== 'empty' && world.interiorSlots.some((o) => o.device === dev);
+      const needRaw = alreadyOwnedElsewhere ? 0 : dm.rawCost;
+      const missingRaw = Math.max(0, needRaw - raws);
+
+      const b = document.createElement('button');
+      b.id = `p3d-build-${dev}`;
+      b.type = 'button';
+      b.className = `p3d-btn ${dev === 'empty' ? '' : missingRaw > 0 ? 'is-danger' : devEval.matched ? 'is-accent' : ''}`;
+      b.disabled = missingRaw > 0;
+      b.dataset.tipTitle = dev === 'empty' ? '✕ 拆除設備' : `${dm.icon} 建造 ${dm.label}`;
+      b.dataset.tipDesc =
+        missingRaw > 0
+          ? `材料不足！缺 ⚙ 加工原料 ×${missingRaw}（請先至車外貨箱搜刮原料）。`
+          : dev === 'empty'
+            ? '立即清空目前插槽以便重新規劃配置。'
+            : `${dm.desc} 點擊立即建造。`;
+
+      if (dev === 'empty') {
+        b.innerHTML = '<span>✕ 拆除</span>';
+      } else {
+        const costHtml =
+          missingRaw > 0
+            ? `<small class="p3d-cost-missing">缺 ⚙原料×${missingRaw}</small>`
+            : needRaw > 0
+              ? `<small class="p3d-cost-ok">⚙原料×${needRaw}</small>`
+              : `<small class="p3d-cost-ok">${devEval.badgeText.replace(' ', '')}</small>`;
+        b.innerHTML = `<span class="p3d-build-btn-inner"><strong>${dm.icon} ${dm.label}</strong>${costHtml}</span>`;
+      }
+
+      if (dev !== 'empty') {
+        b.addEventListener('pointerenter', () => setSlotGhostPreview(sel.id, dev));
+        b.addEventListener('pointerleave', () => clearAllSlotGhosts());
+      }
+      b.addEventListener('click', () => {
+        if (missingRaw > 0) return;
+        setSlotDevice(sel.id, dev);
+      });
+      dockActionsEl.appendChild(b);
     }
 
     // Ice-break launch button (0.5s hold when 3/3 melt materials ready!)
@@ -2309,12 +2945,14 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       `🚂 發車 ${melts}/${cfg.meltMaterialsRequired}`,
       'is-warm',
       melts < cfg.meltMaterialsRequired,
+      '🚂 破冰發車',
+      '集滿 3 份融軌材料後長按 0.5 秒開啟路線圖並發車前往下一站。',
       triggerIceBreakLaunch,
     );
   };
 
   // =========================================================================
-  // 3A Backpack & Triple-Encoded Warning Renderer
+  // 3A+5A Backpack & Triple-Encoded Warning Renderer
   // =========================================================================
   const renderBackpack = () => {
     const sig = `${frozenSlotsCount}|${backpack.map((x) => x ?? '_').join(',')}`;
@@ -2329,6 +2967,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       const slotBtn = document.createElement('button');
       slotBtn.type = 'button';
       slotBtn.className = `p3d-slot${meta ? ` ${meta.cls}` : ''}${frozen ? ' is-frozen' : ''}`;
+      slotBtn.dataset.tipTitle = meta ? `${meta.icon} ${meta.name}${frozen ? '（已凍結）' : ''}` : `背包格 #${i + 1}${frozen ? '（已凍結）' : ''}`;
+      slotBtn.dataset.tipDesc = frozen
+        ? '體溫過低凍結鎖定中，請返回列車暖光池解凍後即可使用。'
+        : meta
+          ? meta.desc
+          : '空背包格，可存放車外搜刮的物資。';
       slotBtn.innerHTML = `
         <span class="p3d-slot-idx">${i + 1}</span>
         <span class="p3d-slot-icon">${meta ? meta.icon : '·'}</span>
@@ -2456,6 +3100,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     hintUses = { loot: 0, board: 0, exit: 0, organ: 0, launch: 0 };
 
     backpack = Array.from({ length: cfg.backpackSlots }, () => null);
+    backpack[0] = 'raw';
     lastBackpackSig = '';
     lastDockSig = '';
     lastWarnSig = '';
@@ -2465,11 +3110,25 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     stopAudioAsset(iceCrackAudio);
     stopAudioAsset(iceMeltAudio);
+    stopAudioAsset(hitImpactAudio);
     clearAllDamagePopups();
+    clearAllSlotGhosts();
+
+    stamina = cfg.playerMaxStamina;
+    dodgeTimer = 0;
+    dodgeIFrameTimer = 0;
+    dodgeCooldown = 0;
+    meleeCooldown = 0;
+    meleeFlashTimer = 0;
+    meleeSlashMesh.visible = false;
+    suppressorOn = false;
+    flareTimer = 0;
+    world.flareDecoyGroup.visible = false;
+    activeDecalCount = 0;
 
     hitVignetteEl.classList.remove('is-hit');
     frostBorderEl.style.opacity = '0';
-    mothVeilEl.style.opacity = '0';
+    tooltipEl.classList.add('hidden');
     fadeCurtainEl.classList.remove('is-fading');
     settleModalEl.classList.add('hidden');
     routeModalEl.classList.add('hidden');
@@ -2479,12 +3138,16 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     warnTrayEl.innerHTML = '';
 
     for (const k of Object.keys(alertEls)) alertEls[k].classList.add('hidden');
+    feedBubbleEls.thaw.classList.add('hidden');
+    feedBubbleEls.processor.classList.add('hidden');
+    feedBubbleEls.turret.classList.add('hidden');
 
     flashlightSpot.intensity = cfg.flashlightIntensity;
+    flashlightSpot.distance = cfg.flashlightDistance;
     muzzleFlashMesh.visible = false;
 
     for (const m of world.moths) m.mesh.visible = false;
-    for (const pool of [iceShardPool, sparkPool, flamePool, smokePool, scentPool, steamPool]) {
+    for (const pool of [iceShardPool, sparkPool, flamePool, smokePool, scentPool, steamPool, gibPool]) {
       for (const p of pool) {
         p.life = 0;
         p.mesh.visible = false;
@@ -2494,16 +3157,33 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       tr.life = 0;
       tr.mesh.visible = false;
     }
+    for (const sr of soundRingPool) {
+      sr.life = 0;
+      sr.mesh.visible = false;
+    }
+    for (const d of decalPool) {
+      d.visible = false;
+    }
 
     btnView.innerHTML = '<span>🚂 E</span>';
     btnFlash.classList.add('is-warm');
     btnFlash.innerHTML = '<span>🔦 F</span>';
+    btnFlare.classList.remove('is-warm');
+    btnSuppressor.classList.remove('is-accent');
+    btnSuppressor.innerHTML = '<span>🔊 T</span>';
     btnEngine.classList.remove('is-danger');
     btnEngine.innerHTML = '<span>🔥K</span>';
 
     p3dRoot.dataset.flashlight = 'on';
     p3dRoot.dataset.kills = '0';
     p3dRoot.dataset.hp = String(cfg.playerMaxHp);
+    p3dRoot.dataset.stamina = String(cfg.playerMaxStamina);
+    p3dRoot.dataset.suppressor = 'off';
+    p3dRoot.dataset.flare = '0';
+    p3dRoot.dataset.dodge = '0';
+    p3dRoot.dataset.gibs = '0';
+    p3dRoot.dataset.decals = '0';
+    p3dRoot.dataset.feedBubbles = '0';
     p3dRoot.dataset.temp = '100';
     p3dRoot.dataset.frozen = '0';
     p3dRoot.dataset.moth = '0';
@@ -2600,6 +3280,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     exitInterior,
     toggleStation: toggleMannedStation,
     setSlotDevice,
+    previewSlotGhost: setSlotGhostPreview,
+    tossFlareDecoy,
+    toggleSuppressor,
+    triggerDodgeRoll,
+    performMeleeAttack,
+    giveItem: (kind: LootItemKind) => {
+      if (kind === 'ammo') {
+        reserveAmmo += cfg.ammoPackAmount;
+      } else {
+        addItemToBackpack(kind);
+      }
+      lastBackpackSig = '';
+      lastDockSig = '';
+      renderBackpack();
+      renderInteriorDock();
+    },
     openRouteMap: (open = true) => openRouteModal(open),
     selectNextStation: selectNextStationNode,
     triggerEmergencyRetreat: executeEmergencyRetreat,
@@ -2613,12 +3309,16 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       carriageUpgradeLv,
       stopsCleared: expeditionMap.stopsCleared,
       hp: Math.round(playerHp),
+      stamina: Math.round(stamina),
+      suppressorOn,
+      flareTimer: Number(flareTimer.toFixed(1)),
+      previewGhostDevice,
       temp: Math.round(bodyTemp),
       frozenSlotsCount,
       flashlightOn,
       mothOcclusion: Number(mothOcclusion.toFixed(2)),
       stalkerState: world.stalker.state,
-      wolves: world.wolves.map((w) => ({ id: w.id, state: w.state, hp: w.hp })),
+      wolves: world.wolves.map((w) => ({ id: w.id, state: w.state, hp: w.hp, alert: w.alertStage })),
       scentMaskTimer: Number(scentMaskTimer.toFixed(1)),
       thermalHeat: Number(thermalHeat.toFixed(1)),
       thermalZone,
@@ -2653,10 +3353,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     syncCursorAndReticle();
   };
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || phase !== 'playing' || paramsOpen || routeModalOpen) return;
+    if (phase !== 'playing' || paramsOpen || routeModalOpen) return;
     if ((e.target as HTMLElement)?.closest('.p3d-topbar-right, .p3d-top-left, .p3d-bottom-hud, .p3d-interior-dock, .p3d-prompt-chip, .p3d-modal')) {
       return;
     }
+    if (e.button === 2 && viewMode === 'exterior' && mannedStation === 'none') {
+      hasFreshAimSinceReset = true;
+      updateAimFromMouse(e.clientX, e.clientY);
+      performMeleeAttack();
+      return;
+    }
+    if (e.button !== 0) return;
     if (viewMode === 'interior' && mannedStation === 'none') return;
     hasFreshAimSinceReset = true;
     updateAimFromMouse(e.clientX, e.clientY);
@@ -2665,6 +3372,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
   const onPointerUp = (e: PointerEvent) => {
     if (e.button === 0) mouseDown = false;
+  };
+  const onContextMenu = (e: MouseEvent) => {
+    if (phase === 'playing' && !paramsOpen && !routeModalOpen && viewMode === 'exterior') {
+      e.preventDefault();
+    }
   };
   const onWheel = (e: WheelEvent) => {
     if (paramsOpen || routeModalOpen || phase !== 'playing') return;
@@ -2689,6 +3401,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
       return;
     }
+    // 5A Fix: Pressing M while Route Map is open MUST toggle it CLOSED!
+    if (code === 'KeyM' && !e.repeat && !paramsOpen && phase === 'playing') {
+      openRouteModal(!routeModalOpen);
+      return;
+    }
     if (paramsOpen || routeModalOpen) return;
     if (code === 'Tab' && phase === 'playing') {
       e.preventDefault();
@@ -2696,12 +3413,19 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       else if (isNearBoardingPoint()) enterInterior();
       return;
     }
+    if (code === 'Space' && phase === 'playing') {
+      e.preventDefault();
+      if (!e.repeat) triggerDodgeRoll();
+      return;
+    }
     if (e.repeat) return;
     keys.add(code);
     if (phase !== 'playing') return;
     if (code === 'KeyF') toggleFlashlight();
+    else if (code === 'KeyG') tossFlareDecoy();
+    else if (code === 'KeyT') toggleSuppressor();
+    else if (code === 'KeyC') performMeleeAttack();
     else if (code === 'KeyE') handleContextInteract();
-    else if (code === 'KeyM') openRouteModal(!routeModalOpen);
     else if (code === 'KeyR') triggerReload();
     else if (code === 'KeyB') burnFuelToExtend();
     else if (code === 'KeyV') activateScentMask();
@@ -2727,6 +3451,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
   canvasHost.addEventListener('pointermove', onPointerMove);
   canvasHost.addEventListener('pointerleave', onPointerLeave);
+  canvasHost.addEventListener('contextmenu', onContextMenu);
   window.addEventListener('pointerdown', onPointerDown);
   window.addEventListener('pointerup', onPointerUp);
   canvasHost.addEventListener('wheel', onWheel, { passive: false });
@@ -2744,6 +3469,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   });
   btnExitTrain.addEventListener('click', exitInterior);
   btnFlash.addEventListener('click', toggleFlashlight);
+  btnFlare.addEventListener('click', tossFlareDecoy);
+  btnSuppressor.addEventListener('click', toggleSuppressor);
   btnBurn.addEventListener('click', burnFuelToExtend);
   btnScent.addEventListener('click', activateScentMask);
   attachHoldAction(btnEngine, () => cfg.holdConfirmMs, toggleEngineCutoff);
@@ -2850,12 +3577,20 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       turretMuzzleTimer -= dt;
       if (turretMuzzleTimer <= 0) world.turretMuzzleMesh.visible = false;
     }
+    if (meleeFlashTimer > 0) {
+      meleeFlashTimer -= dt;
+      meleeSlashMat.opacity = Math.max(0, (meleeFlashTimer / 0.14) * 0.85);
+      if (meleeFlashTimer <= 0) meleeSlashMesh.visible = false;
+    }
     if (recoilOffset > 0) {
       recoilOffset = Math.max(0, recoilOffset - dt * 1.8);
       gunGroup.position.z = 0.24 - recoilOffset;
     }
     if (camShakeTimer > 0) camShakeTimer = Math.max(0, camShakeTimer - dt);
     if (spawnGraceSec > 0) spawnGraceSec = Math.max(0, spawnGraceSec - dt);
+    if (dodgeCooldown > 0) dodgeCooldown = Math.max(0, dodgeCooldown - dt);
+    if (dodgeIFrameTimer > 0) dodgeIFrameTimer = Math.max(0, dodgeIFrameTimer - dt);
+    if (meleeCooldown > 0) meleeCooldown = Math.max(0, meleeCooldown - dt);
 
     // 1. Playing Phase Simulation
     if (phase === 'playing' && !paramsOpen && !routeModalOpen) {
@@ -2865,7 +3600,24 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         triggerSettlement('storm');
       }
 
-      // WASD Movement (Exterior OR 3C Interior Dollhouse!)
+      // 5B Stamina regeneration when not rolling
+      if (dodgeTimer <= 0) {
+        stamina = Math.min(cfg.playerMaxStamina, stamina + cfg.staminaRegenPerSec * dt);
+      }
+
+      // 5A #6 Light Flare Decoy Countdown & Pulse
+      if (flareTimer > 0) {
+        flareTimer = Math.max(0, flareTimer - dt);
+        world.flareDecoyLight.intensity = 34 + Math.sin(nowSec * 22) * 10;
+        p3dRoot.dataset.flare = String(Math.ceil(flareTimer));
+        if (flareTimer <= 0) {
+          world.flareDecoyGroup.visible = false;
+          btnFlare.classList.remove('is-warm');
+          p3dRoot.dataset.flare = '0';
+        }
+      }
+
+      // WASD Movement + 5B Dodge Roll (Exterior OR 3C+5A Interior Dollhouse!)
       let moveX = 0;
       let moveZ = 0;
       if (mannedStation === 'none') {
@@ -2887,58 +3639,111 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         }
       }
 
-      if (moveX !== 0 || moveZ !== 0) {
-        const len = Math.hypot(moveX, moveZ);
-        const spd = viewMode === 'interior' ? cfg.playerInteriorSpeed : cfg.playerSpeed;
-        const nx = playerGroup.position.x + (moveX / len) * spd * dt;
-        const nz = playerGroup.position.z + (moveZ / len) * spd * dt;
-        if (viewMode === 'interior') {
-          playerGroup.position.x = Math.max(world.interiorBounds.minX, Math.min(world.interiorBounds.maxX, nx));
-          playerGroup.position.z = Math.max(world.interiorBounds.minZ, Math.min(world.interiorBounds.maxZ, nz));
-          playerGroup.position.y = world.interiorBounds.floorY;
-          playerYaw = Math.atan2(moveX, moveZ);
-          playerGroup.rotation.y = playerYaw;
+      if (dodgeTimer > 0 && viewMode === 'exterior') {
+        dodgeTimer = Math.max(0, dodgeTimer - dt);
+        const rollSpd = cfg.playerSpeed * cfg.dodgeSpeedMul;
+        const nx = playerGroup.position.x + dodgeDirX * rollSpd * dt;
+        const nz = playerGroup.position.z + dodgeDirZ * rollSpd * dt;
+        const resolved = resolveCircleCollidersXZ(nx, nz, PLAYER_RADIUS, world.colliders, world.bounds);
+        playerGroup.position.x = resolved.x;
+        playerGroup.position.z = resolved.z;
+        const rollPhase = 1 - dodgeTimer / cfg.dodgeDurationSec;
+        playerGroup.position.y = Math.sin(rollPhase * Math.PI) * 0.32;
+        pBody.rotation.x = rollPhase * Math.PI * 2;
+        parkaMat.emissive.setHex(dodgeIFrameTimer > 0 ? 0x38bdf8 : 0x000000);
+        parkaMat.emissiveIntensity = dodgeIFrameTimer > 0 ? 0.9 : 0;
+        p3dRoot.dataset.dodge = '1';
+      } else {
+        pBody.rotation.x = 0;
+        parkaMat.emissive.setHex(0x000000);
+        parkaMat.emissiveIntensity = 0;
+        p3dRoot.dataset.dodge = '0';
 
-          // Auto-select closest interior slot as player walks along the corridor!
-          let nearestSlot = world.interiorSlots[0];
-          let nearestDist = Infinity;
-          for (const s of world.interiorSlots) {
-            const d = Math.hypot(playerGroup.position.x - s.x, playerGroup.position.z - s.z);
-            if (d < nearestDist) {
-              nearestDist = d;
-              nearestSlot = s;
+        if (moveX !== 0 || moveZ !== 0) {
+          const len = Math.hypot(moveX, moveZ);
+          const spd = viewMode === 'interior' ? cfg.playerInteriorSpeed : cfg.playerSpeed;
+          const nx = playerGroup.position.x + (moveX / len) * spd * dt;
+          const nz = playerGroup.position.z + (moveZ / len) * spd * dt;
+          if (viewMode === 'interior') {
+            playerGroup.position.x = Math.max(world.interiorBounds.minX, Math.min(world.interiorBounds.maxX, nx));
+            playerGroup.position.z = Math.max(world.interiorBounds.minZ, Math.min(world.interiorBounds.maxZ, nz));
+            playerGroup.position.y = world.interiorBounds.floorY;
+
+            // Auto-select closest interior slot as player walks along the corridor!
+            let nearestSlot = world.interiorSlots[0];
+            let nearestDist = Infinity;
+            for (const s of world.interiorSlots) {
+              const d = Math.hypot(playerGroup.position.x - s.x, playerGroup.position.z - s.z);
+              if (d < nearestDist) {
+                nearestDist = d;
+                nearestSlot = s;
+              }
+            }
+            if (nearestDist < 2.2 && selectedSlotId !== nearestSlot.id) {
+              selectedSlotId = nearestSlot.id;
+              clearAllSlotGhosts();
+              lastDockSig = '';
+            }
+          } else {
+            const resolved = resolveCircleCollidersXZ(nx, nz, PLAYER_RADIUS, world.colliders, world.bounds);
+            playerGroup.position.x = resolved.x;
+            playerGroup.position.z = resolved.z;
+            playerGroup.position.y = Math.abs(Math.sin(nowSec * 12)) * 0.05;
+            // 5B Subtle footstep sound wave rings outside safe pool
+            footstepRingTimer -= dt;
+            if (footstepRingTimer <= 0) {
+              footstepRingTimer = 0.62;
+              emitSoundWave(playerGroup.position.x, playerGroup.position.z, cfg.footstepSoundRadius, 0x94a3b8);
             }
           }
-          if (nearestDist < 2.2 && selectedSlotId !== nearestSlot.id) {
-            selectedSlotId = nearestSlot.id;
-            lastDockSig = '';
-          }
-        } else {
-          const resolved = resolveCircleCollidersXZ(nx, nz, PLAYER_RADIUS, world.colliders, world.bounds);
-          playerGroup.position.x = resolved.x;
-          playerGroup.position.z = resolved.z;
-          playerGroup.position.y = Math.abs(Math.sin(nowSec * 12)) * 0.05;
+        } else if (viewMode === 'exterior') {
+          playerGroup.position.y = 0;
         }
-      } else if (viewMode === 'exterior') {
-        playerGroup.position.y = 0;
       }
 
-      // Mouse Raycast -> Y=0 Ground Aiming (for Exterior Player OR Manual Turret / Searchlight!)
-      if (hasFreshAimSinceReset && (viewMode === 'exterior' || mannedStation !== 'none')) {
+      // Mouse Raycast Aiming:
+      // - 5A #8 Fixed 45° Interior View: Character faces mouse on interior floor plane!
+      // - 5A #1 Turret / Searchlight: Smooth yaw with 1.5m near-distance deadzone & angular speed cap!
+      if (hasFreshAimSinceReset) {
         raycaster.setFromCamera(mouseNdc, camera);
-        const hit = raycaster.ray.intersectPlane(groundPlane, aimPoint);
+        const targetPlane = viewMode === 'interior' && mannedStation === 'none' ? interiorPlane : groundPlane;
+        const hit = raycaster.ray.intersectPlane(targetPlane, aimPoint);
         if (hit) {
           if (mannedStation === 'turret') {
-            turretYaw = Math.atan2(aimPoint.x - world.turretOrigin.x, aimPoint.z - world.turretOrigin.z);
+            turretYaw = stepSmoothTurretYaw(
+              turretYaw,
+              world.turretOrigin.x,
+              world.turretOrigin.z,
+              aimPoint.x,
+              aimPoint.z,
+              dt,
+              cfg.turretDeadzoneMeters,
+              cfg.turretMaxAngSpeed,
+              cfg.turretSmoothLerp,
+            );
             world.turretYawGroup.rotation.y = turretYaw;
           } else if (mannedStation === 'searchlight') {
-            searchlightYaw = Math.atan2(aimPoint.x - world.searchlightOrigin.x, aimPoint.z - world.searchlightOrigin.z);
+            searchlightYaw = stepSmoothTurretYaw(
+              searchlightYaw,
+              world.searchlightOrigin.x,
+              world.searchlightOrigin.z,
+              aimPoint.x,
+              aimPoint.z,
+              dt,
+              cfg.turretDeadzoneMeters,
+              cfg.turretMaxAngSpeed,
+              cfg.turretSmoothLerp,
+            );
             world.searchlightYawGroup.rotation.y = searchlightYaw;
-            world.searchlightSpot.target.position.set(aimPoint.x, 0.2, aimPoint.z);
-          } else if (viewMode === 'exterior') {
+            world.searchlightSpot.target.position.set(
+              world.searchlightOrigin.x + Math.sin(searchlightYaw) * 14,
+              0.2,
+              world.searchlightOrigin.z + Math.cos(searchlightYaw) * 14,
+            );
+          } else {
             const dx = aimPoint.x - playerGroup.position.x;
             const dz = aimPoint.z - playerGroup.position.z;
-            if (dx * dx + dz * dz > 0.02) {
+            if (dx * dx + dz * dz > 0.04) {
               playerYaw = Math.atan2(dx, dz);
               playerGroup.rotation.y = playerYaw;
             }
@@ -3046,7 +3851,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       const fireboxPulse = engineRunning ? 2.4 + (thermalHeat / 100) * 2.2 + Math.sin(nowSec * 7.2) * 0.55 : 0.35;
       world.fireboxGlowMat.emissiveIntensity = fireboxPulse;
 
-      // Thermal Pool & Automatic Interior Lighting (Warm Yellow vs Red Siege Alarm!)
+      // Thermal Pool & Brighter Automatic Interior Lighting (5A Brighter Interior!)
       const activeMachines = getActiveMachineCount();
       thermalHeat = stepThermalPool(thermalHeat, activeMachines, engineRunning, dt, cfg);
       thermalZone = getThermalZone(thermalHeat, cfg);
@@ -3080,47 +3885,119 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       const activeSwarmers = getActiveSwarmerCount();
       p3dRoot.dataset.siege = String(activeSwarmers);
 
-      // 3C Automatic Interior Lighting: Warm Yellow normally, Pulsing Red Alarm during Siege!
+      // 5A Brighter Interior Lighting + Pulsing Empty Slot Highlight + Machine Feed Prompt Bubbles!
       for (const il of world.interiorLights) {
         if (activeSwarmers > 0 || thermalZone === 'danger') {
           const pulse = 0.5 + 0.5 * Math.sin(nowSec * 9.5);
-          il.color.setHex(0xff2626);
-          il.intensity = viewMode === 'interior' ? 9 + pulse * 18 : 4 + pulse * 8;
+          il.color.setHex(0xff3838);
+          il.intensity = viewMode === 'interior' ? 24 + pulse * 22 : 6;
         } else {
-          il.color.setHex(0xffcf7a);
-          il.intensity = viewMode === 'interior' ? 16 : 6;
+          il.color.setHex(0xffe6b8);
+          il.intensity = viewMode === 'interior' ? 44 : 8;
         }
       }
 
+      let visibleFeedBubbles = 0;
+      if (viewMode === 'interior' && mannedStation === 'none') {
+        const emptyPulse = 0.55 + 0.35 * Math.sin(nowSec * 4.8);
+        for (const s of world.interiorSlots) {
+          if (s.device === 'empty') {
+            s.emptyHighlightMesh.visible = true;
+            s.emptyHighlightMat.opacity = s.id === selectedSlotId ? 0.95 : emptyPulse;
+            s.emptyHighlightMat.color.setHex(s.id === selectedSlotId ? 0xfbbf24 : 0x38bdf8);
+          } else {
+            s.emptyHighlightMesh.visible = false;
+          }
+        }
+
+        // 5A #3 Floating Machine Feed Prompt Bubbles when player carries feedable items!
+        const hasOrgan = countUsableItem('organ') > 0 && thawState === 'idle';
+        const hasRaw = countUsableItem('raw') > 0 && procState === 'idle';
+        const canLoadTurret = (countUsableItem('ammo') > 0 || reserveAmmo >= 18) && turretReserve < 36;
+
+        const updateFeedBubble = (el: HTMLDivElement, dev: InteriorDeviceType, show: boolean) => {
+          const slot = getSlotWithDevice(dev);
+          if (!show || !slot) {
+            el.classList.add('hidden');
+            return;
+          }
+          const sc = projectToScreen(slot.x, world.interiorBounds.floorY + 2.15, slot.z);
+          if (sc.visible) {
+            el.classList.remove('hidden');
+            el.style.left = `${sc.x}px`;
+            el.style.top = `${sc.y}px`;
+            visibleFeedBubbles++;
+          } else {
+            el.classList.add('hidden');
+          }
+        };
+        updateFeedBubble(feedBubbleEls.thaw, 'thaw', hasOrgan);
+        updateFeedBubble(feedBubbleEls.processor, 'processor', hasRaw);
+        updateFeedBubble(feedBubbleEls.turret, 'turret', canLoadTurret);
+      } else {
+        feedBubbleEls.thaw.classList.add('hidden');
+        feedBubbleEls.processor.classList.add('hidden');
+        feedBubbleEls.turret.classList.add('hidden');
+      }
+      p3dRoot.dataset.feedBubbles = String(visibleFeedBubbles);
+
       // =====================================================================
-      // 3B ECOLOGICAL TRIO SIMULATION
+      // 3B + 5A ECOLOGICAL TRIO SIMULATION (No Moth Face-Veil! Moths Swarm Light Beam / Flare!)
       // =====================================================================
-      // 1) Frost Moths (Attracted to flashlight, 0 dmg, scatter when light OFF!)
-      mothOcclusion = stepMothOcclusion(mothOcclusion, flashlightOn, inPool, viewMode === 'interior', dt, cfg);
-      const veilAlpha = mothOcclusion < 0.22 ? 0 : Math.min(0.9, (mothOcclusion - 0.16) / 0.76);
-      mothVeilEl.style.opacity = veilAlpha.toFixed(2);
+      const flareActive = flareTimer > 0;
+      mothOcclusion = stepMothOcclusion(
+        mothOcclusion,
+        flashlightOn && !flareActive,
+        inPool,
+        viewMode === 'interior',
+        dt,
+        cfg,
+      );
       p3dRoot.dataset.moth = String(Math.round(mothOcclusion * 100));
 
-      const showMoths = mothOcclusion >= 0.22 && viewMode === 'exterior';
-      for (const m of world.moths) {
-        m.mesh.visible = showMoths;
-        if (!showMoths) continue;
+      // 5A #6 Beam Flicker & Range Shrinkage when Moths swarm flashlight/searchlight beam!
+      if (flashlightOn) {
+        const shrinkFactor = flareActive ? 1.0 : 1.0 - mothOcclusion * cfg.mothBeamShrinkMax;
+        const flicker = !flareActive && mothOcclusion > 0.2 ? 0.78 + 0.22 * Math.sin(nowSec * 38) : 1.0;
+        flashlightSpot.intensity = cfg.flashlightIntensity * shrinkFactor * flicker;
+        flashlightSpot.distance = cfg.flashlightDistance * shrinkFactor;
+      } else {
+        flashlightSpot.intensity = 0;
+      }
+
+      const showMothsInBeam = (mothOcclusion >= 0.16 && viewMode === 'exterior') || (flareActive && viewMode === 'exterior');
+      for (let mi = 0; mi < world.moths.length; mi++) {
+        const m = world.moths[mi];
+        m.mesh.visible = showMothsInBeam;
+        if (!showMothsInBeam) continue;
         m.angle += m.speed * dt;
-        const beamX = playerGroup.position.x + Math.sin(playerYaw) * 2.2;
-        const beamZ = playerGroup.position.z + Math.cos(playerYaw) * 2.2;
-        const rad = m.radius * (1.4 - mothOcclusion * 0.65);
-        m.mesh.position.set(
-          beamX + Math.cos(m.angle) * rad,
-          m.height + Math.sin(nowSec * 8 + m.phase) * 0.35,
-          beamZ + Math.sin(m.angle) * rad,
-        );
+        if (flareActive) {
+          // Diverted to glowing ground Flare Decoy!
+          const rad = 0.5 + (mi % 4) * 0.34;
+          m.mesh.position.set(
+            flareX + Math.cos(m.angle) * rad,
+            0.48 + (mi % 4) * 0.24 + Math.sin(nowSec * 12 + m.phase) * 0.18,
+            flareZ + Math.sin(m.angle) * rad,
+          );
+        } else {
+          // Swarm tightly along the player's active Flashlight SpotLight cone (1.8m .. 6.2m forward!)
+          const alongBeam = 1.7 + ((mi * 0.37) % 4.3);
+          const bx = playerGroup.position.x + Math.sin(playerYaw) * alongBeam;
+          const bz = playerGroup.position.z + Math.cos(playerYaw) * alongBeam;
+          const coneRad = m.radius * (0.42 + alongBeam * 0.16);
+          m.mesh.position.set(
+            bx + Math.cos(m.angle) * coneRad,
+            0.78 + (mi % 4) * 0.26 + Math.sin(nowSec * 14 + m.phase) * 0.22,
+            bz + Math.sin(m.angle) * coneRad,
+          );
+        }
         m.mesh.rotation.y = -m.angle;
-        const flap = Math.sin(nowSec * 36 + m.phase) * 0.85;
+        const flap = Math.sin(nowSec * 42 + m.phase) * 0.92;
         m.wingL.rotation.z = flap;
         m.wingR.rotation.z = -flap;
       }
 
-      // 2) Scent Mask Timer & 3 Flanking Frost Wolves
+      // 2) Scent Mask Timer & 3 Flanking Frost Wolves (5A Anti-Cheese + 1.5s Unstuck + 5B LOS Occlusion!)
       if (scentMaskTimer > 0) {
         scentMaskTimer = Math.max(0, scentMaskTimer - dt);
         scentMistTick -= dt;
@@ -3136,23 +4013,63 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       let wolvesFleeCount = 0;
       for (const w of world.wolves) {
         if (w.state === 'dead') continue;
-        const res = stepWolfLogic(
-          w,
-          dt,
-          playerGroup.position.x,
-          playerGroup.position.z,
-          playerYaw,
-          PLAYER_RADIUS,
-          inPool,
-          viewMode === 'interior',
-          scentMaskTimer > 0,
-          world.poolCenter,
-          world.colliders,
-          world.bounds,
-          cfg,
-        );
+        if (w.staggerTimer > 0) w.staggerTimer = Math.max(0, w.staggerTimer - dt);
+        if (w.evadeTimer > 0) w.evadeTimer = Math.max(0, w.evadeTimer - dt);
+
+        const prevX = w.x;
+        const prevZ = w.z;
+        let tryingToMove = false;
+        let intentX = playerGroup.position.x - w.x;
+        let intentZ = playerGroup.position.z - w.z;
+
+        if (w.staggerTimer <= 0) {
+          if (w.evadeTimer > 0 && inPool && scentMaskTimer <= 0) {
+            // 5A #4 Safe-zone anti-cheese: retreat & circle behind cover instead of standing still!
+            const ev = computeAntiCheeseEvadeStep(
+              w.x,
+              w.z,
+              playerGroup.position.x,
+              playerGroup.position.z,
+              world.poolCenter,
+              effPoolRadius,
+              cfg.wolfSpeed,
+              dt,
+              false,
+              world.colliders,
+              world.bounds,
+              w.radius,
+            );
+            w.x = ev.x;
+            w.z = ev.z;
+            w.yaw = Math.atan2(w.x - prevX, w.z - prevZ);
+            tryingToMove = true;
+            intentX = w.x - prevX;
+            intentZ = w.z - prevZ;
+          } else {
+            const res = stepWolfLogic(
+              w,
+              dt,
+              playerGroup.position.x,
+              playerGroup.position.z,
+              playerYaw,
+              PLAYER_RADIUS,
+              inPool,
+              viewMode === 'interior',
+              scentMaskTimer > 0,
+              world.poolCenter,
+              world.colliders,
+              world.bounds,
+              cfg,
+            );
+            tryingToMove = w.state === 'flank' || w.state === 'flee';
+            if (res.biteDamage > 0) damagePlayer(res.biteDamage);
+          }
+
+          // 5A #5 1.5s Stuck Obstacle Unstuck / Vault Recovery
+          stepStuckRecovery(w, prevX, prevZ, intentX, intentZ, tryingToMove, dt, world.colliders, world.bounds, cfg.enemyStuckSec);
+        }
+
         if (w.state === 'flee') wolvesFleeCount++;
-        if (res.biteDamage > 0) damagePlayer(res.biteDamage);
 
         if (viewMode === 'exterior') {
           const sep = resolveCirclePairXZ(playerGroup.position.x, playerGroup.position.z, PLAYER_RADIUS, w.x, w.z, w.radius, 0.5);
@@ -3163,14 +4080,32 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
             w.z = sep.bz;
           }
         }
+
+        // 5B Line-of-Sight Occlusion: hide enemy mesh when occluded behind solid cover!
+        const hasLos = viewMode === 'interior' || hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, w.x, w.z, world.colliders);
+        w.group.visible = hasLos;
         w.group.position.set(w.x, w.state === 'flank' || w.state === 'flee' ? Math.abs(Math.sin(nowSec * 14 + w.animPhase)) * 0.1 : 0, w.z);
         w.group.rotation.y = w.yaw;
         w.bodyMat.emissive.setHex(w.hitFlashSec > 0 ? 0xffffff : w.state === 'flee' ? 0x0d9488 : 0x0f172a);
         w.bodyMat.emissiveIntensity = w.hitFlashSec > 0 ? 1.8 : w.state === 'flee' ? 0.65 : 0.25;
+
+        const wBadge = alertEls[w.id];
+        if (wBadge) {
+          const sc = projectToScreen(w.x, 1.45, w.z);
+          if (hasLos && sc.visible && w.alertStage !== 'unaware') {
+            wBadge.classList.remove('hidden');
+            wBadge.classList.toggle('is-suspicious', w.alertStage === 'suspicious');
+            wBadge.textContent = w.alertStage === 'suspicious' ? '?' : '!';
+            wBadge.style.left = `${sc.x}px`;
+            wBadge.style.top = `${sc.y}px`;
+          } else {
+            wBadge.classList.add('hidden');
+          }
+        }
       }
       p3dRoot.dataset.wolvesFlee = String(wolvesFleeCount);
 
-      // 3) Vision-Frozen Stalker (Freezes in Flashlight OR Manual Front Searchlight!)
+      // 3) Vision-Frozen Stalker (5A Stagger + Unstuck + 5B LOS Occlusion!)
       let searchlightFreezeCheck = false;
       if (mannedStation === 'searchlight' && world.stalker.state !== 'dead') {
         const slSlot = getSlotWithDevice('searchlight');
@@ -3185,25 +4120,44 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
 
       if (world.stalker.state !== 'dead') {
-        const sRes = stepStalkerLogic(
-          world.stalker,
-          dt,
-          playerGroup.position.x,
-          playerGroup.position.z,
-          playerYaw,
-          PLAYER_RADIUS,
-          flashlightOn && spawnGraceSec <= 0,
-          inPool,
-          viewMode === 'interior',
-          searchlightFreezeCheck,
-          world.poolCenter,
-          world.colliders,
-          world.bounds,
-          cfg,
-        );
-        if (sRes.warnIceCrack) playAudioAsset(iceCrackAudio);
-        if (sRes.pounceDamage > 0) damagePlayer(sRes.pounceDamage);
+        if (world.stalker.staggerTimer > 0) world.stalker.staggerTimer = Math.max(0, world.stalker.staggerTimer - dt);
+        const stPrevX = world.stalker.x;
+        const stPrevZ = world.stalker.z;
+        if (world.stalker.staggerTimer <= 0) {
+          const sRes = stepStalkerLogic(
+            world.stalker,
+            dt,
+            playerGroup.position.x,
+            playerGroup.position.z,
+            playerYaw,
+            PLAYER_RADIUS,
+            flashlightOn && spawnGraceSec <= 0,
+            inPool,
+            viewMode === 'interior',
+            searchlightFreezeCheck,
+            world.poolCenter,
+            world.colliders,
+            world.bounds,
+            cfg,
+          );
+          if (sRes.warnIceCrack) playAudioAsset(iceCrackAudio);
+          if (sRes.pounceDamage > 0) damagePlayer(sRes.pounceDamage);
+          stepStuckRecovery(
+            world.stalker,
+            stPrevX,
+            stPrevZ,
+            playerGroup.position.x - world.stalker.x,
+            playerGroup.position.z - world.stalker.z,
+            world.stalker.state === 'rush',
+            dt,
+            world.colliders,
+            world.bounds,
+            cfg.enemyStuckSec,
+          );
+        }
 
+        const stLos = viewMode === 'interior' || hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, world.stalker.x, world.stalker.z, world.colliders);
+        world.stalker.group.visible = stLos;
         world.stalker.group.position.set(
           world.stalker.x,
           world.stalker.state === 'rush' ? Math.abs(Math.sin(nowSec * 16)) * 0.12 : 0,
@@ -3228,14 +4182,19 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           world.stalker.eyeMat.emissive.setHex(0x7dd3fc);
         }
 
-        // World Badge for Stalker
         const stEl = alertEls.stalker_0;
         const sc = projectToScreen(world.stalker.x, 3.05, world.stalker.z);
-        if (sc.visible && (world.stalker.state === 'frozen' || world.stalker.state === 'pounce_windup')) {
+        if (stLos && sc.visible && (world.stalker.state === 'frozen' || world.stalker.state === 'pounce_windup' || world.stalker.alertStage === 'suspicious')) {
           stEl.classList.remove('hidden');
           stEl.classList.toggle('is-frozen-stalker', world.stalker.state === 'frozen');
           stEl.classList.toggle('is-charging', world.stalker.state === 'pounce_windup');
-          stEl.textContent = world.stalker.state === 'frozen' ? '❄ 👁' : `◆ ${world.stalker.windupTimer.toFixed(1)}s`;
+          stEl.classList.toggle('is-suspicious', world.stalker.state === 'lurk' && world.stalker.alertStage === 'suspicious');
+          stEl.textContent =
+            world.stalker.state === 'frozen'
+              ? '❄ 👁'
+              : world.stalker.state === 'pounce_windup'
+                ? `◆ ${world.stalker.windupTimer.toFixed(1)}s`
+                : '?';
           stEl.style.left = `${sc.x}px`;
           stEl.style.top = `${sc.y}px`;
         } else {
@@ -3245,41 +4204,92 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p3dRoot.dataset.stalker = world.stalker.state;
 
       // =====================================================================
-      // 2A Ice Beasts (Front Hull Collision Damage on Train Crash!)
+      // 2A + 5A + 5B Ice Beasts (Anti-Cheese Pool Shock Drain + 1.5s Unstuck + LOS + ?/!)
       // =====================================================================
       let stunnedCount = 0;
       for (const b of world.beasts) {
         if (b.state === 'dead') continue;
-        const evs = stepBeastLogic(
-          b,
-          dt,
-          playerGroup.position.x,
-          playerGroup.position.z,
-          playerYaw,
-          PLAYER_RADIUS,
-          flashlightOn && spawnGraceSec <= 0 && viewMode === 'exterior',
-          inPool,
-          world.poolCenter,
-          world.colliders,
-          world.bounds,
-          cfg,
-        );
-        for (const ev of evs) {
-          if (ev.type === 'wake' || ev.type === 'charge_start') playAudioAsset(iceCrackAudio);
-          else if (ev.type === 'wall_stun') {
-            playAudioAsset(iceCrackAudio);
-            spawnIceBurst(b.x, 1.1, b.z, 14, 5.2);
-            // 3C Front Hull Collision Priority Damage! (Reduced 30% if Front has Armor/Searchlight!)
-            if (ev.obstacleId === 'snow_train') {
-              const frontSlot = getSlotById('slot_front');
-              const armorMul = frontSlot.device === 'searchlight' ? 0.7 : 1.0;
-              frontHullIntegrity = Math.max(0, frontHullIntegrity - Math.round(14 * armorMul));
-              p3dRoot.dataset.frontHull = String(Math.round(frontHullIntegrity));
+        if (b.staggerTimer > 0) b.staggerTimer = Math.max(0, b.staggerTimer - dt);
+        if (b.evadeTimer > 0) b.evadeTimer = Math.max(0, b.evadeTimer - dt);
+        if (b.shockCooldown > 0) b.shockCooldown = Math.max(0, b.shockCooldown - dt);
+
+        const prevX = b.x;
+        const prevZ = b.z;
+        if (b.staggerTimer <= 0) {
+          if (b.evadeTimer > 0 && inPool && b.state !== 'stunned') {
+            // 5A #4 Safe-zone anti-cheese: Heavy beast slams light pool border draining thermal heat OR flanks to cover!
+            const ev = computeAntiCheeseEvadeStep(
+              b.x,
+              b.z,
+              playerGroup.position.x,
+              playerGroup.position.z,
+              world.poolCenter,
+              effPoolRadius,
+              cfg.beastSpeed,
+              dt,
+              b.shockCooldown <= 0,
+              world.colliders,
+              world.bounds,
+              b.radius,
+            );
+            b.x = ev.x;
+            b.z = ev.z;
+            if (ev.slammedPoolBorder) {
+              b.shockCooldown = 4.5;
+              thermalHeat = Math.max(0, thermalHeat - cfg.safePoolShockDrain);
+              spawnSparks(b.x, 1.0, b.z, 10);
+              playAudioAsset(iceCrackAudio);
+              spawnDamagePopup(`⚡ 光池受擊 -${cfg.safePoolShockDrain}熱`, b.x, 2.2, b.z, 'weakspot');
             }
-          } else if (ev.type === 'melee_hit' || ev.type === 'charge_hit') {
-            damagePlayer(ev.damage ?? cfg.beastDamage);
+          } else {
+            const evs = stepBeastLogic(
+              b,
+              dt,
+              playerGroup.position.x,
+              playerGroup.position.z,
+              playerYaw,
+              PLAYER_RADIUS,
+              flashlightOn && spawnGraceSec <= 0 && viewMode === 'exterior',
+              inPool,
+              world.poolCenter,
+              world.colliders,
+              world.bounds,
+              cfg,
+            );
+            for (const ev of evs) {
+              if (ev.type === 'wake' || ev.type === 'charge_start') {
+                b.alertStage = 'hostile';
+                playAudioAsset(iceCrackAudio);
+              } else if (ev.type === 'wall_stun') {
+                playAudioAsset(iceCrackAudio);
+                spawnIceBurst(b.x, 1.1, b.z, 14, 5.2);
+                if (ev.obstacleId === 'snow_train') {
+                  const frontSlot = getSlotById('slot_front');
+                  const armorMul = frontSlot.device === 'searchlight' ? 0.7 : 1.0;
+                  frontHullIntegrity = Math.max(0, frontHullIntegrity - Math.round(14 * armorMul));
+                  p3dRoot.dataset.frontHull = String(Math.round(frontHullIntegrity));
+                }
+              } else if (ev.type === 'melee_hit' || ev.type === 'charge_hit') {
+                damagePlayer(ev.damage ?? cfg.beastDamage);
+              }
+            }
           }
+
+          // 5A #5 1.5s Stuck Unstuck Recovery
+          stepStuckRecovery(
+            b,
+            prevX,
+            prevZ,
+            playerGroup.position.x - b.x,
+            playerGroup.position.z - b.z,
+            b.state === 'chase' || b.state === 'charging',
+            dt,
+            world.colliders,
+            world.bounds,
+            cfg.enemyStuckSec,
+          );
         }
+
         if (b.state === 'stunned') stunnedCount++;
 
         if (viewMode === 'exterior') {
@@ -3293,6 +4303,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           }
         }
 
+        const bLos = viewMode === 'interior' || hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, b.x, b.z, world.colliders);
+        b.group.visible = bLos;
         b.group.position.set(b.x, b.state === 'charging' ? Math.abs(Math.sin(nowSec * 22)) * 0.14 : 0, b.z);
         b.group.rotation.y = b.yaw;
 
@@ -3325,11 +4337,19 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const badge = alertEls[b.id];
         if (badge) {
           const sc = projectToScreen(b.x, 2.35, b.z);
-          if (sc.visible && b.state !== 'dormant') {
+          if (bLos && sc.visible && (b.state !== 'dormant' || b.alertStage === 'suspicious')) {
             badge.classList.remove('hidden');
             badge.classList.toggle('is-charging', b.state === 'charge_windup' || b.state === 'charging');
             badge.classList.toggle('is-stunned', b.state === 'stunned');
-            badge.textContent = b.state === 'stunned' ? `🔥 ${b.stateTimer.toFixed(1)}s` : b.state === 'charging' ? '⚡' : '!';
+            badge.classList.toggle('is-suspicious', b.state === 'dormant' && b.alertStage === 'suspicious');
+            badge.textContent =
+              b.state === 'stunned'
+                ? `🔥 ${b.stateTimer.toFixed(1)}s`
+                : b.state === 'charging'
+                  ? '⚡'
+                  : b.state === 'dormant' && b.alertStage === 'suspicious'
+                    ? '?'
+                    : '!';
             badge.style.left = `${sc.x}px`;
             badge.style.top = `${sc.y}px`;
           } else {
@@ -3340,14 +4360,14 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p3dRoot.dataset.stunned = String(stunnedCount);
 
       // =====================================================================
-      // 2B + 3C Siege Swarmers (Prioritize Swarming REAR CAR `world.rearSiegeTarget`!)
+      // 2B + 3C + 5A Siege Swarmers (With Stagger + 1.5s Stuck Unstuck + LOS!)
       // =====================================================================
       for (const sw of world.swarmers) {
         if (!sw.active) continue;
         if (sw.attackCooldown > 0) sw.attackCooldown = Math.max(0, sw.attackCooldown - dt);
         if (sw.hitFlashSec > 0) sw.hitFlashSec = Math.max(0, sw.hitFlashSec - dt);
+        if (sw.staggerTimer > 0) sw.staggerTimer = Math.max(0, sw.staggerTimer - dt);
 
-        // Prioritize Rear Car unless player is very close outside!
         const dPlayer = Math.hypot(playerGroup.position.x - sw.x, playerGroup.position.z - sw.z);
         const chasePlayer = viewMode === 'exterior' && dPlayer < 5.5;
         const tx = chasePlayer ? playerGroup.position.x : world.rearSiegeTarget.x;
@@ -3356,14 +4376,18 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const dz = tz - sw.z;
         const dist = Math.hypot(dx, dz);
 
-        if (dist > sw.radius + 0.45) {
+        if (sw.staggerTimer <= 0 && dist > sw.radius + 0.45) {
+          const prevX = sw.x;
+          const prevZ = sw.z;
           const nx = sw.x + (dx / dist) * cfg.swarmerSpeed * dt;
           const nz = sw.z + (dz / dist) * cfg.swarmerSpeed * dt;
           const res = resolveCircleCollidersXZ(nx, nz, sw.radius, world.colliders, world.bounds);
           sw.x = res.x;
           sw.z = res.z;
+          stepStuckRecovery(sw, prevX, prevZ, dx, dz, true, dt, world.colliders, world.bounds, cfg.enemyStuckSec);
         }
         sw.yaw += shortestAngleDelta(sw.yaw, Math.atan2(dx, dz)) * Math.min(1, dt * 8);
+        sw.group.visible = viewMode === 'interior' || hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, sw.x, sw.z, world.colliders);
         sw.group.position.set(sw.x, Math.abs(Math.sin(nowSec * 14 + sw.animPhase)) * 0.1, sw.z);
         sw.group.rotation.y = sw.yaw;
         sw.coreMat.emissiveIntensity = sw.hitFlashSec > 0 ? 7.0 : 3.0;
@@ -3411,14 +4435,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         promptChipEl.classList.add('hidden');
       }
 
-      // HUD Metric Updates (Zero Sentences!)
+      // HUD Metric Updates
       hpFillEl.style.width = `${Math.round((playerHp / cfg.playerMaxHp) * 100)}%`;
       hpValEl.textContent = String(Math.round(playerHp));
       tempIconEl.textContent = inPool ? '☀' : '❄';
       tempFillEl.style.width = `${Math.round(bodyTemp)}%`;
       tempValEl.textContent = String(Math.round(bodyTemp));
+      staminaFillEl.style.width = `${Math.round((stamina / cfg.playerMaxStamina) * 100)}%`;
+      staminaValEl.textContent = String(Math.round(stamina));
       p3dRoot.dataset.hp = String(Math.round(playerHp));
       p3dRoot.dataset.temp = String(Math.round(bodyTemp));
+      p3dRoot.dataset.stamina = String(Math.round(stamina));
 
       // Thermal Needle & LED
       const needleDeg = -90 + (thermalHeat / 100) * 180;
@@ -3449,7 +4476,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         reticleAmmoEl.textContent = '🔦';
         reloadRingEl.style.strokeDashoffset = String(RING_CIRC);
       } else {
-        weaponIconEl.textContent = hasFlamethrower ? '🔥' : '🔫';
+        weaponIconEl.textContent = hasFlamethrower ? '🔥' : suppressorOn ? '🔇' : '🔫';
         ammoMagEl.textContent = String(ammoInMag);
         ammoResEl.textContent = String(reserveAmmo);
         ammoResWrapEl.style.display = '';
@@ -3484,13 +4511,27 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
     }
 
-    // Update Particle Pools & Tracers (ZERO dynamic geometry allocations!)
+    // Update Particle Pools, Gibs, Sound Wave Rings & Tracers (ZERO dynamic geometry allocations!)
     updateParticlePool(iceShardPool, dt);
     updateParticlePool(sparkPool, dt);
     updateParticlePool(flamePool, dt);
     updateParticlePool(smokePool, dt);
     updateParticlePool(scentPool, dt);
     updateParticlePool(steamPool, dt);
+    updateParticlePool(gibPool, dt);
+    p3dRoot.dataset.gibs = String(gibPool.reduce((acc, p) => acc + (p.life > 0 ? 1 : 0), 0));
+
+    for (const sr of soundRingPool) {
+      if (sr.life <= 0) continue;
+      sr.life -= dt;
+      if (sr.life <= 0) {
+        sr.mesh.visible = false;
+        continue;
+      }
+      const prog = 1 - sr.life / sr.maxLife;
+      sr.mesh.scale.setScalar(0.35 + prog * sr.maxRadius);
+      sr.mat.opacity = (1 - prog) * 0.72;
+    }
 
     for (const tr of tracerPool) {
       if (tr.life <= 0) continue;
@@ -3499,7 +4540,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       else tr.mat.opacity = tr.life / tr.maxLife;
     }
 
-    // Snowfall drift
+    // Snowfall drift across expanded map
     if (cfg.snowEnabled) {
       const posAttr = world.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < posAttr.count; i++) {
@@ -3508,8 +4549,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         let sz = world.snowPositions[i * 3 + 2] + dt * 0.7;
         if (sy < 0) {
           sy = 10.8;
-          sx = (Math.random() - 0.5) * 48;
-          sz = (Math.random() - 0.5) * 40 + 4;
+          sx = (Math.random() - 0.5) * 66;
+          sz = (Math.random() - 0.5) * 48 + 7;
         }
         world.snowPositions[i * 3] = sx;
         world.snowPositions[i * 3 + 1] = sy;
@@ -3534,7 +4575,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p.el.style.opacity = String(Math.min(1, (p.life / p.maxLife) * 1.5));
     }
 
-    // 4B Smooth Isometric Camera Follow (Pulled-Back Default + Subtle Micro Zoom-In When Interacting!)
+    // 4B + 5A #8 Fixed 45° Isometric Camera Follow (Never rotates inside interior!)
     let interactBoost = 0;
     if (phase === 'playing' && !paramsOpen && !routeModalOpen && mannedStation === 'none') {
       if (viewMode === 'interior') {
@@ -3566,7 +4607,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     camTarget.y += (desiredY - camTarget.y) * Math.min(1, dt * cfg.cameraFollowLerp);
     camTarget.z += (desiredZ - camTarget.z) * Math.min(1, dt * cfg.cameraFollowLerp);
 
-    const shake = camShakeTimer > 0 ? (Math.random() - 0.5) * 0.22 : 0;
+    const shake = cfg.screenShakeEnabled && camShakeTimer > 0 ? (Math.random() - 0.5) * 0.22 : 0;
     const tiltRad = (cfg.cameraTiltDeg * Math.PI) / 180;
     const dist = 30;
     const hDist = Math.cos(tiltRad) * dist;

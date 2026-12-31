@@ -129,6 +129,36 @@ export interface SnowTrainConfig {
   weakspotDamage: number;
   rifleRecoilKick: number;
 
+  // 5A & 5B: Turret Smoothing, Hit Feel, Flare Decoy, Stamina/Dodge/Melee, Sound/Suppressor, Gibs
+  turretDeadzoneMeters: number;
+  turretMaxAngSpeed: number;
+  turretSmoothLerp: number;
+  screenShakeEnabled: boolean;
+  hitStaggerSec: number;
+  headshotDamageMul: number;
+  enemyStuckSec: number;
+  safePoolShockDrain: number;
+  flareDecoyDurationSec: number;
+  mothBeamShrinkMax: number;
+  playerMaxStamina: number;
+  staminaRegenPerSec: number;
+  dodgeCost: number;
+  dodgeDurationSec: number;
+  dodgeIFrameSec: number;
+  dodgeCooldownSec: number;
+  dodgeSpeedMul: number;
+  meleeCost: number;
+  meleeDamage: number;
+  meleeBackstabMul: number;
+  meleeRange: number;
+  meleeCooldownSec: number;
+  gunshotSoundRadius: number;
+  suppressedSoundRadius: number;
+  footstepSoundRadius: number;
+  meleeSoundRadius: number;
+  gibPoolMax: number;
+  bloodDecalPoolMax: number;
+
   // HUD
   showStatsHud: boolean;
 }
@@ -247,6 +277,36 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   weakspotDamage: 35,
   rifleRecoilKick: 0.22,
 
+  // 5A & 5B
+  turretDeadzoneMeters: 1.5,
+  turretMaxAngSpeed: 4.0,
+  turretSmoothLerp: 9.0,
+  screenShakeEnabled: true,
+  hitStaggerSec: 0.16,
+  headshotDamageMul: 1.8,
+  enemyStuckSec: 1.5,
+  safePoolShockDrain: 12,
+  flareDecoyDurationSec: 8.5,
+  mothBeamShrinkMax: 0.48,
+  playerMaxStamina: 100,
+  staminaRegenPerSec: 22,
+  dodgeCost: 28,
+  dodgeDurationSec: 0.36,
+  dodgeIFrameSec: 0.28,
+  dodgeCooldownSec: 0.9,
+  dodgeSpeedMul: 2.35,
+  meleeCost: 22,
+  meleeDamage: 42,
+  meleeBackstabMul: 2.8,
+  meleeRange: 2.65,
+  meleeCooldownSec: 0.48,
+  gunshotSoundRadius: 16.5,
+  suppressedSoundRadius: 7.2,
+  footstepSoundRadius: 4.6,
+  meleeSoundRadius: 1.8,
+  gibPoolMax: 24,
+  bloodDecalPoolMax: 32,
+
   showStatsHud: true,
 };
 
@@ -274,7 +334,8 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
   { key: 'snowEnabled', category: '光池與氛圍', label: '飄雪粒子', unit: '', kind: 'boolean', note: '效能開關' },
   { key: 'flashlightIntensity', category: '手電筒與生態', label: '手電筒強度', unit: 'cd', kind: 'number', min: 30, max: 180, step: 5, note: 'SpotLight 光錐' },
   { key: 'flashlightAngleDeg', category: '手電筒與生態', label: '光錐張角', unit: '°', kind: 'number', min: 18, max: 60, step: 2, note: '照到追獵者即凍結' },
-  { key: 'mothAttractRate', category: '手電筒與生態', label: '飛蛾聚攏速度', unit: '/s', kind: 'number', min: 0.1, max: 1.5, step: 0.05, note: '開燈遮視線速率' },
+  { key: 'mothAttractRate', category: '手電筒與生態', label: '飛蛾撲光速度', unit: '/s', kind: 'number', min: 0.1, max: 1.5, step: 0.05, note: '撲光束縮減光影範圍' },
+  { key: 'flareDecoyDurationSec', category: '手電筒與生態', label: '光誘餌持續', unit: 's', kind: 'number', min: 4, max: 18, step: 0.5, note: '丟出 [G] 引開光束飛蛾' },
   { key: 'wolfSpeed', category: '手電筒與生態', label: '冰原狼移速', unit: 'm/s', kind: 'number', min: 3, max: 8, step: 0.2, note: '2–3 隻包抄側翼' },
   { key: 'scentMaskDurationSec', category: '手電筒與生態', label: '氣味遮蔽秒數', unit: 's', kind: 'number', min: 6, max: 30, step: 1, note: '驅散冰原狼' },
   { key: 'stalkerRushSpeed', category: '手電筒與生態', label: '追獵者背襲移速', unit: 'm/s', kind: 'number', min: 4, max: 12, step: 0.2, note: '背對/關燈高速逼近' },
@@ -286,8 +347,10 @@ export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
   { key: 'siegeSwarmerCount', category: '車廂與熱能池', label: '圍城小怪數', unit: '隻', kind: 'number', min: 6, max: 10, step: 1, note: '優先圍攻後區車廂' },
   { key: 'engineOffCoolRate', category: '車廂與熱能池', label: '熄爐降熱', unit: '/s', kind: 'number', min: 8, max: 35, step: 1, note: '切引擎降溫速率' },
   { key: 'turretDamage', category: '車廂與熱能池', label: '手動炮塔傷害', unit: 'HP', kind: 'number', min: 12, max: 60, step: 2, note: '後區放對 +35%' },
-  { key: 'weakspotDamage', category: '射擊與相機', label: '熱核弱點傷害', unit: 'HP', kind: 'number', min: 15, max: 80, step: 5, note: '手動瞄準弱點' },
+  { key: 'turretDeadzoneMeters', category: '射擊與相機', label: '炮塔近距死區', unit: 'm', kind: 'number', min: 0.5, max: 3.5, step: 0.25, note: '死區內停止追蹤防晃動' },
+  { key: 'weakspotDamage', category: '射擊與相機', label: '弱點基礎傷害', unit: 'HP', kind: 'number', min: 15, max: 80, step: 5, note: '爆頭再 ×1.8' },
   { key: 'rifleRecoilKick', category: '射擊與相機', label: '射擊後座力', unit: '', kind: 'number', min: 0.05, max: 0.5, step: 0.02, note: '真實鏡頭與槍口後座' },
+  { key: 'screenShakeEnabled', category: '射擊與相機', label: '命中微震屏', unit: '', kind: 'boolean', note: '打擊感震屏開關（可關）' },
   { key: 'shadowMapSize', category: '射擊與相機', label: '陰影解析度', unit: '', kind: 'select', options: [512, 1024, 2048], note: '預設 1024 兼顧 60FPS' },
   { key: 'showStatsHud', category: '射擊與相機', label: '左上效能統計', unit: '', kind: 'boolean', note: 'FPS／物件／面數' },
 ];

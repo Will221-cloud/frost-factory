@@ -547,6 +547,150 @@ import {
   );
 }
 
+import {
+  computeAntiCheeseEvadeStep,
+  computePartDamage,
+  evaluateMeleeHit,
+  evaluateSoundAlert,
+  hasLineOfSightXZ,
+  selectRandomizedCoverIndices,
+  stepSmoothTurretYaw,
+  stepStuckRecovery,
+} from '../src/3d/logic.ts';
+
+// =========================================================================
+// Test 14 (5A #1): Turret / Searchlight 1.5m Near-Distance Deadzone & Angular Speed Cap
+// =========================================================================
+{
+  const holdYaw = stepSmoothTurretYaw(0.8, 0, 0, 0.7, 0.6, 0.05, cfg.turretDeadzoneMeters, cfg.turretMaxAngSpeed, cfg.turretSmoothLerp);
+  const deadzoneHeld = holdYaw === 0.8;
+  const smoothYaw = stepSmoothTurretYaw(0, 0, 0, 10, 0, 0.05, cfg.turretDeadzoneMeters, cfg.turretMaxAngSpeed, cfg.turretSmoothLerp);
+  const maxAllowed = cfg.turretMaxAngSpeed * 0.05 + 1e-6;
+  const cappedSmooth = smoothYaw > 0 && smoothYaw <= maxAllowed;
+
+  check(
+    '5A Turret 1.5m Near Deadzone & Max Angular Speed Clamping',
+    deadzoneHeld && cappedSmooth,
+    `deadzoneHeld=${deadzoneHeld}(yaw=${holdYaw}), farStep=${smoothYaw.toFixed(3)}<=cap(${maxAllowed.toFixed(3)})`,
+  );
+}
+
+// =========================================================================
+// Test 15 (5A #4 & #5): Safe-Pool Anti-Cheese Evade/Pool-Shock & 1.5s Stuck Unstuck Recovery
+// =========================================================================
+{
+  // Heavy beast near pool border slams light pool perimeter & retreats outward
+  const slam = computeAntiCheeseEvadeStep(
+    poolCenter.x,
+    poolCenter.z + cfg.lightPoolRadius + 0.8,
+    poolCenter.x,
+    poolCenter.z,
+    poolCenter,
+    cfg.lightPoolRadius,
+    cfg.beastSpeed,
+    0.1,
+    true,
+    colliders,
+    bounds,
+    0.95,
+  );
+  // Wolf retreats/circles laterally away from player firing line
+  const evade = computeAntiCheeseEvadeStep(
+    0,
+    12,
+    0,
+    2,
+    poolCenter,
+    cfg.lightPoolRadius,
+    cfg.wolfSpeed,
+    0.2,
+    false,
+    colliders,
+    bounds,
+    0.62,
+  );
+  const movedAway = Math.hypot(evade.x - 0, evade.z - 12) > 0.5 && !evade.slammedPoolBorder;
+
+  // Stuck monster with speed ≈ 0 for 1.5s triggers forced displacement!
+  const stuckMob = { x: 0, z: 10, radius: 0.65, stuckTimer: 0 };
+  let unstuckTriggered = false;
+  for (let i = 0; i < 16; i++) {
+    if (stepStuckRecovery(stuckMob, stuckMob.x, stuckMob.z, 0, 1, true, 0.1, colliders, bounds, cfg.enemyStuckSec)) {
+      unstuckTriggered = true;
+      break;
+    }
+  }
+  const displaced = Math.hypot(stuckMob.x - 0, stuckMob.z - 10) > 0.8;
+
+  check(
+    '5A Safe-Zone Anti-Cheese Pool Shock/Evade & 1.5s Stuck Unstuck',
+    slam.slammedPoolBorder && movedAway && unstuckTriggered && displaced,
+    `poolShock=${slam.slammedPoolBorder}, wolfEvade=${movedAway}, unstuck=${unstuckTriggered}(dist=${Math.hypot(stuckMob.x, stuckMob.z - 10).toFixed(2)}m)`,
+  );
+}
+
+// =========================================================================
+// Test 16 (5B): LOS Occlusion Behind Solid Cover & 2-Stage Sound Alert + Suppressor Radius
+// =========================================================================
+{
+  // Cover box sitting straight between player (0, 2) and enemy (0, 14)
+  const testColliders = [{ id: 'wall', minX: -2, maxX: 2, minZ: 7, maxZ: 9, blocksBullets: true }];
+  const blockedLos = !hasLineOfSightXZ(0, 2, 0, 14, testColliders);
+  const clearLos = hasLineOfSightXZ(0, 2, 6, 14, testColliders);
+
+  // Two-stage acoustic alert: unaware -> suspicious (?) -> hostile (!)
+  const s1 = evaluateSoundAlert('unaware', 12, cfg.gunshotSoundRadius);
+  const s2 = evaluateSoundAlert(s1, 12, cfg.gunshotSoundRadius);
+  // Suppressor shrinks sound radius so enemy at 12m stays completely unaware!
+  const suppressedUnaware = evaluateSoundAlert('unaware', 12, cfg.suppressedSoundRadius) === 'unaware';
+
+  check(
+    '5B LOS Occlusion Behind Cover, 2-Stage Sound Alert & Suppressor Shrink',
+    blockedLos && clearLos && s1 === 'suspicious' && s2 === 'hostile' && suppressedUnaware,
+    `blocked=${blockedLos}, clear=${clearLos}, soundStages=${s1}->${s2}, suppressedSilentAt12m=${suppressedUnaware}`,
+  );
+}
+
+// =========================================================================
+// Test 17 (5B): Head vs Body Part Damage (1.8x) & Silent Melee Backstab Execution (2.8x)
+// =========================================================================
+{
+  const headHit = computePartDamage(cfg.weakspotDamage, 'head', cfg.headshotDamageMul);
+  const bodyHit = computePartDamage(cfg.weakspotDamage, 'body', cfg.headshotDamageMul);
+  const shellHit = computePartDamage(cfg.weakspotDamage, 'shell', cfg.headshotDamageMul);
+  const headCritOk = headHit.isCritical && headHit.damage === Math.round(cfg.weakspotDamage * cfg.headshotDamageMul) && bodyHit.damage === cfg.weakspotDamage && shellHit.damage === 0;
+
+  // Player at (0, 0) facing +Z (yaw = 0), enemy at (0, 1.8) ALSO facing +Z (back turned to player!) -> Backstab!
+  const backstab = evaluateMeleeHit(0, 0, 0, 0, 1.8, 0, cfg.meleeRange, cfg.meleeDamage, cfg.meleeBackstabMul);
+  // Enemy facing -Z (yaw = PI, facing player) -> normal front melee!
+  const frontSlash = evaluateMeleeHit(0, 0, 0, 0, 1.8, Math.PI, cfg.meleeRange, cfg.meleeDamage, cfg.meleeBackstabMul);
+
+  check(
+    '5B Head/Body Part Damage (1.8x) & Silent Melee Backstab (2.8x)',
+    headCritOk && backstab.hit && backstab.isBackstab && backstab.damage > frontSlash.damage * 2 && frontSlash.hit && !frontSlash.isBackstab,
+    `head=${headHit.damage}/body=${bodyHit.damage}, backstab=${backstab.damage}, frontSlash=${frontSlash.damage}`,
+  );
+}
+
+// =========================================================================
+// Test 18 (5B): Deterministic 30-50% Randomized Cover Anchor Selection
+// =========================================================================
+{
+  let allInRange = true;
+  const sigs = new Set<string>();
+  for (let seed = 1001; seed <= 1020; seed++) {
+    const picks = selectRandomizedCoverIndices(10, seed);
+    if (picks.length < 3 || picks.length > 5) allInRange = false;
+    sigs.add(picks.join(','));
+  }
+
+  check(
+    '5B Deterministic 30-50% Randomized Cover Anchor Selection (No Dead Ends)',
+    allInRange && sigs.size >= 4,
+    `allInRange30to50Pct=${allInRange}, uniqueLayouts=${sigs.size}/20`,
+  );
+}
+
 const passed = results.filter((r) => r.pass).length;
 console.log(`\nOverall Snow Train 3D Verification: ${passed}/${results.length} CHECKS PASSED`);
 if (passed !== results.length) {
