@@ -275,6 +275,8 @@ export function stepBeastLogic(
   bounds: WorldBoundsXZ,
   cfg: SnowTrainConfig,
   inInterior = false,
+  flankTarget?: { x: number; z: number },
+  speedMul = 1,
 ): BeastStepEvent[] {
   const events: BeastStepEvent[] = [];
   if (b.state === 'dead') return events;
@@ -352,7 +354,7 @@ export function stepBeastLogic(
 
     const dirX = Math.sin(b.yaw);
     const dirZ = Math.cos(b.yaw);
-    const stepDist = cfg.beastChargeSpeed * dt;
+    const stepDist = cfg.beastChargeSpeed * speedMul * dt;
 
     const hit = sweptCircleRaycastXZ(b.x, b.z, dirX, dirZ, stepDist + 0.08, b.radius, colliders, bounds);
     if (hit) {
@@ -412,8 +414,12 @@ export function stepBeastLogic(
   }
 
   if (distPlayer > b.radius + playerRadius + 0.25) {
-    let nx = b.x + (dxToPlayer / distPlayer) * cfg.beastSpeed * dt;
-    let nz = b.z + (dzToPlayer / distPlayer) * cfg.beastSpeed * dt;
+    // A waypoint steers movement only. Melee and charge checks still target the real player.
+    const dx = (flankTarget?.x ?? playerX) - b.x;
+    const dz = (flankTarget?.z ?? playerZ) - b.z;
+    const targetDist = Math.max(0.01, Math.hypot(dx, dz));
+    let nx = b.x + (dx / targetDist) * cfg.beastSpeed * speedMul * dt;
+    let nz = b.z + (dz / targetDist) * cfg.beastSpeed * speedMul * dt;
     const pdx = nx - poolCenter.x;
     const pdz = nz - poolCenter.z;
     const pDist = Math.hypot(pdx, pdz);
@@ -501,6 +507,8 @@ export function stepWolfLogic(
   colliders: BoxColliderXZ[],
   bounds: WorldBoundsXZ,
   cfg: SnowTrainConfig,
+  flankTarget?: { x: number; z: number },
+  speedMul = 1,
 ): { biteDamage: number } {
   if (w.state === 'dead') return { biteDamage: 0 };
   if (w.attackCooldown > 0) w.attackCooldown = Math.max(0, w.attackCooldown - dt);
@@ -514,8 +522,8 @@ export function stepWolfLogic(
   if (scentMaskActive) {
     w.state = 'flee';
     const awayDist = Math.max(0.01, distP);
-    const nx = w.x - (dxP / awayDist) * cfg.wolfSpeed * 1.25 * dt;
-    const nz = w.z - (dzP / awayDist) * cfg.wolfSpeed * 1.25 * dt;
+    const nx = w.x - (dxP / awayDist) * cfg.wolfSpeed * 1.25 * speedMul * dt;
+    const nz = w.z - (dzP / awayDist) * cfg.wolfSpeed * 1.25 * speedMul * dt;
     const res = resolveCircleCollidersXZ(nx, nz, w.radius, colliders, bounds);
     w.x = res.x;
     w.z = res.z;
@@ -544,14 +552,14 @@ export function stepWolfLogic(
   w.state = 'flank';
   const flankYaw = playerYaw + w.flankAngleOffset;
   const useFlankPoint = distP > cfg.wolfFlankRadius * 0.72;
-  const targetX = useFlankPoint ? playerX + Math.sin(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerX;
-  const targetZ = useFlankPoint ? playerZ + Math.cos(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerZ;
+  const targetX = flankTarget?.x ?? (useFlankPoint ? playerX + Math.sin(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerX);
+  const targetZ = flankTarget?.z ?? (useFlankPoint ? playerZ + Math.cos(flankYaw) * cfg.wolfFlankRadius * 0.6 : playerZ);
   const tx = targetX - w.x;
   const tz = targetZ - w.z;
   const tDist = Math.max(0.01, Math.hypot(tx, tz));
 
-  let nx = w.x + (tx / tDist) * cfg.wolfSpeed * dt;
-  let nz = w.z + (tz / tDist) * cfg.wolfSpeed * dt;
+  let nx = w.x + (tx / tDist) * cfg.wolfSpeed * speedMul * dt;
+  let nz = w.z + (tz / tDist) * cfg.wolfSpeed * speedMul * dt;
 
   // Respect warm light pool safe boundary
   const pdx = nx - poolCenter.x;
@@ -986,7 +994,7 @@ export function selectRandomizedCoverIndices(totalAnchors: number, seed: number)
 
 // =========================================================================
 // Pack 6: Spare Device Rack (Zero-Cost Swap), Door-Seal Anti-Clip,
-//         Protection Zone A (Thermal Radiation Soft Ring) + B (Searchlight Sweep Repel)
+//         Protection Zone A (Thermal Radiation Soft Ring) + B (Searchlight Sweep Slow)
 // =========================================================================
 
 export type SpareDeviceType = Exclude<InteriorDeviceType, 'empty'>;
@@ -1090,6 +1098,9 @@ export function computeThermalProtectionRadius(
   return Number(radius.toFixed(2));
 }
 
+// Both sweep and overload use this same 30° cone, including the ground mesh.
+export const SEARCHLIGHT_HALF_ANGLE = Math.PI / 12;
+
 /**
  * Pack 6 #4B: Checks whether a ground point (ex, ez) lies inside the active Searchlight sweep cone.
  */
@@ -1100,7 +1111,7 @@ export function isPointInSearchlightBeam(
   originZ: number,
   beamYaw: number,
   maxDist: number,
-  halfAngleRad = Math.PI / 5.8,
+  halfAngleRad = SEARCHLIGHT_HALF_ANGLE,
 ): boolean {
   const dx = ex - originX;
   const dz = ez - originZ;
@@ -1112,11 +1123,19 @@ export function isPointInSearchlightBeam(
   return dot >= Math.cos(halfAngleRad);
 }
 
+/** Slow locomotion only. Timers, attack windups and collision resolution run at full speed. */
+export function searchlightSpeedMultiplier(lit: boolean, overloaded: boolean, guarding: boolean, cfg: SnowTrainConfig): number {
+  if (!lit) return 1;
+  const slow = (1 - cfg.searchlightSpeedMul) * (overloaded ? 1.75 : 1);
+  return Math.max(0.25, 1 - slow * (guarding ? 0.3 : 1));
+}
+
 export interface ProtectionZoneResult {
   x: number;
   z: number;
   inThermalRing: boolean;
   inSearchlightBeam: boolean;
+  searchlightSpeedMul: number;
   burnDamage: number;
   heatDrained: number;
   repelled: boolean;
@@ -1124,7 +1143,7 @@ export interface ProtectionZoneResult {
 
 /**
  * Pack 6 #4A+B: Evaluates Soft Thermal Radiation Ring (burn + repel; heavy beasts hard-ram & drain heat)
- * AND Searchlight Sweep Cone (actively pushes illuminated enemies back away from train).
+ * AND Searchlight Sweep Cone (slows movement without displacement).
  */
 export function evaluateProtectionZoneEffect(
   ex: number,
@@ -1177,15 +1196,7 @@ export function evaluateProtectionZoneEffect(
     searchlightActive &&
     isPointInSearchlightBeam(nx, nz, searchlightOrigin.x, searchlightOrigin.z, searchlightYaw, searchlightRange);
 
-  if (inSearchlightBeam) {
-    const sdx = nx - searchlightOrigin.x;
-    const sdz = nz - searchlightOrigin.z;
-    const sDist = Math.max(0.01, Math.hypot(sdx, sdz));
-    const pushMul = isHeavyBeast ? 0.55 : 1.0;
-    nx += (sdx / sDist) * cfg.searchlightRepelSpeed * pushMul * dt;
-    nz += (sdz / sDist) * cfg.searchlightRepelSpeed * pushMul * dt;
-    repelled = true;
-  }
+  const searchlightSpeedMul = searchlightSpeedMultiplier(inSearchlightBeam, false, false, cfg);
 
   if (repelled) {
     const res = resolveCircleCollidersXZ(nx, nz, radius, colliders, bounds);
@@ -1193,7 +1204,7 @@ export function evaluateProtectionZoneEffect(
     nz = res.z;
   }
 
-  return { x: nx, z: nz, inThermalRing, inSearchlightBeam, burnDamage, heatDrained, repelled };
+  return { x: nx, z: nz, inThermalRing, inSearchlightBeam, searchlightSpeedMul, burnDamage, heatDrained, repelled };
 }
 
 /**

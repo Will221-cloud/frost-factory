@@ -6,9 +6,11 @@
 import type { SnowTrainConfig } from './config.ts';
 import {
   BoxColliderXZ,
+  SEARCHLIGHT_HALF_ANGLE,
   WorldBoundsXZ,
   isPointInSearchlightBeam,
   resolveCircleCollidersXZ,
+  searchlightSpeedMultiplier,
 } from './logic.ts';
 import type { LootItemKind } from './sceneBuilder.ts';
 
@@ -22,6 +24,54 @@ export function distancePointToBoxXZ(x: number, z: number, box: BoxColliderXZ): 
   return Math.hypot(x - cx, z - cz);
 }
 
+/** Only a powered, ready light can spend heat. Cooldown starts after the pulse. */
+export function tryStartSearchlightOverload(
+  lightActive: boolean,
+  remainingSec: number,
+  cooldownSec: number,
+  heat: number,
+  modules: CarriageModuleLevels,
+  cfg: SnowTrainConfig,
+) {
+  if (!lightActive || remainingSec > 0 || cooldownSec > 0 || heat < cfg.searchlightOverloadHeatCost) return null;
+  return {
+    heat: heat - cfg.searchlightOverloadHeatCost,
+    durationSec: cfg.searchlightOverloadSec + computeCarriageModuleBonuses(modules).searchlightOverloadBonusSec,
+    cooldownSec: Math.max(8, cfg.searchlightOverloadCooldownSec - modules.beacon * 2.5),
+  };
+}
+
+/** Approach an illuminated player just outside either edge, then cut in to attack. */
+export function getSearchlightFlankTarget(
+  enemy: { x: number; z: number },
+  player: { x: number; z: number },
+  origin: { x: number; z: number },
+  yaw: number,
+  preferredSide: number,
+) {
+  const dx = Math.sin(yaw);
+  const dz = Math.cos(yaw);
+  const depthGap = (player.x - enemy.x) * dx + (player.z - enemy.z) * dz;
+  if (Math.abs(depthGap) <= 0.6 || Math.hypot(player.x - enemy.x, player.z - enemy.z) <= 3) return player;
+
+  const depth = (player.x - origin.x) * dx + (player.z - origin.z) * dz;
+  const lateral = (enemy.x - origin.x) * dz - (enemy.z - origin.z) * dx;
+  // Keep an existing flank. Enemies on the centerline split by their pack assignments.
+  const side = Math.abs(lateral) > 1 ? Math.sign(lateral) : Math.sign(preferredSide);
+  const offset = side * (depth * Math.tan(SEARCHLIGHT_HALF_ANGLE) + 1.2);
+  return {
+    x: origin.x + depth * dx + offset * dz,
+    z: origin.z + depth * dz - offset * dx,
+  };
+}
+
+export function isGuardingLostPack(enemy: { x: number; z: number }, packs: readonly LostPackRecord[]): boolean {
+  return packs.some((p) =>
+    (p.state === 'ground' || p.state === 'thawing') && p.overloadPauseSec <= 0 &&
+    Math.hypot(p.x - enemy.x, p.z - enemy.z) <= 5,
+  );
+}
+
 export interface AntiHugDefenseResult {
   x: number;
   z: number;
@@ -29,7 +79,7 @@ export interface AntiHugDefenseResult {
   inSearchlightBeam: boolean;
   meleeSpeedMul: number; // < 1 when enemy tries to hug train hull
   burnDamage: number;    // ALWAYS 0 (large-ring burn removed in Pack 7!)
-  repelledBySearchlight: boolean;
+  searchlightSpeedMul: number;
   repelledByAntiHug: boolean;
 }
 
@@ -38,7 +88,7 @@ export interface AntiHugDefenseResult {
  * - Tight 1-2 step anti-hug perimeter around the train hull (`cfg.antiHugMeters`):
  *   monsters avoid hugging the train & suffer slower melee attacks (`cfg.antiHugMeleeSlowMul`),
  *   with ZERO large-ring burn or large-ring repel.
- * - Searchlight (normal sweep or overload) is the PRIMARY active defense that pushes enemies back.
+ * - The searchlight affects speed only. The hull remains the sole source of displacement.
  */
 export function evaluateAntiHugDefense(
   ex: number,
@@ -55,11 +105,11 @@ export function evaluateAntiHugDefense(
   colliders: BoxColliderXZ[],
   bounds: WorldBoundsXZ,
   cfg: SnowTrainConfig,
+  guarding = false,
 ): AntiHugDefenseResult {
   let nx = ex;
   let nz = ez;
   let repelledByAntiHug = false;
-  let repelledBySearchlight = false;
 
   const distToTrain = distancePointToBoxXZ(nx, nz, trainCollider);
   const inAntiHugRing = distToTrain < cfg.antiHugMeters + radius * 0.35;
@@ -80,24 +130,12 @@ export function evaluateAntiHugDefense(
     repelledByAntiHug = true;
   }
 
-  // Primary active defense: Searchlight beam (overload boosts pushback & cone width!)
-  const halfAngle = searchlightOverload ? Math.PI / 4.2 : Math.PI / 5.8;
+  // Sweep and overload share the same narrow cone.
   const inSearchlightBeam =
     searchlightActive &&
-    isPointInSearchlightBeam(nx, nz, searchlightOrigin.x, searchlightOrigin.z, searchlightYaw, searchlightRange, halfAngle);
+    isPointInSearchlightBeam(nx, nz, searchlightOrigin.x, searchlightOrigin.z, searchlightYaw, searchlightRange);
 
-  if (inSearchlightBeam) {
-    const sdx = nx - searchlightOrigin.x;
-    const sdz = nz - searchlightOrigin.z;
-    const sDist = Math.max(0.01, Math.hypot(sdx, sdz));
-    const overloadMul = searchlightOverload ? 1.45 : 1.0;
-    const pushMul = isHeavyBeast ? 0.65 : 1.0;
-    nx += (sdx / sDist) * cfg.searchlightRepelSpeed * pushMul * overloadMul * dt;
-    nz += (sdz / sDist) * cfg.searchlightRepelSpeed * pushMul * overloadMul * dt;
-    repelledBySearchlight = true;
-  }
-
-  if (repelledByAntiHug || repelledBySearchlight) {
+  if (repelledByAntiHug) {
     const res = resolveCircleCollidersXZ(nx, nz, radius, colliders, bounds);
     nx = res.x;
     nz = res.z;
@@ -110,7 +148,7 @@ export function evaluateAntiHugDefense(
     inSearchlightBeam,
     meleeSpeedMul,
     burnDamage: 0,
-    repelledBySearchlight,
+    searchlightSpeedMul: searchlightSpeedMultiplier(inSearchlightBeam, searchlightOverload, guarding, cfg),
     repelledByAntiHug,
   };
 }
@@ -123,6 +161,7 @@ export type LostPackState = 'ground' | 'thawing' | 'carried' | 'recovered';
 
 export interface LostPackRecord {
   id: string;
+  stationId: string;
   x: number;
   z: number;
   items: LootItemKind[];
@@ -148,6 +187,7 @@ export interface SpawnLostPackResult {
  */
 export function spawnLostPack(
   existingPacks: readonly LostPackRecord[],
+  stationId: string,
   x: number,
   z: number,
   backpack: Array<LootItemKind | null>,
@@ -185,6 +225,7 @@ export function spawnLostPack(
 
   const createdPack: LostPackRecord = {
     id: `pack_${Math.round(nowSec * 1000)}_${nextPacks.length + 1}`,
+    stationId,
     x,
     z,
     items: dropped,
@@ -204,6 +245,11 @@ export function spawnLostPack(
     destroyedOldestId,
     safeKeptCount,
   };
+}
+
+/** Only this station's packs participate in rendering, AI, searchlight and pickup. */
+export function getStationLostPacks(packs: readonly LostPackRecord[], stationId: string): LostPackRecord[] {
+  return packs.filter((p) => p.stationId === stationId && p.state !== 'recovered');
 }
 
 export interface LostPackPressureTick {
@@ -643,7 +689,7 @@ export const CARRIAGE_MODULE_META: Record<CarriageModuleId, CarriageModuleMeta> 
     icon: '🔦',
     name: '燈塔車廂',
     shortRole: '探照燈範圍與過載',
-    tierEffects: ['基礎探照 26m', '範圍 +6m · 過載冷卻 -3s', '範圍 +12m · 過載 +3s', '範圍 +18m · 全場掃描'],
+    tierEffects: ['基礎探照 26m', '範圍 +6m · 冷卻 −2.5s', '範圍 +12m · 冷卻 −5s', '範圍 +18m · 冷卻 −7.5s'],
     linkedSlider: 'blizzard',
   },
   engine: {

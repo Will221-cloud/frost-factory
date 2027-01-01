@@ -13,6 +13,8 @@ import {
   BeastLogicState,
   BoxColliderXZ,
   WorldBoundsXZ,
+  isPointInSearchlightBeam,
+  searchlightSpeedMultiplier,
   resolveCircleCollidersXZ,
   resolveCirclePairXZ,
   stepBeastLogic,
@@ -419,6 +421,15 @@ import {
     warnPlayed: false,
     hitFlashSec: 0,
   };
+  const lit = isPointInSearchlightBeam(s.x, s.z, 2, -4.6, 0, 26);
+  const spotlightStalker = { ...s };
+  const fromTrain = stepStalkerLogic(spotlightStalker, 0.1, 2, 10, Math.PI, 0.48, false, false, false, lit, poolCenter, colliders, bounds, cfg);
+  check(
+    'Pack 7 Train Searchlight Freezes Stalker With Flashlight Off',
+    lit && fromTrain.inSightFrozen && spotlightStalker.state === 'frozen' && spotlightStalker.x === 2 && spotlightStalker.z === 17,
+    `lit=${lit}, state=${spotlightStalker.state}, z=${spotlightStalker.z}`,
+  );
+
   // Player at (2, 10) looking straight +Z (yaw = 0) with flashlight ON -> Stalker MUST FREEZE!
   const rFreeze = stepStalkerLogic(s, 0.1, 2, 10, 0, 0.48, true, false, false, false, poolCenter, colliders, bounds, cfg);
   const frozenStill = rFreeze.inSightFrozen && s.state === 'frozen' && s.z === 17;
@@ -786,6 +797,9 @@ import {
   evaluateAntiHugDefense,
   getCarryWeaponConstraint,
   getMaxAllowedSliderTier,
+  getSearchlightFlankTarget,
+  getStationLostPacks,
+  isGuardingLostPack,
   isHeavyBeastWeakspotExposed,
   spawnLostPack,
   stepHeatParasiteLogic,
@@ -793,6 +807,7 @@ import {
   stepLostPackThaw,
   stepOverloadBomberLogic,
   triggerEmergencyValve,
+  tryStartSearchlightOverload,
 } from '../src/3d/pack7.ts';
 
 // =========================================================================
@@ -834,7 +849,7 @@ import {
     bounds,
     cfg,
   );
-  // Searchlight beam IS the primary active repel defense at 14m!
+  // Ordinary and overloaded beams both slow enemies without moving them.
   const slRes = evaluateAntiHugDefense(
     1.9,
     14.0,
@@ -852,8 +867,14 @@ import {
     cfg,
   );
 
+  const normal = evaluateAntiHugDefense(
+    1.9, 14, 0.62, false, trainCol, true, false, { x: 1.9, z: -4.6 }, 0, 26, 0.25, colliders, bounds, cfg,
+  );
+  const legacy = evaluateProtectionZoneEffect(
+    1.9, 14, 0.62, false, false, poolCenter, 3, true, { x: 1.9, z: -4.6 }, 0, 26, 0.25, colliders, bounds, cfg,
+  );
   check(
-    'Pack 7 Fix #0 Tight Anti-Hug Ring (No Large Burn, Melee Slow) & Searchlight Primary Repel',
+    'Pack 7 Tight Anti-Hug Ring & Searchlight Slow Without Displacement',
     nearRes.inAntiHugRing &&
       nearRes.burnDamage === 0 &&
       nearRes.meleeSpeedMul < 1 &&
@@ -861,9 +882,71 @@ import {
       midRes.burnDamage === 0 &&
       !midRes.repelledByAntiHug &&
       slRes.inSearchlightBeam &&
-      slRes.repelledBySearchlight &&
-      slRes.z > 15.0,
-    `nearAntiHug=${nearRes.inAntiHugRing}(slow=${nearRes.meleeSpeedMul},burn=${nearRes.burnDamage}), midFree=${!midRes.inAntiHugRing}, slRepelZ=${slRes.z.toFixed(2)}`,
+      slRes.x === 1.9 && slRes.z === 14 && slRes.burnDamage === 0 &&
+      normal.x === 1.9 && normal.z === 14 && normal.inSearchlightBeam &&
+      slRes.searchlightSpeedMul > 0 && slRes.searchlightSpeedMul < normal.searchlightSpeedMul &&
+      normal.searchlightSpeedMul < 1 && midRes.searchlightSpeedMul === 1 &&
+      legacy.inSearchlightBeam && !legacy.repelled && legacy.x === 1.9 && legacy.z === 14,
+    `nearAntiHug=${nearRes.inAntiHugRing}(slow=${nearRes.meleeSpeedMul},burn=${nearRes.burnDamage}), midFree=${!midRes.inAntiHugRing}, speed=${normal.searchlightSpeedMul}/${slRes.searchlightSpeedMul}, z=${slRes.z}`,
+  );
+}
+
+{
+  const origin = { x: 0, z: 0 };
+  const player = { x: 0, z: 12 };
+  const inBeam = (x: number, z: number) => isPointInSearchlightBeam(x, z, 0, 0, 0, 26);
+  const narrow = inBeam(2.5, 10) && !inBeam(3, 10) && !inBeam(-3, 10) && !inBeam(0, 27);
+  // Both attackers leave the beam, close in from opposite sides and hit the real player.
+  const pincers = [-1, 1].every((side) => {
+    const b = makeBeast('flanker', 0, 19);
+    b.state = 'chase';
+    let outside = false;
+    for (let i = 0; i < 200; i++) {
+      const defense = evaluateAntiHugDefense(
+        b.x, b.z, b.radius, true, colliders[0], true, true, origin, 0, 26, 0.05, [], bounds, cfg,
+      );
+      const flank = getSearchlightFlankTarget(b, player, origin, 0, side);
+      const events = stepBeastLogic(
+        b, 0.05, 0, 12, 0, 0.48, false, false, poolCenter, [], bounds, cfg, false, flank, defense.searchlightSpeedMul,
+      );
+      if (i === 0) {
+        const moved = Math.hypot(b.x, b.z - 19);
+        if (Math.abs(moved - 0.05 * cfg.beastSpeed * defense.searchlightSpeedMul) > 1e-6) return false;
+      }
+      if (!inBeam(b.x, b.z) && b.x * side > 0) outside = true;
+      if (events.some((e) => e.type === 'melee_hit')) return outside;
+    }
+    return false;
+  });
+  const pack = spawnLostPack([], 'home', 0, 12, ['fuel'], 0, 10).packs;
+  const closeGuard = isGuardingLostPack({ x: 2, z: 12 }, pack);
+  const farGuard = isGuardingLostPack({ x: 9, z: 12 }, pack);
+  stepLostPackPressure(pack[0], 0.1, false, true, true);
+  const pausedGuard = isGuardingLostPack({ x: 2, z: 12 }, pack);
+  const resistant = [false, true].every((overloaded) => {
+    const guardSpeed = searchlightSpeedMultiplier(true, overloaded, closeGuard, cfg);
+    return guardSpeed > searchlightSpeedMultiplier(true, overloaded, pausedGuard, cfg) && guardSpeed < 1;
+  });
+  check(
+    'Pack 7 Narrow Searchlight, Two-Sided Flanking & Local Guards',
+    narrow && pincers && closeGuard && !farGuard && !pausedGuard && resistant,
+    `narrow=${narrow}, flankedAndHit=${pincers}, nearby=${closeGuard}, far=${farGuard}, paused=${pausedGuard}`,
+  );
+}
+
+{
+  const modules = createInitialCarriageModules();
+  const start = (heat: number, active = 0, cooldown = 0, powered = true) =>
+    tryStartSearchlightOverload(powered, active, cooldown, heat, modules, cfg);
+  const pulse = start(28);
+  const blocked = !start(14) && !start(28, 1) && !start(28, 0, 1) && !start(28, 0, 0, false);
+  modules.beacon = 3;
+  const upgraded = start(15);
+  check(
+    'Pack 7 Overload Requires Power, Heat & Cooldown Even With Upgrades',
+    blocked && pulse?.heat === 13 && pulse.durationSec === 8 && pulse.cooldownSec === 16 &&
+      upgraded?.heat === 0 && upgraded.durationSec > pulse.durationSec && upgraded.cooldownSec >= 8,
+    `blocked=${blocked}, heatAfter=${pulse?.heat}, cooldown=${pulse?.cooldownSec}s, upgraded=${upgraded?.cooldownSec}s`,
   );
 }
 
@@ -882,14 +965,14 @@ import {
     null,
   ];
   // Death #1: safe pocket (0..1) stays intact; slots >= 2 freeze into pack 1!
-  const d1 = spawnLostPack([], -2, 8, bag, 2, 10, 3.0, 2);
+  const d1 = spawnLostPack([], 'n_0_1', -2, 8, bag, 2, 10, 3.0, 2);
   const safeKeptOk = d1.safeKeptCount === 2 && bag[0] === 'melt' && bag[1] === 'blueprint' && bag[2] === null && bag[3] === null;
 
   // Death #2 & #3 -> max 2 packs, 3rd destroys oldest!
   bag[2] = 'fuel';
-  const d2 = spawnLostPack(d1.packs, 4, 9, bag, 2, 20, 3.0, 2);
+  const d2 = spawnLostPack(d1.packs, 'n_0_1', 4, 9, bag, 2, 20, 3.0, 2);
   bag[2] = 'raw';
-  const d3 = spawnLostPack(d2.packs, 6, 10, bag, 2, 30, 3.0, 2);
+  const d3 = spawnLostPack(d2.packs, 'n_0_1', 6, 10, bag, 2, 30, 3.0, 2);
   const max2Ok = d3.packs.length === 2 && d3.destroyedOldestId === d1.createdPack?.id;
 
   // Storm burial -> fuzzy marker; Searchlight Overload pauses guard & burial blur for 45s!
@@ -909,6 +992,28 @@ import {
     'Pack 7 #1 Lost Pack (Safe Pocket, Max 2 Oldest Destroyed, 45s Overload Pause, Thaw & Carry)',
     safeKeptOk && max2Ok && pressureOk && thawCarryOk,
     `safeKept=${d1.safeKeptCount}, max2=${d3.packs.length}(destroyed=${Boolean(d3.destroyedOldestId)}), blur->overloadPause=${p.overloadPauseSec.toFixed(1)}s, carrySpeed=${carryRule.speedMul}`,
+  );
+}
+
+// A retreat can put the player at identical world coordinates on a different map.
+{
+  const map = generateExpeditionMap(77701);
+  const origin = map.currentNodeId;
+  const first = spawnLostPack([], origin, 4, 9, ['fuel'], 0, 10);
+  advanceToNextStation(map, getSelectableNextNodes(map)[0].id);
+  const hidden = getStationLostPacks(first.packs, map.currentNodeId).length === 0;
+  const second = spawnLostPack(first.packs, map.currentNodeId, 4, 9, ['organ'], 0, 20);
+  const local = getStationLostPacks(second.packs, map.currentNodeId);
+  const returned = getStationLostPacks(second.packs, origin);
+  const original = returned[0];
+  const recovered = original && stepLostPackThaw(original, true, false, false, 4).completed;
+  if (recovered) original.state = 'recovered';
+  check(
+    'Pack 7 Lost Pack stays at its death station and can be recovered only there',
+    hidden && local.length === 1 && local[0].items[0] === 'organ' && local[0].state === 'ground' &&
+      returned.length === 1 && original.id === first.createdPack?.id && original.items[0] === 'fuel' &&
+      original.x === 4 && original.z === 9 && recovered && getStationLostPacks(second.packs, origin).length === 0,
+    `hiddenOnRetreat=${hidden}, local=${local.length}, recoveredAtOrigin=${recovered}`,
   );
 }
 

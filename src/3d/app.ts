@@ -26,6 +26,7 @@ import {
   rayIntersectBoxXZ,
   resolveCircleCollidersXZ,
   resolveCirclePairXZ,
+  searchlightSpeedMultiplier,
   selectRandomizedCoverIndices,
   shortestAngleDelta,
   stepBeastLogic,
@@ -88,6 +89,9 @@ import {
   evaluateAntiHugDefense,
   getCarryWeaponConstraint,
   getMaxAllowedSliderTier,
+  getSearchlightFlankTarget,
+  getStationLostPacks,
+  isGuardingLostPack,
   isHeavyBeastWeakspotExposed,
   spawnLostPack,
   stepHeatParasiteLogic,
@@ -95,6 +99,7 @@ import {
   stepLostPackThaw,
   stepOverloadBomberLogic,
   triggerEmergencyValve,
+  tryStartSearchlightOverload,
 } from './pack7.ts';
 
 interface TracerVisual {
@@ -152,7 +157,7 @@ const ITEM_META: Record<LootItemKind, { icon: string; name: string; desc: string
 
 const DEVICE_META: Record<InteriorDeviceType, { icon: string; label: string; desc: string; rawCost: number }> = {
   empty: { icon: '＋', label: '空槽', desc: '從備用架零成本切入，或消耗原料建造新設備。', rawCost: 0 },
-  searchlight: { icon: '🔦', label: '探照燈', desc: '自動掃描擴大保護圈並驅離光束內怪物（前區 +30%）。', rawCost: 0 },
+  searchlight: { icon: '🔦', label: '探照燈', desc: '光束減慢敵人、凍結追獵者。守屍怪抗光，留意兩側包抄（前區射程 +30%）。', rawCost: 0 },
   thaw: { icon: '🧪', label: '解凍機', desc: '解凍異獸器官產出噴火組件（中區 +25%）。', rawCost: 0 },
   processor: { icon: '⚙', label: '加工機', desc: '將原料加工成彈藥、燃料或氣味劑（中區 +25%）。', rawCost: 0 },
   turret: { icon: '🎯', label: '手動炮塔', desc: '手動操縱雙聯重火炮防禦圍城（後區 +35%）。', rawCost: 0 },
@@ -372,7 +377,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           </div>
         </div>
         <!-- Compact Thermal Needle Gauge + Tight Anti-Hug Ring Pill + Engine Cutoff -->
-        <div id="p3d-thermal-pill" class="p3d-thermal-pill" data-tip-title="🔥 熱能池與防貼臉圈" data-tip-desc="貼身防貼臉圈（1-2 步）減緩怪貼身攻擊；探照燈為主防禦；熱能過低周邊分區風險 +1！">
+        <div id="p3d-thermal-pill" class="p3d-thermal-pill" data-tip-title="🔥 熱能池與防貼臉圈" data-tip-desc="車體周圍 1–2 步內，怪物近戰攻速降低。熱能過低時，周邊風險上升一級。">
           <svg class="p3d-gauge-svg" viewBox="0 0 80 46" aria-label="熱能儀表">
             <path d="M 10 40 A 30 30 0 0 1 40 10" fill="none" stroke="#22c55e" stroke-width="6" stroke-linecap="round" />
             <path d="M 40 10 A 30 30 0 0 1 64 22" fill="none" stroke="#f59e0b" stroke-width="6" />
@@ -384,7 +389,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           </svg>
           <span id="p3d-heat-led" class="p3d-led is-green"></span>
           <strong id="p3d-heat-val" style="font-size:14px;font-variant-numeric:tabular-nums;">28</strong>
-          <span id="p3d-pool-radius-val" class="p3d-pool-radius-chip" data-tip-title="🛡 防貼臉圈＋探照燈防禦" data-tip-desc="取消大圈燒怪：僅貼身 1–2 步防貼臉減速，以探照燈（Q 過載）為主防禦！">🛡 ${cfg.antiHugMeters.toFixed(1)}m</span>
+          <span id="p3d-pool-radius-val" class="p3d-pool-radius-chip" data-tip-title="🛡 防貼臉圈＋探照燈防禦" data-tip-desc="車體周圍 1–2 步減緩近戰攻擊。探照燈會減速敵人，按 Q 過載可加強效果。">🛡 ${cfg.antiHugMeters.toFixed(1)}m</span>
           <button id="p3d-btn-engine" class="p3d-btn" style="min-height:44px;min-width:44px;padding:0 7px;font-size:12px;" type="button" data-tip-title="🔥 引擎熄爐 [K]" data-tip-desc="長按 0.5 秒或按 K 關閉引擎降溫（低於 25 會觸發周邊風險升一級）。"><span>🔥K</span></button>
         </div>
       </div>
@@ -405,7 +410,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       <div class="p3d-topbar-right">
         <button id="p3d-btn-route" class="p3d-btn is-first-guide" type="button" data-tip-title="🗺 分區路線圖 [M]" data-tip-desc="檢視綠黃紅黑四區風險、產出倍率與黑區獨佔藍圖。"><span>🗺 M</span></button>
         <button id="p3d-btn-diff" class="p3d-btn" type="button" data-tip-title="🎚 難度滑桿 (最高 3.6×)" data-tip-desc="調整嚴寒／暴雪／變異／壓迫四滑桿，高階受車廂模組階數鎖定。"><span>🎚 1.0×</span></button>
-        <button id="p3d-btn-overload" class="p3d-btn is-warm" type="button" data-tip-title="⚡ 探照燈過載 [Q]" data-tip-desc="8 秒強光過載：驅離怪物、烤除寄生蚤、照出黑區重甲弱點，並暫停遺落包守屍/埋雪 45 秒！"><span>⚡ Q</span></button>
+        <button id="p3d-btn-overload" class="p3d-btn is-warm" type="button" data-tip-title="⚡ 探照燈過載 [Q]" data-tip-desc="消耗 ${cfg.searchlightOverloadHeatCost} 熱能。基礎持續 ${cfg.searchlightOverloadSec} 秒，結束後冷卻 ${cfg.searchlightOverloadCooldownSec} 秒。強光加重減速、烤除寄生蚤並照出重甲弱點。照到遺落包可暫停守屍與埋雪 ${cfg.lostPackOverloadPauseSec} 秒。"><span>⚡ Q</span></button>
         <button id="p3d-btn-valve" class="p3d-btn is-danger hidden" type="button" data-tip-title="🚨 一次性緊急閥（高危區防死鎖）" data-tip-desc="紅/黑區專用：銷毀一半非安全口袋掉落，強制開啟車門立即逃往下一站！"><span>🚨 閥</span></button>
         <button id="p3d-btn-view" class="p3d-btn is-accent is-first-guide" type="button" data-tip-title="🚂 車廂養成與配置 [E]" data-tip-desc="進車廂鎖門隔絕怪物，一鍵升級 5 節功能車廂或管理插槽備用架。"><span>🚂 E</span></button>
         <button id="p3d-btn-flash" class="p3d-btn is-warm is-first-guide" type="button" data-tip-title="🔦 手電筒 [F]" data-tip-desc="開燈照明並凍結追獵者；關燈潛行避免驚醒冰封異獸。"><span>🔦 F</span></button>
@@ -483,6 +488,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         <span id="p3d-weapon-icon">🔫</span>
         <strong id="p3d-ammo-mag">${cfg.magazineSize}</strong>
         <span id="p3d-ammo-res-wrap">/ <span id="p3d-ammo-res">${cfg.startingReserveAmmo}</span></span>
+        <button id="p3d-turret-resupply" class="p3d-btn is-accent" type="button" aria-label="長按補充 18 發炮塔備彈" data-tip-title="炮塔補彈" data-tip-desc="長按轉移 18 發備彈至炮塔彈庫。"><span>+18</span></button>
       </div>
 
       <!-- Custom Mouse Crosshair with Ammo Pill & SVG Reload Ring -->
@@ -1160,7 +1166,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let previewGhostDevice: Exclude<InteriorDeviceType, 'empty'> | null = null;
   let spareRack: SpareDeviceType[] = [...DEFAULT_SPARE_RACK];
   let searchlightSweepPhase = 0;
-  let burnPopupCooldown = 0;
 
   // Player Weapon & Tactile Recoil
   let ammoInMag = cfg.magazineSize;
@@ -1200,8 +1205,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let smokeTimer = 0;
 
   // Pack 7: Lost Packs, Searchlight Overload, Risk Zone Override, 5 Carriage Modules, 4 Difficulty Sliders
+  let expeditionPacks: LostPackRecord[] = [];
   let lostPacks: LostPackRecord[] = [];
   let carryingPack: LostPackRecord | null = null;
+  let thawPointerId: number | null = null;
+  let thawTap = false;
   let searchlightOverloadTimer = 0;
   let searchlightOverloadCooldown = 0;
   let blackWeakspotExposedTimer = 0;
@@ -1553,32 +1561,41 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   const triggerSearchlightOverload = () => {
-    if (phase !== 'playing' || !engineRunning) return;
-    if (searchlightOverloadTimer > 0 || searchlightOverloadCooldown > 0) return;
-    const bonusSec = computeCarriageModuleBonuses(carriageModules).searchlightOverloadBonusSec;
-    searchlightOverloadTimer = cfg.searchlightOverloadSec + bonusSec;
-    searchlightOverloadCooldown = Math.max(8, cfg.searchlightOverloadCooldownSec - carriageModules.beacon * 2.5);
+    const pulse = tryStartSearchlightOverload(
+      isSearchlightActive(), searchlightOverloadTimer, searchlightOverloadCooldown, thermalHeat, carriageModules, cfg,
+    );
+    if (!pulse) return;
+    thermalHeat = pulse.heat;
+    searchlightOverloadTimer = pulse.durationSec;
+    searchlightOverloadCooldown = pulse.cooldownSec;
     blackWeakspotExposedTimer = Math.max(blackWeakspotExposedTimer, searchlightOverloadTimer + 4);
     playAudioAsset(iceCrackAudio);
-    spawnDamagePopup('⚡ 探照燈過載！', world.searchlightOrigin.x, 4.2, world.searchlightOrigin.z, 'weakspot');
-    // Immediately pause all lost packs in searchlight arc / overload pulse for 45s!
-    const slRange = getSearchlightRangeEffective();
-    for (const lp of lostPacks) {
-      if (lp.state === 'ground' || lp.state === 'thawing') {
-        const dist = Math.hypot(lp.x - world.searchlightOrigin.x, lp.z - world.searchlightOrigin.z);
-        if (dist <= slRange + 6) {
-          lp.overloadPauseSec = cfg.lostPackOverloadPauseSec;
-          lp.buried = false;
-          lp.revealedBySearchlight = true;
-          spawnDamagePopup(`⚡ 守屍暫停 ${cfg.lostPackOverloadPauseSec}s`, lp.x, 1.9, lp.z, 'weakspot');
-        }
+    spawnDamagePopup(`⚡ 過載 -${cfg.searchlightOverloadHeatCost}熱`, world.searchlightOrigin.x, 4.2, world.searchlightOrigin.z, 'weakspot');
+  };
+
+  // Rebuild the station view only on death, recovery or arrival. An interrupted
+  // carry stays at the original drop point and cannot be deposited at the next stop.
+  const syncStationLostPacks = () => {
+    thawPointerId = null;
+    promptChipEl.classList.add('hidden');
+    promptTextEl.textContent = '';
+    for (const lp of expeditionPacks) {
+      if (lp.state === 'carried' || lp.state === 'thawing') {
+        lp.state = 'ground';
+        lp.thawProgressSec = 0;
       }
     }
+    carryingPack = null;
+    thawBarWrapEl.classList.add('hidden');
+    lostPacks = getStationLostPacks(expeditionPacks, expeditionMap.currentNodeId);
+    p3dRoot.dataset.lostPacks = String(lostPacks.length);
+    p3dRoot.dataset.carryingPack = 'false';
   };
 
   const dropLostPackAt = (px: number, pz: number, markBuried = false) => {
     const res = spawnLostPack(
-      lostPacks,
+      expeditionPacks,
+      expeditionMap.currentNodeId,
       px,
       pz,
       backpack,
@@ -1587,13 +1604,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       cfg.lostPackThawSec,
       cfg.lostPackMaxCount,
     );
-    lostPacks = res.packs;
+    expeditionPacks = res.packs;
+    syncStationLostPacks();
     if (res.createdPack && markBuried) {
       res.createdPack.buried = true;
       res.createdPack.revealedBySearchlight = false;
     }
     lastBackpackSig = '';
-    p3dRoot.dataset.lostPacks = String(lostPacks.length);
     if (res.destroyedOldestId) {
       spawnDamagePopup('⛈ 最舊遺落包遭風暴摧毀', px, 2.6, pz, 'weakspot');
     }
@@ -1851,6 +1868,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
   const toggleMannedStation = (station: MannedStation) => {
     if (phase !== 'playing' || viewMode !== 'interior') return;
+    tooltipEl.classList.add('hidden');
     if (mannedStation === station) {
       mannedStation = 'none';
       targetZoom = cfg.cameraZoomInterior;
@@ -2407,13 +2425,10 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       d.group.visible = false;
     }
 
-    // Clear station-scoped lost packs when arriving at a brand-new station
-    if (isArrivalFromPrevious) {
-      lostPacks = [];
-      carryingPack = null;
-      p3dRoot.dataset.lostPacks = '0';
-      p3dRoot.dataset.carryingPack = 'false';
-    } else {
+    // Both emergency retreat and normal departure can change the current node.
+    clearAllDamagePopups();
+    syncStationLostPacks();
+    if (!isArrivalFromPrevious) {
       // Storm passed at current stop: any remaining ground pack becomes snow-buried!
       for (const lp of lostPacks) {
         if (lp.state === 'ground') {
@@ -2660,8 +2675,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     } else if (outcome === 'dead') {
       // Pack 7 #1: Freeze non-safe-pocket backpack items into an ice Lost Pack at death site!
       const dropRes = dropLostPackAt(playerGroup.position.x, playerGroup.position.z, false);
-      carryingPack = null;
-      p3dRoot.dataset.carryingPack = 'false';
       syncLostPack3DMeshes();
       settleTitleEl.textContent = '🧊 失溫倒下：背包已凝結為遺落包';
       settleDetailEl.textContent = `安全口袋保留 ${dropRes.safeKeptCount} 件物資，其餘 ${dropRes.createdPack?.items.length ?? 0} 件凝結原地（上限 2 包）。異獸將受殘熱吸引守屍，可回車重生展開回收！`;
@@ -3317,6 +3330,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       return;
     }
 
+    // The prompt offers thawing first, even if the drop overlaps the boarding zone.
+    if (findNearestLostPack()) return;
+
     const organ = findNearestOrganDrop();
     if (organ) {
       if (addItemToBackpack('organ')) {
@@ -3425,7 +3441,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   const renderInteriorDock = () => {
-    if (viewMode !== 'interior') return;
+    if (viewMode !== 'interior' || mannedStation === 'turret') return;
     renderCarriageModulesPanel();
     const sel = getSlotById(selectedSlotId);
     const ev = evaluateDeviceZone(sel.device, sel.zone);
@@ -3444,6 +3460,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       sel.id,
       sel.device,
       mannedStation,
+      searchlightOverloadTimer > 0,
+      carriageModules.beacon,
       thawState,
       procState,
       procRecipe,
@@ -3574,7 +3592,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (sel.device === 'turret') {
       matChips.push(`<span class="p3d-mat-chip">🔫 ${turretMag}/${turretReserve}</span>`);
     } else if (sel.device === 'searchlight') {
-      matChips.push(`<span class="p3d-mat-chip">🛡 +${(cfg.searchlightExpandMeters * ev.multiplier).toFixed(1)}m</span>`);
+      matChips.push(`<span class="p3d-mat-chip">🔦 ${getSearchlightRangeEffective().toFixed(1)}m</span>`);
     }
     dockCardMatsEl.innerHTML = matChips.join('');
 
@@ -3613,7 +3631,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     } else if (sel.device === 'turret') {
       addHoldBtn(
         'p3d-act-man-turret',
-        mannedStation === 'turret' ? '⏹ 離座' : `🎯 操縱 (${turretMag}/${turretReserve})`,
+        `🎯 操縱 (${turretMag}/${turretReserve})`,
         'is-warm',
         false,
         '🎯 手動操縱炮塔',
@@ -3628,7 +3646,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         'is-warm',
         !engineRunning,
         '🔦 探照燈掃描切換',
-        '平時自動掃描擴圈驅怪，點此改為手動瞄準光束。',
+        '平時自動掃描，點此改為手動瞄準。留意光束兩側的敵人。',
         () => toggleMannedStation('searchlight'),
       );
     }
@@ -3825,7 +3843,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     scentMaskTimer = 0;
     scentMistTick = 0;
     searchlightSweepPhase = 0;
-    burnPopupCooldown = 0;
 
     thawState = 'idle';
     thawProgressSec = 0;
@@ -3928,8 +3945,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     btnEngine.innerHTML = '<span>🔥K</span>';
 
     thermalHeat = 28;
-    lostPacks = [];
-    carryingPack = null;
+    expeditionPacks = [];
     searchlightOverloadTimer = 0;
     searchlightOverloadCooldown = 0;
     blackWeakspotExposedTimer = 0;
@@ -3966,8 +3982,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     p3dRoot.dataset.flame = 'false';
     p3dRoot.dataset.engine = 'on';
     p3dRoot.dataset.frontHull = '100';
-    p3dRoot.dataset.lostPacks = '0';
-    p3dRoot.dataset.carryingPack = 'false';
     p3dRoot.dataset.overload = '0';
     p3dRoot.dataset.salvage = String(sharedSalvage);
     p3dRoot.dataset.blueprints = '0';
@@ -4072,6 +4086,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     difficultyRewardMul: computeDifficultyRewardMultiplier(difficultySliders),
     lostPacks: lostPacks.map((lp) => ({
       id: lp.id,
+      stationId: lp.stationId,
       x: Number(lp.x.toFixed(2)),
       z: Number(lp.z.toFixed(2)),
       items: [...lp.items],
@@ -4081,6 +4096,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     })),
     carryingPack: carryingPack?.id ?? null,
     searchlightOverloadSec: Number(searchlightOverloadTimer.toFixed(1)),
+    searchlightCooldownSec: Number(searchlightOverloadCooldown.toFixed(1)),
     emergencyValveUsed,
     carriageUpgradeLv,
     stopsCleared: expeditionMap.stopsCleared,
@@ -4173,7 +4189,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
   const onPointerDown = (e: PointerEvent) => {
     if (phase !== 'playing' || paramsOpen || routeModalOpen || diffModalOpen) return;
-    if ((e.target as HTMLElement)?.closest('.p3d-topbar-right, .p3d-top-left, .p3d-bottom-hud, .p3d-interior-dock, .p3d-prompt-chip, .p3d-modal, #p3d-tweakpane')) {
+    if ((e.target as HTMLElement)?.closest('.p3d-topbar-right, .p3d-top-left, .p3d-bottom-hud, .p3d-interior-dock, .p3d-prompt-chip, #p3d-turret-resupply, .p3d-modal, #p3d-tweakpane')) {
       return;
     }
     if (e.button === 2 && viewMode === 'exterior' && mannedStation === 'none') {
@@ -4320,7 +4336,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   btnBurn.addEventListener('click', burnFuelToExtend);
   btnScent.addEventListener('click', activateScentMask);
   attachHoldAction(btnEngine, () => cfg.holdConfirmMs, toggleEngineCutoff);
-  promptChipEl.addEventListener('click', handleContextInteract);
+  attachHoldAction(ammoBoxEl.querySelector<HTMLButtonElement>('#p3d-turret-resupply')!, () => cfg.holdConfirmMs, loadTurretAmmo);
+  // Resolve ordinary taps on release. A hold that just deposited a pack must
+  // never trigger the boarding action underneath it.
+  promptChipEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    thawTap = findNearestLostPack() !== null;
+    if (!thawTap) return;
+    thawPointerId = e.pointerId;
+    promptChipEl.setPointerCapture(e.pointerId);
+  });
+  promptChipEl.addEventListener('lostpointercapture', (e) => {
+    if (e.pointerId === thawPointerId) thawPointerId = null;
+  });
+  promptChipEl.addEventListener('click', (e) => {
+    if (e.detail === 0 || !thawTap) handleContextInteract();
+  });
   btnRespawnRecover.addEventListener('click', executeRespawnToRecover);
   btnRetreat.addEventListener('click', executeEmergencyRetreat);
   btnRestart.addEventListener('click', () => resetRun());
@@ -4369,8 +4400,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               syncLostPack3DMeshes();
               renderBackpack();
             } else if (action === 'overload_light') {
-              searchlightOverloadCooldown = 0;
-              searchlightOverloadTimer = 0;
               triggerSearchlightOverload();
             } else if (action === 'low_heat') {
               thermalHeat = 12;
@@ -4538,7 +4567,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
 
       if (searchlightOverloadTimer > 0) searchlightOverloadTimer = Math.max(0, searchlightOverloadTimer - dt);
-      if (searchlightOverloadCooldown > 0) searchlightOverloadCooldown = Math.max(0, searchlightOverloadCooldown - dt);
+      else if (searchlightOverloadCooldown > 0) searchlightOverloadCooldown = Math.max(0, searchlightOverloadCooldown - dt);
       if (blackWeakspotExposedTimer > 0) blackWeakspotExposedTimer = Math.max(0, blackWeakspotExposedTimer - dt);
       p3dRoot.dataset.overload = String(Math.ceil(searchlightOverloadTimer));
 
@@ -4546,7 +4575,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       if (dodgeTimer <= 0) {
         stamina = Math.min(cfg.playerMaxStamina, stamina + cfg.staminaRegenPerSec * dt);
       }
-      if (burnPopupCooldown > 0) burnPopupCooldown = Math.max(0, burnPopupCooldown - dt);
 
       // WASD Movement + 5B Dodge Roll (Exterior OR 3C+5A Interior Dollhouse!)
       let moveX = 0;
@@ -4675,11 +4703,15 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         }
       }
 
-      // Pack 7 Fix #0: Searchlight (Auto-Sweep / Manual / Overload) is the PRIMARY Active Defense!
+      // Auto sweep, manual aim and overload use the same beam geometry.
       const slActive = isSearchlightActive();
       const slOverload = searchlightOverloadTimer > 0;
       const slMult = Math.max(0.8, getDeviceMultiplier('searchlight') || 1);
       const slRange = getSearchlightRangeEffective();
+      const litBySearchlight = (point: { x: number; z: number }) =>
+        slActive && isPointInSearchlightBeam(
+          point.x, point.z, world.searchlightOrigin.x, world.searchlightOrigin.z, searchlightYaw, slRange,
+        );
       if (slActive) {
         if (mannedStation !== 'searchlight') {
           searchlightSweepPhase += dt * cfg.searchlightSweepSpeed * (slOverload ? 1.45 : 1);
@@ -4699,7 +4731,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const showBeamGround = viewMode === 'exterior' || mannedStation === 'searchlight';
         world.searchlightBeamMesh.visible = showBeamGround;
         world.searchlightBeamMesh.rotation.y = searchlightYaw;
-        world.searchlightBeamMesh.scale.set(slRange * (slOverload ? 1.05 : 0.88), 1, slRange * 0.88);
+        world.searchlightBeamMesh.scale.set(slRange, 1, slRange);
         world.searchlightBeamMat.color.setHex(slOverload ? 0xfde047 : 0xfff3c4);
         world.searchlightBeamMat.opacity = slOverload ? 0.34 : mannedStation === 'searchlight' ? 0.24 : 0.17;
         p3dRoot.dataset.searchlight = slOverload ? 'overload' : mannedStation === 'searchlight' ? 'manual' : 'auto';
@@ -4923,11 +4955,22 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         flashlightSpot.intensity = 0;
       }
 
-      const emitBurnFeedback = (wx: number, wz: number, text: string, style: 'weakspot' | 'normal' = 'weakspot') => {
-        if (burnPopupCooldown > 0) return;
-        burnPopupCooldown = 0.65;
-        spawnSparks(wx, 0.9, wz, 5);
-        spawnDamagePopup(text, wx, 1.85, wz, style);
+      // Sample the beam before movement. Only the independent hull perimeter can nudge an enemy.
+      const trainDefense = (
+        enemy: { x: number; z: number; radius: number; attackCooldown: number },
+        heavy = false,
+        guarding = false,
+      ) => {
+        const defense = evaluateAntiHugDefense(
+          enemy.x, enemy.z, enemy.radius, heavy, world.trainCollider, slActive, slOverload,
+          world.searchlightOrigin, searchlightYaw, slRange, dt, world.colliders, world.bounds, cfg, guarding,
+        );
+        if (defense.inAntiHugRing) {
+          enemy.x = defense.x;
+          enemy.z = defense.z;
+          if (enemy.attackCooldown > 0) enemy.attackCooldown += dt * (1 - defense.meleeSpeedMul);
+        }
+        return defense;
       };
 
       // 1) Scent Mask Timer & 3 Flanking Frost Wolves (Protection Zone A+B + Door-Seal + No-Clip!)
@@ -4943,6 +4986,10 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       scentValEl.textContent = `${Math.ceil(scentMaskTimer)}s`;
       p3dRoot.dataset.scent = String(Math.ceil(scentMaskTimer));
 
+      const flankBeam = viewMode === 'exterior' && !inPool && litBySearchlight(playerGroup.position);
+      const flankTarget = (enemy: { x: number; z: number }, side: number) => flankBeam
+        ? getSearchlightFlankTarget(enemy, playerGroup.position, world.searchlightOrigin, searchlightYaw, side)
+        : undefined;
       let wolvesFleeCount = 0;
       for (const w of world.wolves) {
         if (w.state === 'dead') continue;
@@ -4956,6 +5003,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         let intentZ = playerGroup.position.z - w.z;
 
         if (w.staggerTimer <= 0) {
+          const guarding = scentMaskTimer <= 0 && isGuardingLostPack(w, lostPacks);
+          const { searchlightSpeedMul } = trainDefense(w, false, guarding);
+          const moveDt = dt * searchlightSpeedMul;
           if (w.evadeTimer > 0 && inPool && scentMaskTimer <= 0 && viewMode === 'exterior') {
             const ev = computeAntiCheeseEvadeStep(
               w.x,
@@ -4965,7 +5015,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               world.poolCenter,
               effPoolRadius,
               cfg.wolfSpeed,
-              dt,
+              moveDt,
               false,
               world.colliders,
               world.bounds,
@@ -4992,6 +5042,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               world.colliders,
               world.bounds,
               cfg,
+              flankTarget(w, w.flankAngleOffset),
+              searchlightSpeedMul,
             );
             tryingToMove = w.state === 'flank' || w.state === 'flee';
             if (res.biteDamage > 0) damagePlayer(res.biteDamage);
@@ -5000,7 +5052,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           // 5A #5 1.5s Stuck Obstacle Unstuck / Vault Recovery
           stepStuckRecovery(w, prevX, prevZ, intentX, intentZ, tryingToMove, dt, world.colliders, world.bounds, cfg.enemyStuckSec);
 
-          // Pack 7 Fix #0: Tight Anti-Hug Ring (NO large-ring burn!) + Searchlight Main Active Defense
+          // Pack 7 Fix #0: Tight Anti-Hug Ring (NO large-ring burn!) + Searchlight Slow
           const activeGuardPack = lostPacks.find((lp) => lp.state === 'ground' && lp.overloadPauseSec <= 0);
           if (activeGuardPack && scentMaskTimer <= 0 && (effRiskZone === 'red' || effRiskZone === 'black' || w.state === 'prowl')) {
             const gdx = activeGuardPack.x - w.x;
@@ -5008,8 +5060,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
             const gDist = Math.hypot(gdx, gdz);
             if (gDist > 2.2 && gDist < 22) {
               const gRes = resolveCircleCollidersXZ(
-                w.x + (gdx / gDist) * cfg.wolfSpeed * 0.65 * dt,
-                w.z + (gdz / gDist) * cfg.wolfSpeed * 0.65 * dt,
+                w.x + (gdx / gDist) * cfg.wolfSpeed * 0.65 * moveDt,
+                w.z + (gdz / gDist) * cfg.wolfSpeed * 0.65 * moveDt,
                 w.radius,
                 world.colliders,
                 world.bounds,
@@ -5018,33 +5070,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               w.z = gRes.z;
               w.yaw = Math.atan2(gdx, gdz);
               w.alertStage = 'hostile';
-            }
-          }
-
-          const pz = evaluateAntiHugDefense(
-            w.x,
-            w.z,
-            w.radius,
-            false,
-            world.trainCollider,
-            slActive,
-            slOverload,
-            world.searchlightOrigin,
-            searchlightYaw,
-            slRange,
-            dt,
-            world.colliders,
-            world.bounds,
-            cfg,
-          );
-          if (pz.repelledByAntiHug || pz.repelledBySearchlight) {
-            w.x = pz.x;
-            w.z = pz.z;
-            if (pz.inAntiHugRing && w.attackCooldown > 0) {
-              w.attackCooldown += dt * (1 - pz.meleeSpeedMul); // Slows melee attacks near train hull!
-            }
-            if (pz.repelledBySearchlight) {
-              emitBurnFeedback(w.x, w.z, slOverload ? '⚡ 過載驅離' : '☀ 探照驅離', 'normal');
             }
           }
 
@@ -5089,25 +5114,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
       p3dRoot.dataset.wolvesFlee = String(wolvesFleeCount);
 
-      // 2) Vision-Frozen Stalker (Searchlight Freeze + Tight Anti-Hug + Searchlight Main Defense!)
-      const searchlightFreezeCheck =
-        slActive &&
-        world.stalker.state !== 'dead' &&
-        isPointInSearchlightBeam(
-          world.stalker.x,
-          world.stalker.z,
-          world.searchlightOrigin.x,
-          world.searchlightOrigin.z,
-          searchlightYaw,
-          slRange,
-          slOverload ? Math.PI / 4.2 : Math.PI / 5.8,
-        );
-
+      // 2) The stalker freezes in the beam instead of slowing down.
       if (world.stalker.state !== 'dead') {
         if (world.stalker.staggerTimer > 0) world.stalker.staggerTimer = Math.max(0, world.stalker.staggerTimer - dt);
         const stPrevX = world.stalker.x;
         const stPrevZ = world.stalker.z;
         if (world.stalker.staggerTimer <= 0) {
+          const { inSearchlightBeam } = trainDefense(world.stalker);
           const sRes = stepStalkerLogic(
             world.stalker,
             dt,
@@ -5118,7 +5131,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
             flashlightOn && spawnGraceSec <= 0,
             inPool,
             viewMode === 'interior',
-            searchlightFreezeCheck,
+            inSearchlightBeam,
             world.poolCenter,
             world.colliders,
             world.bounds,
@@ -5138,30 +5151,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
             world.bounds,
             cfg.enemyStuckSec,
           );
-
-          const pz = evaluateAntiHugDefense(
-            world.stalker.x,
-            world.stalker.z,
-            world.stalker.radius,
-            false,
-            world.trainCollider,
-            slActive,
-            slOverload,
-            world.searchlightOrigin,
-            searchlightYaw,
-            slRange,
-            dt,
-            world.colliders,
-            world.bounds,
-            cfg,
-          );
-          if (pz.repelledByAntiHug || pz.repelledBySearchlight) {
-            world.stalker.x = pz.x;
-            world.stalker.z = pz.z;
-            if (pz.inAntiHugRing && world.stalker.attackCooldown > 0) {
-              world.stalker.attackCooldown += dt * (1 - pz.meleeSpeedMul);
-            }
-          }
 
           const safeSt = enforceNoTrainWallClip(world.stalker.x, world.stalker.z, world.stalker.radius, world.trainCollider, world.bounds);
           world.stalker.x = safeSt.x;
@@ -5218,7 +5207,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p3dRoot.dataset.stalker = world.stalker.state;
 
       // =====================================================================
-      // 2A + 5A + 5B + Pack 6 Ice Beasts (Door-Seal + Soft Ring Heavy Ram Drain + Searchlight Repel + No-Clip!)
+      // 2A + 5A + 5B + Pack 6 Ice Beasts (Door-Seal + Soft Ring Heavy Ram Drain + Searchlight Slow + No-Clip!)
       // =====================================================================
       let stunnedCount = 0;
       for (const b of world.beasts) {
@@ -5230,6 +5219,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const prevX = b.x;
         const prevZ = b.z;
         if (b.staggerTimer <= 0) {
+          const guarding = isGuardingLostPack(b, lostPacks);
+          const { searchlightSpeedMul } = trainDefense(b, true, guarding);
+          const moveDt = dt * searchlightSpeedMul;
           if (b.evadeTimer > 0 && inPool && viewMode === 'exterior' && b.state !== 'stunned') {
             const ev = computeAntiCheeseEvadeStep(
               b.x,
@@ -5239,7 +5231,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               world.poolCenter,
               effPoolRadius,
               cfg.beastSpeed,
-              dt,
+              moveDt,
               b.shockCooldown <= 0,
               world.colliders,
               world.bounds,
@@ -5269,6 +5261,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               world.bounds,
               cfg,
               viewMode === 'interior',
+              flankTarget(b, b.spawnX < world.searchlightOrigin.x ? -1 : 1),
+              searchlightSpeedMul,
             );
             for (const ev of evs) {
               if (ev.type === 'wake' || ev.type === 'charge_start') {
@@ -5311,8 +5305,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
             const gDist = Math.hypot(gdx, gdz);
             if (gDist > 2.6 && gDist < 20) {
               const gRes = resolveCircleCollidersXZ(
-                b.x + (gdx / gDist) * cfg.beastSpeed * 0.45 * dt,
-                b.z + (gdz / gDist) * cfg.beastSpeed * 0.45 * dt,
+                b.x + (gdx / gDist) * cfg.beastSpeed * 0.45 * moveDt,
+                b.z + (gdz / gDist) * cfg.beastSpeed * 0.45 * moveDt,
                 b.radius,
                 world.colliders,
                 world.bounds,
@@ -5321,34 +5315,6 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
               b.z = gRes.z;
               b.yaw = Math.atan2(gdx, gdz);
               b.alertStage = 'hostile';
-            }
-          }
-
-          // Pack 7 Fix #0: Tight Anti-Hug Perimeter (NO large-ring burn!) + Searchlight Main Active Defense
-          const pz = evaluateAntiHugDefense(
-            b.x,
-            b.z,
-            b.radius,
-            true,
-            world.trainCollider,
-            slActive,
-            slOverload,
-            world.searchlightOrigin,
-            searchlightYaw,
-            slRange,
-            dt,
-            world.colliders,
-            world.bounds,
-            cfg,
-          );
-          if (pz.repelledByAntiHug || pz.repelledBySearchlight) {
-            b.x = pz.x;
-            b.z = pz.z;
-            if (pz.inAntiHugRing && b.attackCooldown > 0) {
-              b.attackCooldown += dt * (1 - pz.meleeSpeedMul);
-            }
-            if (pz.repelledBySearchlight && b.state !== 'stunned') {
-              emitBurnFeedback(b.x, b.z, slOverload ? '⚡ 過載驅離' : '☀ 探照驅離', 'normal');
             }
           }
 
@@ -5435,7 +5401,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p3dRoot.dataset.stunned = String(stunnedCount);
 
       // =====================================================================
-      // Siege Swarmers (Tight Anti-Hug + Searchlight Main Defense + Zero Wall Clip!)
+      // Siege Swarmers (Tight Anti-Hug + Searchlight Slow + Zero Wall Clip!)
       // =====================================================================
       for (const sw of world.swarmers) {
         if (!sw.active) continue;
@@ -5454,36 +5420,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (sw.staggerTimer <= 0 && dist > sw.radius + 0.45) {
           const prevX = sw.x;
           const prevZ = sw.z;
-          const nx = sw.x + (dx / dist) * cfg.swarmerSpeed * dt;
-          const nz = sw.z + (dz / dist) * cfg.swarmerSpeed * dt;
+          const moveDt = dt * trainDefense(sw).searchlightSpeedMul;
+          const nx = sw.x + (dx / dist) * cfg.swarmerSpeed * moveDt;
+          const nz = sw.z + (dz / dist) * cfg.swarmerSpeed * moveDt;
           const res = resolveCircleCollidersXZ(nx, nz, sw.radius, world.colliders, world.bounds);
           sw.x = res.x;
           sw.z = res.z;
           stepStuckRecovery(sw, prevX, prevZ, dx, dz, true, dt, world.colliders, world.bounds, cfg.enemyStuckSec);
-
-          const pz = evaluateAntiHugDefense(
-            sw.x,
-            sw.z,
-            sw.radius,
-            false,
-            world.trainCollider,
-            slActive,
-            slOverload,
-            world.searchlightOrigin,
-            searchlightYaw,
-            slRange,
-            dt,
-            world.colliders,
-            world.bounds,
-            cfg,
-          );
-          if (pz.repelledByAntiHug || pz.repelledBySearchlight) {
-            sw.x = pz.x;
-            sw.z = pz.z;
-            if (pz.inAntiHugRing && sw.attackCooldown > 0) {
-              sw.attackCooldown += dt * (1 - pz.meleeSpeedMul);
-            }
-          }
 
           const safeSw = enforceNoTrainWallClip(sw.x, sw.z, sw.radius, world.trainCollider, world.bounds);
           sw.x = safeSw.x;
@@ -5506,17 +5449,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       // =====================================================================
       for (const p of world.parasites) {
         if (!p.active) continue;
-        const inBeam =
-          slActive &&
-          isPointInSearchlightBeam(
-            p.x,
-            p.z,
-            world.searchlightOrigin.x,
-            world.searchlightOrigin.z,
-            searchlightYaw,
-            slRange,
-            slOverload ? Math.PI / 4.2 : Math.PI / 5.8,
-          );
+        const inBeam = litBySearchlight(p);
         const pRes = stepHeatParasiteLogic(
           p,
           dt,
@@ -5553,7 +5486,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (bm.hitFlashSec > 0) bm.hitFlashSec = Math.max(0, bm.hitFlashSec - dt);
         const tx = viewMode === 'exterior' ? playerGroup.position.x : world.rearSiegeTarget.x;
         const tz = viewMode === 'exterior' ? playerGroup.position.z : world.rearSiegeTarget.z;
-        const bmRes = stepOverloadBomberLogic(bm, dt, tx, tz, world.colliders, world.bounds);
+        const moveDt = dt * searchlightSpeedMultiplier(litBySearchlight(bm), slOverload, false, cfg);
+        const bmRes = stepOverloadBomberLogic(bm, moveDt, tx, tz, world.colliders, world.bounds);
         const safeBm = enforceNoTrainWallClip(bm.x, bm.z, bm.radius, world.trainCollider, world.bounds);
         bm.x = safeBm.x;
         bm.z = safeBm.z;
@@ -5598,7 +5532,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       // =====================================================================
       const nearPack = findNearestLostPack();
       let thawingNow = false;
-      if (nearPack && keys.has('KeyE')) {
+      if (nearPack && (keys.has('KeyE') || thawPointerId !== null)) {
         const thawRes = stepLostPackThaw(nearPack, true, isPlayerMovingNow, mouseDown || meleeFlashTimer > 0, dt);
         if (thawRes.completed) {
           carryingPack = nearPack;
@@ -5635,10 +5569,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           }
         }
         carryingPack.state = 'recovered';
-        lostPacks = lostPacks.filter((p) => p.state !== 'recovered');
-        carryingPack = null;
-        p3dRoot.dataset.carryingPack = 'false';
-        p3dRoot.dataset.lostPacks = String(lostPacks.length);
+        expeditionPacks = expeditionPacks.filter((p) => p.state !== 'recovered');
+        syncStationLostPacks();
         p3dRoot.dataset.salvage = String(sharedSalvage);
         p3dRoot.dataset.blueprints = String(blackBlueprints);
         lastBackpackSig = '';
@@ -5649,18 +5581,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
       for (let i = 0; i < lostPacks.length && i < 2; i++) {
         const lp = lostPacks[i];
-        const lpInBeam =
-          slActive &&
-          isPointInSearchlightBeam(
-            lp.x,
-            lp.z,
-            world.searchlightOrigin.x,
-            world.searchlightOrigin.z,
-            searchlightYaw,
-            slRange,
-            slOverload ? Math.PI / 4.2 : Math.PI / 5.8,
-          );
+        const lpInBeam = litBySearchlight(lp);
+        const wasPaused = lp.overloadPauseSec > 0;
         const tick = stepLostPackPressure(lp, dt, false, lpInBeam, slOverload, cfg.lostPackOverloadPauseSec);
+        if (!wasPaused && tick.overloadPaused) {
+          spawnDamagePopup(`⚡ 守屍暫停 ${cfg.lostPackOverloadPauseSec}s`, lp.x, 1.9, lp.z, 'weakspot');
+        }
         const mk = packMarkerEls[i];
         if (mk && viewMode === 'exterior' && (lp.state === 'ground' || lp.state === 'thawing')) {
           const sc = projectToScreen(lp.x, 1.35, lp.z);
@@ -5704,7 +5630,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       } else {
         const nearOrg = findNearestOrganDrop();
         const nearCr = findNearestCrate();
-        if (nearPack) {
+        if (nearPack && (nearPack.state === 'ground' || nearPack.state === 'thawing')) {
           promptKey = '按住E';
           promptText = '🧊 融冰回收';
         } else if (nearOrg && hintUses.organ < cfg.hintAutoHideUses) {
@@ -5743,13 +5669,14 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       p3dRoot.dataset.riskEscalated = effRiskInfo.escalated ? 'true' : 'false';
       const showValve = riskMeta.highRiskValveEnabled && !emergencyValveUsed;
       btnValve.classList.toggle('hidden', !showValve);
-      btnOverload.disabled = !engineRunning || (searchlightOverloadTimer <= 0 && searchlightOverloadCooldown > 0);
+      const lowHeat = thermalHeat < cfg.searchlightOverloadHeatCost;
+      btnOverload.disabled = !slActive || slOverload || searchlightOverloadCooldown > 0 || lowHeat;
       btnOverload.innerHTML =
         searchlightOverloadTimer > 0
           ? `<span>⚡ ${Math.ceil(searchlightOverloadTimer)}s</span>`
           : searchlightOverloadCooldown > 0
             ? `<span>⏳ ${Math.ceil(searchlightOverloadCooldown)}s</span>`
-            : '<span>⚡ Q</span>';
+            : lowHeat ? '<span>熱不足</span>' : '<span>⚡ Q</span>';
 
       // Thermal Needle & LED
       const needleDeg = -90 + (Math.min(modBonus.thermalCap, thermalHeat) / modBonus.thermalCap) * 180;

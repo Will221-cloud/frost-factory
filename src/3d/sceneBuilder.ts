@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SnowTrainConfig } from './config.ts';
 import {
   BeastLogicState,
+  SEARCHLIGHT_HALF_ANGLE,
   BoxColliderXZ,
   CarriageZone,
   EnemyAlertStage,
@@ -871,18 +872,18 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   searchlightYawGroup.add(slBase, slHousing, slLens);
   trainExteriorGroup.add(searchlightYawGroup);
 
-  const searchlightSpot = new THREE.SpotLight(0xfff4d6, 0, cfg.searchlightDistance, Math.PI / 6.5, 0.42, 1.2);
+  const searchlightSpot = new THREE.SpotLight(0xfff4d6, 0, cfg.searchlightDistance, SEARCHLIGHT_HALF_ANGLE, 0.42, 1.2);
   searchlightSpot.position.set(searchlightOrigin.x, searchlightOrigin.y, trackZ);
   searchlightSpot.target.position.set(searchlightOrigin.x, 0, trackZ + 12);
   searchlightSpot.castShadow = false;
   scene.add(searchlightSpot);
   scene.add(searchlightSpot.target);
 
-  // Pack 6 #4B: Visible sweeping Searchlight ground beam cone (expands protection & repels monsters inside!)
+  // Ground indicator matches the searchlight hit test, including during overload.
   const beamShape = new THREE.Shape();
   beamShape.moveTo(0, 0);
   const beamSegs = 20;
-  const beamHalfAngle = Math.PI / 6.2;
+  const beamHalfAngle = SEARCHLIGHT_HALF_ANGLE;
   for (let i = 0; i <= beamSegs; i++) {
     const a = -beamHalfAngle + (i / beamSegs) * beamHalfAngle * 2;
     beamShape.lineTo(Math.sin(a), Math.cos(a));
@@ -902,7 +903,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   );
   const searchlightBeamMesh = new THREE.Mesh(beamGeo, searchlightBeamMat);
   searchlightBeamMesh.position.set(searchlightOrigin.x, 0.045, trackZ);
-  searchlightBeamMesh.scale.set(cfg.searchlightDistance * 0.85, 1, cfg.searchlightDistance * 0.85);
+  searchlightBeamMesh.scale.set(cfg.searchlightDistance, 1, cfg.searchlightDistance);
   searchlightBeamMesh.visible = true;
   scene.add(searchlightBeamMesh);
 

@@ -548,6 +548,7 @@
 /* Contextual Key Hint Chip (Auto-hides after 3 proficient uses!) */
 .p3d-prompt-chip {
   position: absolute;
+  touch-action: none;
   bottom: 84px;
   left: 50%;
   transform: translateX(-50%);
@@ -1034,6 +1035,51 @@
 .p3d-ammo-box.is-flame {
   border-color: rgba(251, 146, 60, 0.9);
   box-shadow: 0 0 14px rgba(249, 115, 22, 0.4);
+}
+
+/* Keep the firing lane clear. Only the resupply button intercepts aim on the right. */
+#p3d-turret-resupply,
+.p3d-root[data-station='turret'] .p3d-interior-dock {
+  display: none;
+}
+
+.p3d-root[data-station='turret'] .p3d-ammo-box,
+.p3d-root[data-station='turret'] .p3d-prompt-chip {
+  bottom: 10px;
+  padding: 2px 8px;
+  gap: 4px;
+  background: rgba(8, 13, 23, 0.55);
+  box-shadow: none;
+  text-shadow: 0 1px 3px #000;
+  font-size: 12px;
+  color: #f8fafc;
+}
+
+.p3d-root[data-station='turret'] .p3d-prompt-chip {
+  left: 10px;
+  transform: none;
+}
+
+.p3d-root[data-station='turret'] .p3d-ammo-box {
+  align-items: center;
+  padding-right: 2px;
+  pointer-events: none;
+}
+
+.p3d-root[data-station='turret'] .p3d-ammo-box strong {
+  font-size: 16px;
+}
+
+.p3d-root[data-station='turret'] #p3d-turret-resupply {
+  display: inline-flex;
+  pointer-events: auto;
+  padding: 0;
+  font-size: 12px;
+}
+
+@media (max-width: 800px) {
+  .p3d-root[data-station='turret'] .p3d-ammo-box,
+  .p3d-root[data-station='turret'] .p3d-prompt-chip { bottom: 64px; }
 }
 
 /* Custom Mouse Reticle with Ammo Pill & Reload Ring */

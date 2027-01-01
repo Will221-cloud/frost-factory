@@ -140,7 +140,7 @@ export interface SnowTrainConfig {
   poolBurnDps: number;
   poolRepelSpeed: number;
   searchlightExpandMeters: number;
-  searchlightRepelSpeed: number;
+  searchlightSpeedMul: number;
   searchlightSweepSpeed: number;
   searchlightSweepArcDeg: number;
   playerMaxStamina: number;
@@ -167,6 +167,7 @@ export interface SnowTrainConfig {
   antiHugMeleeSlowMul: number;
   searchlightOverloadSec: number;
   searchlightOverloadCooldownSec: number;
+  searchlightOverloadHeatCost: number;
   lostPackMaxCount: number;
   lostPackThawSec: number;
   lostPackCarrySpeedMul: number;
@@ -306,7 +307,7 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   poolBurnDps: 0,
   poolRepelSpeed: 0,
   searchlightExpandMeters: 2.2,
-  searchlightRepelSpeed: 7.4,
+  searchlightSpeedMul: 0.65,
   searchlightSweepSpeed: 0.62,
   searchlightSweepArcDeg: 62,
   playerMaxStamina: 100,
@@ -333,6 +334,7 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   antiHugMeleeSlowMul: 0.55,
   searchlightOverloadSec: 8.0,
   searchlightOverloadCooldownSec: 16.0,
+  searchlightOverloadHeatCost: 15,
   lostPackMaxCount: 2,
   lostPackThawSec: 3.2,
   lostPackCarrySpeedMul: 0.66,
@@ -366,7 +368,7 @@ export interface SnowTrainParamRow {
 export const SNOW_TRAIN_PARAM_ROWS: SnowTrainParamRow[] = [
   { key: 'antiHugMeters', category: '光池與氛圍', label: '貼身防貼臉圈', unit: 'm', kind: 'number', min: 0.8, max: 3.5, step: 0.1, note: '1–2 步緊貼車體防貼臉（不燒怪）' },
   { key: 'antiHugMeleeSlowMul', category: '光池與氛圍', label: '貼身攻速減緩', unit: '×', kind: 'number', min: 0.3, max: 1.0, step: 0.05, note: '怪靠近車體貼身攻擊變慢' },
-  { key: 'searchlightRepelSpeed', category: '光池與氛圍', label: '探照燈驅離速度', unit: 'm/s', kind: 'number', min: 3, max: 14, step: 0.5, note: '探照燈為主防禦手段' },
+  { key: 'searchlightSpeedMul', category: '光池與氛圍', label: '探照燈下敵人移速', unit: '×', kind: 'number', min: 0.4, max: 0.95, step: 0.05, note: '過載時減速更強，守屍怪有抗性' },
   { key: 'searchlightOverloadSec', category: '光池與氛圍', label: '探照燈過載秒數', unit: 's', kind: 'number', min: 4, max: 16, step: 1, note: '照包暫停守屍/埋雪 45s、照出黑區弱點' },
   { key: 'lightIntensity', category: '光池與氛圍', label: '暖光強度', unit: 'cd', kind: 'number', min: 20, max: 140, step: 2, note: '列車光池亮度' },
   { key: 'fogDensity', category: '光池與氛圍', label: '暗霧濃度', unit: '', kind: 'number', min: 0.005, max: 0.06, step: 0.002, note: '光池外壓迫感' },
