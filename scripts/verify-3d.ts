@@ -1,3 +1,4 @@
+import * as field from '../src/3d/terrain.ts';
 import { TrainDefense } from '../src/3d/defense.ts';
 /**
  * Automated verification script for Snow Train `?mode=3d` (Pack 2A + 2B invariants).
@@ -1216,6 +1217,60 @@ import { caches, placeWall, wallHit } from '../src/3d/pack8.ts';
   train.leaveStation();
   check('Pack 10: station change', !train.attackers.length && !train.triggered.size &&
     !train.breakerHp && !train.online(turret), 'clear attackers and preserve equipment damage');
+}
+
+{
+  const { minX,maxX,minZ,maxZ } = field.bounds;
+  const counts = [0,0,0];
+  for (const poi of field.landmarks) {
+    const b = field.band(poi);
+    counts[b<2 ? 0 : b===2 ? 1 : 2]++;
+  }
+  check('Pack 11: field and landmarks', maxX-minX===120 && maxZ-minZ===120 &&
+    field.platform.z-minZ<10 && counts.join() === '3,4,4', counts.join('/')+' POIs');
+  const zones = [0,22,44,76,96].map(distance =>
+    field.riskAt({x:field.platform.x,z:field.platform.z+distance}));
+  const gains = zones.map(z=>RISK_ZONE_META[z].lootMul);
+  check('Pack 11: risk by distance', gains.join()==='1,1.4,1.4,2,2.8' &&
+    cfg.stormDurationSec===600 && cfg.freezeRatePerMeter>0, gains.join('/'));
+  check('Pack 11: edge frost', field.edgeFrost(field.spawn)===0 &&
+    [{x:minX,z:50},{x:maxX,z:50},{x:0,z:minZ},{x:0,z:maxZ}].every(p=>field.edgeFrost(p)===1)
+    && field.edgeFrost({x:0,z:maxZ-3.5})===0.5, 'all four edges and halfway fade');
+  const seeds = Array.from({length:100},(_,i)=>i);
+  const draws = seeds.map(field.activeCaches);
+  check('Pack 11: hidden terrain', field.cachesInSnow.length===10 && new Set(draws.flat()).size===10 &&
+    draws.every((d,i)=>d.length===3 && new Set(d).size===3 && d.join()===field.activeCaches(i).join()),
+    '3 distinct locations per station over 100 seeds');
+  check('Pack 11: randomized cover', seeds.every(seed=>{
+    const n = field.coverSites.length;
+    const ratio = selectRandomizedCoverIndices(n,seed).length/n;
+    return ratio>=0.3 && ratio<=0.5;
+  }), '30–50% over 100 seeds');
+  check('Pack 11: search sites', field.searchSites.length===16 && generateExpeditionMap(42).nodes.every(node=>{
+    const contents = buildStationCrateContents(node,42);
+    return contents.length===16 && contents.every(items=>items.length>0);
+  }), '16 stocked crates in every station');
+  const nearest = Math.min(...field.creatures.map(p=>Math.hypot(field.spawn.x-p.x,field.spawn.z-p.z)));
+  check('Pack 11: safe start', nearest>=35 && field.openingSeconds===30, nearest.toFixed(1)+' m');
+  const crossed = field.landmarks.every(site=>[0.55,0.95].every(radius=>{
+    const mob: field.Point & {radius:number} = {x:site.x,z:site.z-7,radius};
+    const goal = {x:site.x,z:site.z+7};
+    for(let i=0;i<200;i++) {
+      const target = field.detour(mob,goal) ?? goal;
+      const dx=target.x-mob.x, dz=target.z-mob.z;
+      const f=0.18/Math.max(0.18,Math.hypot(dx,dz));
+      const p = resolveCircleCollidersXZ(mob.x+dx*f,mob.z+dz*f,radius,field.buildings,field.bounds);
+      mob.x=p.x; mob.z=p.z;
+      if(Math.hypot(mob.x-goal.x,mob.z-goal.z)<0.5) return true;
+    }
+    return false;
+  }));
+  check('Pack 11: detours', crossed, 'two body sizes across all 11 facades');
+  const trapped = { x:-6,z:28.85,radius:0.65,stuckTimer:0 };
+  const escaped = Array.from({length:40}).some(()=>stepStuckRecovery(trapped,trapped.x,trapped.z,
+    0,1,true,0.1,field.buildings,field.bounds,cfg.enemyStuckSec));
+  check('Pack 11: warehouse stuck recovery',escaped && Math.hypot(trapped.x+6,trapped.z-28.85)>0.8,
+    'forced stationary contact with south warehouse');
 }
 
 const passed = results.filter((r) => r.pass).length;

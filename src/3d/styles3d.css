@@ -1884,3 +1884,28 @@
 .p3d-root .p3d-feed-bubble { padding: 3px 6px; opacity: 0.72; }
 #pickup { position: absolute; z-index: 17; left: 170px; bottom: 78px; }
 .p3d-root:not([data-phase="playing"]) #pickup { display: none; }
+
+/* Station survey and extraction heading */
+#field-guide { position:absolute; right:65px; top:8px; z-index:16; color:#c1e8f9; }
+.p3d-root[data-view="interior"] #snow-nav { display:none; }
+#return-marker,.field-label {
+  position:absolute; transform:translate(-50%,-50%); color:#e4f5fc; font-weight:700;
+  font-size:13px; background:#081a29dc; padding:4px 10px; border-radius:5px;
+  white-space:nowrap; pointer-events:none; border:1px solid #7995ab80; z-index:4;
+}
+#return-marker { display:flex; align-items:center; gap:9px; color:#80f9d1; border-color:#60e2ba94; z-index:8; }
+#return-marker[hidden],#field-map[hidden] { display:none; }
+#return-marker b { font-size:21px; }
+.field-label.loot { font: bold 23px/1 system-ui; padding:0; color:#fff; background:none; text-shadow:0 1px 4px #102c46; border:0; }
+.field-label.gold { color:#ffdb74; }
+.field-label.cache { color:#85f8ff; }
+#field-map { position:absolute; inset:0; z-index:50; background:#02101bd9; display:grid; place-items:center; }
+.field-sheet { display:flex; align-items:center; padding:12px 42px 12px 0; background:#0d2031; border:1px solid #527089; border-radius:16px; }
+.field-sheet svg { width:min(86vh,63vw); }
+.field-sheet text { fill:#e3f1ff; text-anchor:middle; font-size:14px; font-weight:700; stroke:#0d2031; stroke-width:4; paint-order:stroke; }
+.field-sheet section { font-size:14px; color:#b8d2e3; line-height:1.7; }
+.field-sheet h2 { font-size:30px; line-height:1.15; margin:10px 0; color:white; }
+.field-sheet h3 { margin:16px 0 0; color:#e1f3fe; }
+.field-sheet p { margin:4px 0 14px; }
+.field-sheet small { letter-spacing:2px; color:#76e0ce; }
+.field-sheet button { width:100%; }

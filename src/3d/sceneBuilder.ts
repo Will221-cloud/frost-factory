@@ -1,3 +1,5 @@
+import { bounds, buildings, coverSites, creatures, platform as boardingPoint, searchSites } from './terrain.ts';
+import { batchHull, snowfield } from './terrainView.ts';
 import * as THREE from 'three';
 import { SnowTrainConfig } from './config.ts';
 import {
@@ -222,68 +224,6 @@ export interface BuiltSnowTrainWorld {
   disposables: Array<{ dispose: () => void }>;
 }
 
-function createSnowStationFloorTexture(): THREE.CanvasTexture {
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#6c8096';
-  ctx.fillRect(0, 0, size, size);
-
-  for (let i = 0; i < 28; i++) {
-    const cx = (i * 197 + 41) % size;
-    const cy = (i * 311 + 83) % size;
-    const rx = 65 + (i % 5) * 22;
-    const ry = 22 + (i % 4) * 10;
-    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
-    if (i % 2 === 0) {
-      grad.addColorStop(0, 'rgba(182, 206, 228, 0.24)');
-      grad.addColorStop(1, 'rgba(182, 206, 228, 0)');
-    } else {
-      grad.addColorStop(0, 'rgba(34, 48, 66, 0.22)');
-      grad.addColorStop(1, 'rgba(34, 48, 66, 0)');
-    }
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, ry / rx);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  ctx.strokeStyle = 'rgba(26, 38, 54, 0.22)';
-  ctx.lineWidth = 2;
-  for (let g = 0; g < size; g += 128) {
-    ctx.beginPath();
-    ctx.moveTo(g, 0);
-    ctx.lineTo(g, size);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, g);
-    ctx.lineTo(size, g);
-    ctx.stroke();
-  }
-
-  for (let i = 0; i < 900; i++) {
-    const sx = (i * 173 + 29) % size;
-    const sy = (i * 257 + 71) % size;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(220, 238, 255, 0.14)' : 'rgba(20, 32, 46, 0.12)';
-    ctx.fillRect(sx, sy, 2 + (i % 4), 2 + (i % 3));
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(12, 11);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
 function createWarmPoolGlowTexture(): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -321,8 +261,8 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     return res;
   };
 
-  // 5B Expanded Station Map (62m x 40m): Fixed POIs + 30-50% Randomized Covers without dead ends!
-  const bounds = { minX: -32, maxX: 30, minZ: -12, maxZ: 28 };
+  // Station Map (120m x 120m): Fixed POIs + 30-50% Randomized Covers without dead ends!
+  colliders.push(...buildings);
   const trackZ = -4.6;
   // 4B Decoupled Enlarged Interior Bounds:
   // Width 5.8m (2.34x of 2.48m), Wall Height 3.7m (1.80x of 2.05m), Length 26.4m (1.36x of 19.4m)
@@ -334,7 +274,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     floorY: 1.15,
   };
   const poolCenter = { x: -2.6, z: -0.6 };
-  const boardingPoint = { x: -4.4, z: -0.8, radius: 7.6 };
   const interiorDoorPoint = { x: -4.4, z: trackZ + 2.15, radius: 2.1 };
   const chimneyTop = { x: 3.65, y: 4.55, z: trackZ };
   const turretOrigin = { x: -12.9, y: 3.92, z: trackZ };
@@ -347,10 +286,10 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   // =========================================================================
   // 1. Atmosphere Lighting
   // =========================================================================
-  const hemiLight = new THREE.HemisphereLight(0x5a7fa6, 0x0b121d, cfg.ambientIntensity);
+  const hemiLight = new THREE.HemisphereLight(0xd3eaff, 0x56769b, cfg.ambientIntensity);
   scene.add(hemiLight);
 
-  const dirLight = new THREE.DirectionalLight(0x8bb6e6, cfg.dirLightIntensity);
+  const dirLight = new THREE.DirectionalLight(0xb5d5fc, cfg.dirLightIntensity);
   dirLight.position.set(16, 26, 14);
   dirLight.castShadow = true;
   dirLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
@@ -367,11 +306,11 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   // =========================================================================
   // 2. Snowy Station Ground + Extending Railroad Tracks
   // =========================================================================
-  const floorTex = track(createSnowStationFloorTexture());
+  const floorTex = track(snowfield());
   const floorMat = track(new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.92, metalness: 0.04 }));
-  const floorMesh = new THREE.Mesh(track(new THREE.PlaneGeometry(106, 92)), floorMat);
+  const floorMesh = new THREE.Mesh(track(new THREE.PlaneGeometry(128, 128)), floorMat);
   floorMesh.rotation.x = -Math.PI / 2;
-  floorMesh.position.set(-1, 0, 7);
+  floorMesh.position.set(0, 0, 50);
   floorMesh.receiveShadow = true;
   scene.add(floorMesh);
 
@@ -411,7 +350,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     new THREE.MeshStandardMaterial({
       color: 0xffa44d,
       emissive: new THREE.Color(0xff5214),
-      emissiveIntensity: 3.8,
+      emissiveIntensity: 1.25,
       roughness: 0.2,
     }),
   );
@@ -419,7 +358,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     new THREE.MeshStandardMaterial({
       color: 0xffe094,
       emissive: new THREE.Color(0xff9426),
-      emissiveIntensity: 3.8,
+      emissiveIntensity: 1.25,
       roughness: 0.2,
     }),
   );
@@ -427,7 +366,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     new THREE.MeshStandardMaterial({
       color: 0xfff5d6,
       emissive: new THREE.Color(0xffc966),
-      emissiveIntensity: 3.8,
+      emissiveIntensity: 1.25,
       roughness: 0.2,
     }),
   );
@@ -819,6 +758,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     trainExteriorGroup.add(car);
   }
 
+  batchHull(trainExteriorGroup);
   // --- Rear Car Manual Twin-Barrel Armored Turret (on trainExteriorGroup!) ---
   const turretLedMat = track(
     new THREE.MeshStandardMaterial({
@@ -1364,21 +1304,8 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     scene.add(pole);
   }
 
-  // 5B 10 Pre-Built Toggleable Randomized Cover Anchors (30-50% active per station, NEVER blocks corridors!)
-  const randomCoverSpecs: Array<{ id: string; x: number; z: number; w: number; h: number; d: number }> = [
-    { id: 'rcover_0', x: -21.5, z: 4.8, w: 3.2, h: 1.9, d: 1.8 },
-    { id: 'rcover_1', x: -23.0, z: 14.8, w: 2.2, h: 2.0, d: 3.6 },
-    { id: 'rcover_2', x: -13.2, z: 19.8, w: 3.8, h: 1.9, d: 1.8 },
-    { id: 'rcover_3', x: -4.2, z: 21.8, w: 3.6, h: 2.0, d: 1.8 },
-    { id: 'rcover_4', x: 5.5, z: 19.5, w: 3.4, h: 1.9, d: 2.0 },
-    { id: 'rcover_5', x: 16.8, z: 17.6, w: 3.6, h: 2.0, d: 1.8 },
-    { id: 'rcover_6', x: 22.4, z: 9.8, w: 2.0, h: 2.1, d: 3.6 },
-    { id: 'rcover_7', x: 21.2, z: 2.4, w: 3.0, h: 1.8, d: 1.8 },
-    { id: 'rcover_8', x: -8.2, z: 8.8, w: 2.4, h: 1.75, d: 1.6 },
-    { id: 'rcover_9', x: 7.8, z: 9.8, w: 2.4, h: 1.75, d: 1.6 },
-  ];
   const rCoverMat = track(new THREE.MeshStandardMaterial({ color: 0x304257, roughness: 0.72, metalness: 0.4 }));
-  for (const rc of randomCoverSpecs) {
+  for (const rc of coverSites) {
     const g = new THREE.Group();
     g.position.set(rc.x, 0, rc.z);
     const body = new THREE.Mesh(track(new THREE.BoxGeometry(rc.w, rc.h, rc.d)), rCoverMat);
@@ -1405,17 +1332,6 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     });
   }
 
-  const crateSpecs: Array<{ id: string; label: string; x: number; z: number; items: LootItemKind[] }> = [
-    { id: 'crate_1', label: '西側補給箱', x: -11.4, z: 6.2, items: ['melt', 'ammo'] },
-    { id: 'crate_2', label: '月台東貨箱', x: 7.4, z: 5.2, items: ['melt', 'raw'] },
-    { id: 'crate_3', label: '南站台油箱', x: -2.2, z: 9.8, items: ['fuel', 'ammo'] },
-    { id: 'crate_4', label: '路障前物資箱', x: 12.6, z: 2.8, items: ['fuel', 'raw'] },
-    { id: 'crate_5', label: '西南深雪軍箱', x: -14.2, z: 13.8, items: ['melt', 'ammo'] },
-    { id: 'crate_6', label: '東南深雪貨箱', x: 11.4, z: 13.6, items: ['melt', 'raw'] },
-    { id: 'crate_7', label: '遠南燃料箱', x: 1.8, z: 16.6, items: ['fuel', 'ammo'] },
-    { id: 'crate_8', label: '西側軌旁原料箱', x: -16.8, z: 3.4, items: ['raw', 'ammo'] },
-  ];
-
   const crateBodyMat = track(new THREE.MeshStandardMaterial({ color: 0x3b4f66, roughness: 0.65, metalness: 0.35 }));
   const crateTrimMat = track(new THREE.MeshStandardMaterial({ color: 0x1c2734, roughness: 0.58, metalness: 0.55 }));
   const crateBodyGeo = track(new THREE.BoxGeometry(1.18, 0.72, 0.92));
@@ -1423,7 +1339,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   const crateLatchGeo = track(new THREE.BoxGeometry(0.32, 0.14, 0.08));
   const crateStripGeo = track(new THREE.BoxGeometry(0.85, 0.06, 0.16));
 
-  for (const spec of crateSpecs) {
+  for (const spec of searchSites) {
     const cg = new THREE.Group();
     cg.position.set(spec.x, 0, spec.z);
     const body = new THREE.Mesh(crateBodyGeo, crateBodyMat);
@@ -1436,8 +1352,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     lid.castShadow = true;
     cg.add(lid);
 
-    const hasMelt = spec.items.includes('melt');
-    const beaconColor = hasMelt ? 0x38bdf8 : spec.items.includes('fuel') ? 0xf59e0b : 0xa78bfa;
+    const beaconColor = 0x38bdf8;
     const beaconMat = track(new THREE.MeshStandardMaterial({ color: beaconColor, emissive: new THREE.Color(beaconColor), emissiveIntensity: 1.35, roughness: 0.3 }));
     const latch = new THREE.Mesh(crateLatchGeo, beaconMat);
     latch.position.set(0, 0.62, 0.48);
@@ -1450,12 +1365,12 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     colliders.push({ id: spec.id, minX: spec.x - 0.65, maxX: spec.x + 0.65, minZ: spec.z - 0.52, maxZ: spec.z + 0.52, blocksBullets: false });
     crates.push({
       id: spec.id,
-      label: spec.label,
+      label: spec.id === 'crate_1' ? '金色補給箱' : '搜索點',
       x: spec.x,
       z: spec.z,
       interactRadius: 2.35,
-      items: [...spec.items],
-      initialCount: spec.items.length,
+      items: [],
+      initialCount: 0,
       group: cg,
       lidMesh: lid,
       beaconMat,
@@ -1477,8 +1392,9 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   const beastCoreGeo = track(new THREE.SphereGeometry(0.46, 16, 14));
 
   for (const bs of [
-    { id: 'beast_west', name: '冰封異獸·甲', x: -10.8, z: 12.6, yaw: 0.45 },
-    { id: 'beast_east', name: '冰牆織者', x: 10.4, z: 12.6, yaw: -0.55 },
+    { id: 'beast_west', name: '冰封異獸·甲', ...creatures[0], yaw: 0.45 },
+    { id: 'beast_east', name: '冰牆織者', ...creatures[1], yaw: -0.55 },
+    { id: 'beast_alpha', name: '巢區守衛', ...creatures[2], yaw: 2.8 },
   ]) {
     const bg = new THREE.Group();
     bg.position.set(bs.x, 0, bs.z);
@@ -1489,6 +1405,10 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     const eyeMat = track(new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 0.9, roughness: 0.2 }));
     const weakspotMat = track(new THREE.MeshStandardMaterial({ color: 0xff3b47, emissive: new THREE.Color(0xff1e2d), emissiveIntensity: 1.4, roughness: 0.22, metalness: 0.1 }));
 
+    if (bs.id === 'beast_alpha') {
+      bg.scale.setScalar(1.32);
+      shellMat.color.setHex(0xc7503d);
+    }
     if (bs.id === 'beast_east') {
       shellMat.color.setHex(0x8762d1);
       for (const side of [-1, 1]) {
@@ -1655,9 +1575,9 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   const wolfEarGeo = track(new THREE.ConeGeometry(0.09, 0.24, 4));
   const wolfLegGeo = track(new THREE.BoxGeometry(0.14, 0.46, 0.16));
   const wolfSpecs: Array<{ id: string; x: number; z: number; flankOffset: number }> = [
-    { id: 'wolf_0', x: -17.5, z: 16.5, flankOffset: 1.15 },
-    { id: 'wolf_1', x: -6.2, z: 18.2, flankOffset: -1.15 },
-    { id: 'wolf_2', x: 16.2, z: 15.8, flankOffset: 2.85 },
+    { id: 'wolf_0', ...creatures[3], flankOffset: 1.15 },
+    { id: 'wolf_1', ...creatures[4], flankOffset: -1.15 },
+    { id: 'wolf_2', ...creatures[5], flankOffset: 2.85 },
   ];
 
   for (const ws of wolfSpecs) {
@@ -1726,7 +1646,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
 
   // --- 1 Tall Gaunt Crystalline Stalker (Weeping Angel: freezes in vision cone, rushes unseen!) ---
   const stGroup = new THREE.Group();
-  const stSpawn = { x: 1.6, z: 14.2 };
+  const stSpawn = { ...creatures[6] };
   stGroup.position.set(stSpawn.x, 0, stSpawn.z);
   const stBodyMat = track(
     new THREE.MeshStandardMaterial({
@@ -2108,6 +2028,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
   const snowMat = track(new THREE.PointsMaterial({ color: 0xdbeafe, size: 0.14, transparent: true, opacity: 0.65, depthWrite: false }));
   const snowPoints = new THREE.Points(snowGeo, snowMat);
   snowPoints.visible = cfg.snowEnabled;
+  snowPoints.frustumCulled = false;
   scene.add(snowPoints);
 
   return {

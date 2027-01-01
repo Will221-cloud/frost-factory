@@ -307,6 +307,8 @@ export function buildStationCrateContents(node: RouteNode, seed: number): LootIt
   // One dedicated cache per stop, before ordinary inventory-limited pickups.
   crates[0].unshift(caches[node.industry].item);
   if (node.industry === 'ruin') crates[0].splice(1, 0, 'organ');
+  crates.push(['ammo','fuel'], ['melt','raw'], ['ammo','scent'], ['fuel','raw'],
+    ['melt','organ'], ['ammo','organ'], ['organ','melt'], ['raw','fuel']);
   return crates;
 }
 
