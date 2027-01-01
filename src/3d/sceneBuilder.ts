@@ -15,7 +15,7 @@ import type { HeatParasiteLogicState, OverloadBomberLogicState } from './pack7.t
 
 export type { BoxColliderXZ };
 
-export type LootItemKind = 'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | 'blueprint';
+export type LootItemKind = import('./pack8.ts').CacheItem | 'silk' | 'melt' | 'fuel' | 'ammo' | 'raw' | 'organ' | 'scent' | 'blueprint';
 
 export interface LostPackMesh3D {
   group: THREE.Group;
@@ -73,6 +73,7 @@ export interface RandomCover3D {
 }
 
 export interface OrganDrop3D {
+  kind: 'organ' | 'silk';
   id: string;
   active: boolean;
   x: number;
@@ -1477,7 +1478,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
 
   for (const bs of [
     { id: 'beast_west', name: '冰封異獸·甲', x: -10.8, z: 12.6, yaw: 0.45 },
-    { id: 'beast_east', name: '冰封異獸·乙', x: 10.4, z: 12.6, yaw: -0.55 },
+    { id: 'beast_east', name: '冰牆織者', x: 10.4, z: 12.6, yaw: -0.55 },
   ]) {
     const bg = new THREE.Group();
     bg.position.set(bs.x, 0, bs.z);
@@ -1488,6 +1489,16 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     const eyeMat = track(new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 0.9, roughness: 0.2 }));
     const weakspotMat = track(new THREE.MeshStandardMaterial({ color: 0xff3b47, emissive: new THREE.Color(0xff1e2d), emissiveIntensity: 1.4, roughness: 0.22, metalness: 0.1 }));
 
+    if (bs.id === 'beast_east') {
+      shellMat.color.setHex(0x8762d1);
+      for (const side of [-1, 1]) {
+        const horn = new THREE.Mesh(beastSpineGeo, eyeMat);
+        horn.position.set(side * 0.72, 1.56, 0.35);
+        horn.rotation.z = -side * 0.65;
+        horn.scale.y = 1.8;
+        bg.add(horn);
+      }
+    }
     const shellMeshes: THREE.Mesh[] = [];
     const reg = (m: THREE.Mesh, part: 'shell' | 'head' = 'shell') => {
       m.castShadow = true;
@@ -1579,7 +1590,7 @@ export function buildSnowTrainWorld(scene: THREE.Scene, cfg: SnowTrainConfig): B
     og.add(new THREE.Mesh(organCrystalGeo, coreMat), new THREE.Mesh(organShellGeo, organShellMat));
     og.visible = false;
     scene.add(og);
-    organDrops.push({ id: `organ_${i}`, active: false, x: 0, z: 0, group: og, coreMat });
+    organDrops.push({ kind: 'organ', id: `organ_${i}`, active: false, x: 0, z: 0, group: og, coreMat });
   }
 
   // Siege Swarmers Pool (10 reskinned Ice Beasts)

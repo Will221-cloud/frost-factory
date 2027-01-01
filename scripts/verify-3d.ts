@@ -1155,6 +1155,28 @@ import {
   );
 }
 
+import { caches, placeWall, wallHit } from '../src/3d/pack8.ts';
+{
+  const bounds = { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
+  const origin = { x: 0, z: 0 };
+  const wall = placeWall({ x: 0, z: 9 }, origin, [], bounds)!;
+  const other = placeWall({ x: -10, z: 0 }, origin, [], bounds)!;
+  check('Pack 8: walls block movement and only the seam breaks',
+    wall.blocksBullets && resolveCircleCollidersXZ(0, 2.6, 0.5, [wall], bounds).z < 2.6 &&
+    wallHit(wall, origin, { x: 0, z: 1 }, 9)?.crack === true &&
+    wallHit(wall, { x: 2, z: 0 }, { x: 0, z: 1 }, 9)?.crack === false &&
+    wallHit(other, origin, { x: -1, z: 0 }, 10)?.crack === true &&
+    !wallHit(other, origin, { x: -1, z: 0 }, 1) &&
+    !placeWall({ x: 0, z: 9 }, origin, [{ ...wall, minZ: 1, maxZ: 5 }], bounds),
+    'both orientations, edges, range, placement and collision');
+  const node = generateExpeditionMap(12345).nodes[1];
+  check('Pack 8: dedicated industry cache', (Object.keys(caches) as Array<keyof typeof caches>).every(industry => {
+    const items = buildStationCrateContents({ ...node, industry }, 12345).flat();
+    return items[0] === caches[industry].item && items.filter(i => i === 'melt').length >= 4 &&
+      (industry !== 'ruin' || items[1] === 'organ');
+  }), 'all four events preserve launch materials');
+}
+
 const passed = results.filter((r) => r.pass).length;
 console.log(`\nOverall Snow Train 3D Verification: ${passed}/${results.length} CHECKS PASSED`);
 if (passed !== results.length) {

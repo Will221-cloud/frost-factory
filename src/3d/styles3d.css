@@ -1819,3 +1819,11 @@
   .p3d-route-node { min-width: 96px; min-height: 46px; font-size: 10px; padding: 4px; }
   .p3d-diff-card { max-height: calc(100vh - 18px); }
 }
+
+/* Keep the boarding action clear of the carriage panel in landscape. */
+.p3d-root[data-view='interior'][data-station='none'] .p3d-prompt-chip {
+  left: 10px;
+  transform: none;
+  z-index: 17;
+}
+.p3d-dock-actions #p3d-act-thaw-silk { min-width: 44px; min-height: 44px; }

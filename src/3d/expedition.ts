@@ -5,6 +5,7 @@
  * shaping, and roguelite persistence (emergency retreat drops cargo, keeps train/tech).
  */
 
+import { caches } from './pack8.ts';
 import type { LootItemKind } from './sceneBuilder.ts';
 import { RiskZone, deriveBaseRiskZone } from './pack7.ts';
 
@@ -303,6 +304,9 @@ export function buildStationCrateContents(node: RouteNode, seed: number): LootIt
     crates[2] = ['blueprint', 'raw'];
     crates[7] = ['blueprint', 'organ'];
   }
+  // One dedicated cache per stop, before ordinary inventory-limited pickups.
+  crates[0].unshift(caches[node.industry].item);
+  if (node.industry === 'ruin') crates[0].splice(1, 0, 'organ');
   return crates;
 }
 

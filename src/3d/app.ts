@@ -1,3 +1,4 @@
+import { caches, placeWall, wallHit, type IceWall } from './pack8.ts';
 import * as THREE from 'three';
 import './styles3d.css';
 import {
@@ -150,7 +151,12 @@ const ITEM_META: Record<LootItemKind, { icon: string; name: string; desc: string
   fuel: { icon: '🛢', name: '高熱燃料', desc: '按 B 或點擊燃燒，可延後風暴倒數 +30 秒。', cls: 'has-fuel' },
   ammo: { icon: '🔫', name: '步槍彈藥', desc: '拾取時自動拆開直接入庫 +24 發備彈。', cls: 'has-ammo' },
   raw: { icon: '⚙', name: '加工原料', desc: '投入車廂加工機製造物資，或作為車廂模組升級資源。', cls: 'has-raw' },
-  organ: { icon: '🧬', name: '凍結熱核器官', desc: '異獸掉落，投入解凍機可製成噴火步槍組件。', cls: 'has-organ' },
+  ore: { icon: '⛏', name: caches.mining.name, desc: caches.mining.effect, cls: 'has-organ' },
+  seed: { icon: '🌱', name: caches.agri.name, desc: caches.agri.effect, cls: 'has-organ' },
+  gear: { icon: '⚙', name: caches.processing.name, desc: caches.processing.effect, cls: 'has-organ' },
+  relic: { icon: '📡', name: caches.ruin.name, desc: caches.ruin.effect, cls: 'has-organ' },
+  silk: { icon: '❄', name: '織冰囊', desc: '解凍製成霜脈環，翻滾時震暈附近敵人。', cls: 'has-organ' },
+  organ: { icon: '🧬', name: '熔核腺', desc: '解凍製成熱浪噴射，步槍改為扇形噴火。', cls: 'has-organ' },
   scent: { icon: '💨', name: '氣味遮蔽劑', desc: '按 V 或點擊施放，立即驅散包抄的冰原狼群。', cls: 'has-scent' },
   blueprint: { icon: '📜', name: '黑區獨佔藍圖', desc: '黑區專屬稀有藍圖，可大幅補充共享升級物資！', cls: 'has-organ' },
 };
@@ -158,7 +164,7 @@ const ITEM_META: Record<LootItemKind, { icon: string; name: string; desc: string
 const DEVICE_META: Record<InteriorDeviceType, { icon: string; label: string; desc: string; rawCost: number }> = {
   empty: { icon: '＋', label: '空槽', desc: '從備用架零成本切入，或消耗原料建造新設備。', rawCost: 0 },
   searchlight: { icon: '🔦', label: '探照燈', desc: '光束減慢敵人、凍結追獵者。守屍怪抗光，留意兩側包抄（前區射程 +30%）。', rawCost: 0 },
-  thaw: { icon: '🧪', label: '解凍機', desc: '解凍異獸器官產出噴火組件（中區 +25%）。', rawCost: 0 },
+  thaw: { icon: '🧪', label: '解凍機', desc: '熔核腺 → 熱浪噴射｜織冰囊 → 霜脈環', rawCost: 0 },
   processor: { icon: '⚙', label: '加工機', desc: '將原料加工成彈藥、燃料或氣味劑（中區 +25%）。', rawCost: 0 },
   turret: { icon: '🎯', label: '手動炮塔', desc: '手動操縱雙聯重火炮防禦圍城（後區 +35%）。', rawCost: 0 },
   medbay: { icon: '🩺', label: '醫療床', desc: '車內大幅加速回血（中區 +30%）。', rawCost: 1 },
@@ -747,6 +753,35 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   camera.updateProjectionMatrix();
 
   const world = buildSnowTrainWorld(scene, cfg);
+  const wallMesh = new THREE.Group();
+  const ice = new THREE.MeshStandardMaterial({ color: 0x68cbff, emissive: 0x124671, roughness: 0.25 });
+  const seam = new THREE.MeshBasicMaterial({ color: 0xff973b });
+  const slab = new THREE.BoxGeometry(0.84, 1, 0.64);
+  for (let i = 0; i < 6; i++) {
+    const shard = new THREE.Mesh(slab, ice);
+    shard.scale.y = [2.3, 2.8, 2.5, 2.7, 2.2, 2.6][i];
+    shard.position.set((i - 2.5) * 0.87, shard.scale.y / 2, 0);
+    wallMesh.add(shard);
+  }
+  const crack = new THREE.BoxGeometry(0.24, 0.74, 0.69);
+  for (let i = 0; i < 4; i++) {
+    const line = new THREE.Mesh(crack, seam);
+    line.position.y = 0.32 + i * 0.61;
+    line.rotation.z = i % 2 ? 0.56 : -0.56;
+    wallMesh.add(line);
+  }
+  wallMesh.visible = false;
+  scene.add(wallMesh);
+  let wall: IceWall | null = null;
+  let weaveCooldown = 0;
+  let wallLife = 0;
+  const clearWall = () => {
+    if (!wall) return;
+    const index = world.colliders.indexOf(wall);
+    if (index >= 0) world.colliders.splice(index, 1);
+    wallMesh.visible = false;
+    wall = null;
+  };
 
   // =========================================================================
   // Player Block Mesh + Flashlight SpotLight + Stealth Glow
@@ -1176,6 +1211,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let recoilOffset = 0;
   let camShakeTimer = 0;
   let hasFlamethrower = false;
+  let frostRing = false;
+  let thawInput: 'organ' | 'silk' = 'organ';
+  let stationUpgrades = 0;
 
   // 3B Ecology State (Moths removed in Pack 6)
   let scentMaskTimer = 0;
@@ -1490,7 +1528,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (!res.upgraded) return;
         carriageModules = res.nextLevels;
         sharedSalvage = res.remainingSalvage;
-        carriageUpgradeLv = 1 + Math.max(...CARRIAGE_MODULE_ORDER.map((k) => carriageModules[k]));
+        carriageUpgradeLv = 1 + stationUpgrades + Math.max(...CARRIAGE_MODULE_ORDER.map((k) => carriageModules[k]));
         p3dRoot.dataset.upgradeLv = String(carriageUpgradeLv);
         if (id === 'engine') stormTimer += 35;
         if (id === 'medbay') playerHp = Math.min(getPlayerMaxHpEffective(), playerHp + 20);
@@ -1929,7 +1967,17 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       dodgeDirZ = Math.cos(playerYaw);
     }
     emitSoundWave(playerGroup.position.x, playerGroup.position.z, cfg.footstepSoundRadius * 0.9, 0x38bdf8);
-    spawnDamagePopup('⚡ 翻滾', playerGroup.position.x, 1.75, playerGroup.position.z, 'normal');
+    if (frostRing) {
+      const { x, z } = playerGroup.position;
+      spawnIceBurst(x, 0.6, z, 24, 7);
+      emitSoundWave(x, z, 4, 0x7dd3fc);
+      for (const target of [...world.beasts, ...world.wolves, ...world.swarmers, world.stalker]) {
+        if (Math.hypot(x-target.x, z-target.z) <= 4 && hasLineOfSightXZ(x,z,target.x,target.z,world.colliders)) {
+          target.staggerTimer = Math.max(target.staggerTimer, 1.2);
+        }
+      }
+    }
+    spawnDamagePopup(frostRing ? '❄ 霜脈震盪' : '⚡ 翻滾', playerGroup.position.x, 1.75, playerGroup.position.z, 'normal');
   };
 
   /** 5B Silent Melee & Backstab Execution [C / Right-Click] — Stamina cost + Stagger + Backstab 2.8x! */
@@ -2074,10 +2122,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     lastDockSig = '';
   };
 
-  const feedThawOrgan = () => {
+  const feedThawOrgan = (kind: 'organ' | 'silk') => {
     if (phase !== 'playing' || !engineRunning) return;
     if (thawState === 'running' || thawState === 'ready') return;
-    if (!consumeUsableItem('organ')) return;
+    if ((kind === 'organ' ? hasFlamethrower : frostRing) || !consumeUsableItem(kind)) return;
+    thawInput = kind;
     thawState = 'running';
     thawProgressSec = 0;
     lastBackpackSig = '';
@@ -2095,6 +2144,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     if (thawState !== 'ready') return;
     thawState = 'idle';
     thawProgressSec = 0;
+    if (thawInput === 'silk') {
+      frostRing = true;
+      lastDockSig = '';
+      spawnIceBurst(playerGroup.position.x, 1, playerGroup.position.z, 18, 5);
+      return;
+    }
     hasFlamethrower = true;
     gunMesh.material = flameBarrelMat;
     ammoBoxEl.classList.add('is-flame');
@@ -2192,6 +2247,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     // 5B Activate 30-50% Randomized Covers deterministically per station seed (Fixed POIs + zero dead ends!)
     const activeCoverIdxs = new Set(selectRandomizedCoverIndices(world.randomCovers.length, expeditionSeed + cur.depth * 97 + cur.laneIndex * 13));
+    clearWall();
+    weaveCooldown = 0;
     world.colliders.length = 0;
     for (const c of world.baseColliders) world.colliders.push(c);
     let activeCoverCount = 0;
@@ -2209,6 +2266,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     // Station arrival perks (permanent tech preserved!)
     if (isArrivalFromPrevious) {
       if (cur.industry === 'processing') {
+        stationUpgrades++;
         carriageUpgradeLv++;
       } else if (cur.industry === 'agri') {
         addItemToBackpack('scent');
@@ -2272,7 +2330,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       c.items = [...(crateLayouts[i] ?? ['melt', 'ammo'])];
       c.lidMesh.rotation.set(0, 0, 0);
       c.lidMesh.position.set(0, 0.78, 0);
-      const col = c.items.includes('blueprint')
+      const col = i === 0 ? 0xffd54a : c.items.includes('blueprint')
         ? 0xc084fc
         : c.items.includes('melt')
           ? 0x38bdf8
@@ -2752,6 +2810,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     const drop = world.organDrops.find((d) => !d.active);
     if (drop) {
+      drop.kind = beast.id === 'beast_east' ? 'silk' : 'organ';
+      drop.coreMat.emissive.setHex(drop.kind === 'silk' ? 0x38bdf8 : 0xff2a38);
       drop.active = true;
       drop.x = beast.x;
       drop.z = beast.z;
@@ -2775,6 +2835,16 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   // =========================================================================
   // Realistic Manual Combat (5A Hit Feel + 5B Head/Body Part Damage + Sound Waves + Gibs!)
   // =========================================================================
+  const strikeWall = (hit: NonNullable<ReturnType<typeof wallHit>>) => {
+    spawnIceBurst(hit.x, 1, hit.z, hit.crack ? 28 : 5, 5);
+    if (hit.crack) {
+      clearWall();
+      playAudioAsset(iceCrackAudio);
+    } else {
+      spawnDamagePopup('瞄準橘色裂縫', hit.x, 2.6, hit.z, 'ricochet');
+    }
+  };
+
   const fireManualTurret = () => {
     if (phase !== 'playing' || mannedStation !== 'turret') return;
     if (turretReloadTimer > 0 || turretFireCooldown > 0) return;
@@ -2819,7 +2889,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     const hits = raycaster.intersectObjects(targets, false);
     const endPos = muzzlePos.clone().addScaledVector(dir, cfg.turretRange);
 
-    if (hits.length > 0) {
+    const barrier = wall && wallHit(wall, muzzlePos, dir, hits[0]?.distance ?? cfg.turretRange);
+    if (barrier) {
+      endPos.copy(muzzlePos).addScaledVector(dir, barrier.t);
+      strikeWall(barrier);
+    } else if (hits.length > 0) {
       const h = hits[0];
       endPos.copy(h.point);
       const ud = h.object.userData as {
@@ -2963,6 +3037,13 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     const dir = new THREE.Vector3(Math.sin(playerYaw), 0, Math.cos(playerYaw)).normalize();
     const playerInSafePoolNow = isPlayerInLightPool();
+    // Trace from the player too, since the muzzle can extend through a nearby wall.
+    const barrier = wall && wallHit(wall, playerGroup.position, dir,
+      hasFlamethrower && !isPistolMode ? cfg.flameRange : isPistolMode ? 18 : 26);
+    if (barrier && barrier.t <= muzzlePos.distanceTo(playerGroup.position)) {
+      strikeWall(barrier);
+      return;
+    }
 
     if (hasFlamethrower && !isPistolMode) {
       spawnFlameJet(muzzlePos.x, muzzlePos.y, muzzlePos.z, dir.x, dir.z);
@@ -2971,6 +3052,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const dx = tx - playerGroup.position.x;
         const dz = tz - playerGroup.position.z;
         const dist = Math.hypot(dx, dz);
+        if (wall && !hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, tx, tz, [wall])) return false;
         if (dist > cfg.flameRange || dist < 0.01) return false;
         return (dx / dist) * dir.x + (dz / dist) * dir.z >= halfConeCos;
       };
@@ -3051,6 +3133,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           spawnIceBurst(world.stalker.x, 1.3, world.stalker.z, 20, 6.0);
         }
       }
+      if (barrier && hasLineOfSightXZ(playerGroup.position.x, playerGroup.position.z, barrier.x, barrier.z, world.colliders.filter(c => c !== wall))) strikeWall(barrier);
       if (hitAnyFlame) playAudioAsset(hitImpactAudio);
       if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
       return;
@@ -3059,10 +3142,14 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     // Standard Rifle / Carry-Mode Pistol Raycast
     const shotBaseDmg = Math.round(cfg.weakspotDamage * (isPistolMode ? 0.65 : 1.0));
     let maxDist = isPistolMode ? 18 : 26;
+    let hitWall = false;
     for (const c of world.colliders) {
       if (!c.blocksBullets) continue;
       const t = rayIntersectBoxXZ(muzzlePos.x, muzzlePos.z, dir.x, dir.z, c);
-      if (t !== null && t < maxDist) maxDist = t;
+      if (t !== null && t < maxDist) {
+        maxDist = t;
+        hitWall = c === wall;
+      }
     }
 
     const targets: THREE.Object3D[] = [];
@@ -3252,6 +3339,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       }
     }
 
+    if (!hitPoint && hitWall && barrier) strikeWall(barrier);
     const endPos = hitPoint ?? muzzlePos.clone().addScaledVector(dir, maxDist);
     spawnTracer(muzzlePos, endPos, suppressorOn ? 0x7dd3fc : 0xfef08a);
     if (ammoInMag === 0 && reserveAmmo > 0) triggerReload();
@@ -3315,6 +3403,9 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     return Math.hypot(playerGroup.position.x - world.interiorDoorPoint.x, playerGroup.position.z - world.interiorDoorPoint.z) <= world.interiorDoorPoint.radius;
   };
 
+  const nearTurret = () => world.interiorSlots.some(s => s.device === 'turret' &&
+    Math.hypot(playerGroup.position.x - s.x, playerGroup.position.z - s.z) <= 2.2);
+
   const handleContextInteract = () => {
     if (phase !== 'playing' || paramsOpen || diffModalOpen || routeModalOpen) return;
 
@@ -3324,7 +3415,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     }
 
     if (viewMode === 'interior') {
-      if (isNearInteriorDoor()) {
+      if (nearTurret()) toggleMannedStation('turret');
+      else if (isNearInteriorDoor()) {
         exitInterior();
       }
       return;
@@ -3335,7 +3427,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     const organ = findNearestOrganDrop();
     if (organ) {
-      if (addItemToBackpack('organ')) {
+      if (addItemToBackpack(organ.kind)) {
         hintUses.organ++;
         organ.active = false;
         organ.group.visible = false;
@@ -3359,6 +3451,39 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       let picked = 0;
       while (crate.items.length > 0) {
         const nextItem = crate.items[0];
+        const cache = caches[getCurrentNode(expeditionMap).industry];
+        if (nextItem === cache.item) {
+          crate.items.shift();
+          picked++;
+          totalLootCollected++;
+          switch (nextItem) {
+            case 'ore':
+              sharedSalvage += 5;
+              emitSoundWave(crate.x, crate.z, 24, 0xfbbf24);
+              for (const b of world.beasts) {
+                if (b.state === 'dormant' && Math.hypot(b.x-crate.x, b.z-crate.z) < 24) {
+                  b.state = 'chase';
+                  b.alertStage = 'hostile';
+                }
+              }
+              break;
+            case 'seed':
+              bodyTemp = 100;
+              playerHp = Math.min(getPlayerMaxHpEffective(), playerHp + 35);
+              break;
+            case 'gear':
+              stationUpgrades++;
+              carriageUpgradeLv++;
+              syncStationHudAttributes();
+              break;
+            case 'relic':
+              sharedSalvage += 12;
+              spawnSiegeWave();
+              break;
+          }
+          spawnDamagePopup(cache.effect, crate.x, 3, crate.z, 'weakspot');
+          continue;
+        }
         if (nextItem === 'ammo') {
           crate.items.shift();
           reserveAmmo += cfg.ammoPackAmount;
@@ -3448,6 +3573,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     const meta = DEVICE_META[sel.device];
     const melts = countUsableItem('melt');
     const organs = countUsableItem('organ');
+    const silk = countUsableItem('silk');
     const raws = countUsableItem('raw');
     const launchReady = melts >= cfg.meltMaterialsRequired;
 
@@ -3467,7 +3593,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       procRecipe,
       engineRunning,
       melts,
-      organs,
+      organs, silk, frostRing, hasFlamethrower, thawInput,
       raws,
       turretMag,
       turretReserve,
@@ -3586,7 +3712,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     // Compact icon + number material/status chips (low-text!)
     const matChips: string[] = [
       `<span class="p3d-mat-chip">⚙ ${raws}</span>`,
-      `<span class="p3d-mat-chip">🧬 ${organs}</span>`,
+      `<span class="p3d-mat-chip">🧬 ${organs} ❄ ${silk}</span>`,
       `<span class="p3d-mat-chip">🔷 ${melts}/${cfg.meltMaterialsRequired}</span>`,
     ];
     if (sel.device === 'turret') {
@@ -3620,9 +3746,12 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
 
     // Device-specific quick operation buttons (Icon + Number!)
     if (sel.device === 'thaw') {
-      addHoldBtn('p3d-act-thaw-feed', `🧬 投料 (${organs})`, 'is-accent', !engineRunning || organs <= 0 || thawState === 'running' || thawState === 'ready', '🧬 投入熱核器官', '長按 0.5 秒將異獸器官投入解凍機。', feedThawOrgan);
+      const busy = !engineRunning || thawState === 'running' || thawState === 'ready';
+      addHoldBtn('p3d-act-thaw-feed', hasFlamethrower ? '🔥 已裝' : '🧬 熔核腺', 'is-accent', busy || !organs || hasFlamethrower, '熱浪噴射', ITEM_META.organ.desc, () => feedThawOrgan('organ'));
+      addHoldBtn('p3d-act-thaw-silk', frostRing ? '❄ 已裝' : '❄ 織冰囊', 'is-accent', busy || !silk || frostRing, '霜脈環', ITEM_META.silk.desc, () => feedThawOrgan('silk'));
       addHoldBtn('p3d-act-thaw-preheat', thawState === 'preheat' ? '⏹ 停預熱' : '⚡ 預熱', '', !engineRunning || thawState === 'running' || thawState === 'ready', '⚡ 預熱解凍機', '預先加溫提高熱能池與保護圈半徑。', toggleThawPreheat);
-      addHoldBtn('p3d-act-thaw-claim', '🔥 領取', 'is-warm', thawState !== 'ready', '🔥 領取噴火組件', '裝備熱浪噴射組件，步槍改為範圍火焰噴射！', claimThawReward);
+      const output = thawInput === 'silk' ? '霜脈環' : '熱浪噴射';
+      addHoldBtn('p3d-act-thaw-claim', thawState === 'ready' ? output : '領取', 'is-warm', thawState !== 'ready', output, ITEM_META[thawInput].desc, claimThawReward);
     } else if (sel.device === 'processor') {
       addHoldBtn('p3d-act-proc-ammo', `🔫 +36 (${raws})`, '', !engineRunning || procState !== 'idle', '⚙ 加工步槍彈藥', '長按 0.5 秒加工製造 +36 發步槍備彈。', () => startProcessor('ammo'));
       addHoldBtn('p3d-act-proc-fuel', '🛢 +1', '', !engineRunning || procState !== 'idle', '⚙ 加工高熱燃料', '長按 0.5 秒製造 1 桶可延時風暴的高熱燃料。', () => startProcessor('fuel'));
@@ -3807,6 +3936,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   const resetRun = (customSeed?: number) => {
     expeditionSeed = typeof customSeed === 'number' ? customSeed : ((expeditionSeed * 1664525 + 1013904223) >>> 0) % 90000 + 10000;
     expeditionMap = generateExpeditionMap(expeditionSeed);
+    stationUpgrades = 0;
     carriageUpgradeLv = 1;
     pendingNextNodeId = null;
     emergencyRetreatPending = false;
@@ -3836,6 +3966,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
     muzzleFlashTimer = 0;
     recoilOffset = 0;
     camShakeTimer = 0;
+    frostRing = false;
+    thawInput = 'organ';
     hasFlamethrower = false;
     gunMesh.material = gunMat;
     ammoBoxEl.classList.remove('is-flame');
@@ -4072,7 +4204,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   };
 
   const getExportableState = () => ({
-    version: '3D-v7',
+    version: '3D-v8',
+    components: { frostRing, hasFlamethrower },
+    thawState, thawInput,
+    iceWall: wall ? { ...wall } : null,
+    player: { x: playerGroup.position.x, z: playerGroup.position.z },
     phase,
     viewMode,
     mannedStation,
@@ -4915,7 +5051,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         }
 
         // 5A #3 Floating Machine Feed Prompt Bubbles when player carries feedable items!
-        const hasOrgan = countUsableItem('organ') > 0 && thawState === 'idle';
+        const hasOrgan = ((!hasFlamethrower && countUsableItem('organ') > 0) || (!frostRing && countUsableItem('silk') > 0)) && thawState === 'idle';
         const hasRaw = countUsableItem('raw') > 0 && procState === 'idle';
         const canLoadTurret = (countUsableItem('ammo') > 0 || reserveAmmo >= 18) && turretReserve < 36;
 
@@ -5209,6 +5345,11 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
       // =====================================================================
       // 2A + 5A + 5B + Pack 6 Ice Beasts (Door-Seal + Soft Ring Heavy Ram Drain + Searchlight Slow + No-Clip!)
       // =====================================================================
+      weaveCooldown = Math.max(0, weaveCooldown - dt);
+      if (wall) {
+        wallLife -= dt;
+        if (wallLife <= 0) clearWall();
+      }
       let stunnedCount = 0;
       for (const b of world.beasts) {
         if (b.state === 'dead') continue;
@@ -5219,6 +5360,21 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         const prevX = b.x;
         const prevZ = b.z;
         if (b.staggerTimer <= 0) {
+          if (b.id === 'beast_east' && b.state === 'chase' && viewMode === 'exterior' &&
+              !wall && weaveCooldown === 0 && hasLineOfSightXZ(b.x, b.z, playerGroup.position.x, playerGroup.position.z, world.colliders)) {
+            wall = placeWall(b, playerGroup.position, world.colliders, world.bounds);
+            if (wall) {
+              world.colliders.push(wall);
+              wallMesh.position.set(wall.x, 0, wall.z);
+              wallMesh.rotation.y = wall.alongX ? 0 : Math.PI / 2;
+              wallMesh.visible = true;
+              wallLife = 10;
+              weaveCooldown = 15;
+              spawnTracer(new THREE.Vector3(b.x, 1.6, b.z), new THREE.Vector3(wall.x, 1, wall.z), 0x87edff);
+              spawnIceBurst(wall.x, 1, wall.z, 25, 5);
+              spawnDamagePopup('冰牆織者 · 射擊橘色裂縫', wall.x, 3, wall.z, 'weakspot');
+            }
+          }
           const guarding = isGuardingLostPack(b, lostPacks);
           const { searchlightSpeedMul } = trainDefense(b, true, guarding);
           const moveDt = dt * searchlightSpeedMul;
@@ -5390,7 +5546,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
                     ? '⚡'
                     : b.state === 'dormant' && b.alertStage === 'suspicious'
                       ? '?'
-                      : '!';
+                      : b.id === 'beast_east' ? '織者' : '!';
             badge.style.left = `${sc.x}px`;
             badge.style.top = `${sc.y}px`;
           } else {
@@ -5624,7 +5780,8 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         promptKey = 'Esc';
         promptText = mannedStation === 'turret' ? '🎯 離座' : '🔦 關燈';
       } else if (viewMode === 'interior') {
-        if (isNearInteriorDoor() && hintUses.exit < cfg.hintAutoHideUses) {
+        if (nearTurret()) promptText = '操縱機槍塔';
+        else if (isNearInteriorDoor() && hintUses.exit < cfg.hintAutoHideUses) {
           promptText = '🚪';
         }
       } else {
@@ -5633,8 +5790,10 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         if (nearPack && (nearPack.state === 'ground' || nearPack.state === 'thawing')) {
           promptKey = '按住E';
           promptText = '🧊 融冰回收';
-        } else if (nearOrg && hintUses.organ < cfg.hintAutoHideUses) {
-          promptText = '🧬';
+        } else if (nearOrg) {
+          promptText = ITEM_META[nearOrg.kind].name;
+        } else if (nearCr && nearCr.items[0] === caches[curNode.industry].item) {
+          promptText = caches[curNode.industry].name + (curNode.industry === 'ruin' ? ' ⚠ 圍攻' : '');
         } else if (nearCr && hintUses.loot < cfg.hintAutoHideUses) {
           promptText = '📦';
         } else if (isNearBoardingPoint() && hintUses.board < cfg.hintAutoHideUses) {
