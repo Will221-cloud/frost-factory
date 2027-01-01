@@ -1,3 +1,4 @@
+import { TrainDefense } from '../src/3d/defense.ts';
 /**
  * Automated verification script for Snow Train `?mode=3d` (Pack 2A + 2B invariants).
  * Tests pure simulation/physics logic with deterministic assertions:
@@ -1175,6 +1176,46 @@ import { caches, placeWall, wallHit } from '../src/3d/pack8.ts';
     return items[0] === caches[industry].item && items.filter(i => i === 'melt').length >= 4 &&
       (industry !== 'ruin' || items[1] === 'organ');
   }), 'all four events preserve launch materials');
+}
+
+{
+  const train = new TrainDefense();
+  const turret = { id: 'turret', device: 'turret', x: -12, z: -1.6 };
+  const player = { x: -4, z: 0 };
+  train.breach('storm', 0);
+  train.breach('storm', 0);
+  check('Pack 10: single breach per trigger', train.attackers.length === 1 && train.leaking &&
+    train.online(turret) && train.breakerHp > 0, 'storm edge and exterior attacker');
+  train.operate(0, 0);
+  const isolated = !train.leaking && !train.online(turret) && train.blocked(player, turret, 0);
+  let bites = 0, tears = 0;
+  for (let frame = 0; frame < 480; frame++) {
+    const step = train.step(0.05, 0, player, [turret], 22);
+    if (frame === 99) check('Pack 10: local heat loss', Math.round(train.doors[0].heat) === 12 &&
+      train.doors[1].heat === 22, 'only the isolated car cools');
+    bites += step.bites;
+    if (step.torn) tears++;
+  }
+  check('Pack 10: isolation and sabotage', isolated && train.damage.get(turret.id) === 100 &&
+    !train.doors[0].hp && !train.doors[0].closed && train.leaking && !train.online(turret) && bites > 0,
+    'equipment then bulkhead, followed by pursuit');
+  check('Pack 10: repair cost', train.operate(0, 1) === 1 && !train.doors[0].closed &&
+    train.operate(0, 3) === 1 && train.doors[0].closed && train.doors[0].hp === 100, 'insufficient and paid repair');
+  train.operate(0, 0);
+  check('Pack 10: narrow aisle', train.blocked({x:-10,z:2}, {x:-9,z:2}, 0) &&
+    !train.blocked({x:-10,z:0}, {x:-9,z:0}, 0), 'only the central opening allows passage');
+  const shell = train.hitBreaker(35, false);
+  const gland = train.hitBreaker(35, true);
+  train.hitBreaker(35, true);
+  check('Pack 10: hull tearing and hot gland', tears >= 3 && gland > shell && !train.breakerHp &&
+    !train.step(6, 0, null, [], 22).torn, 'tearing stops on death');
+  train.breach('relic', 0);
+  train.breach('smoke', 0);
+  check('Pack 10: independent entry points', train.attackers.length === 3 &&
+    train.attackers[1].x > 0 && train.attackers[2].x < -10, 'ruins front, smoke rear');
+  train.leaveStation();
+  check('Pack 10: station change', !train.attackers.length && !train.triggered.size &&
+    !train.breakerHp && !train.online(turret), 'clear attackers and preserve equipment damage');
 }
 
 const passed = results.filter((r) => r.pass).length;

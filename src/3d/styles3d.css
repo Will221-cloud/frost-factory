@@ -1827,3 +1827,60 @@
   z-index: 17;
 }
 .p3d-dock-actions #p3d-act-thaw-silk { min-width: 44px; min-height: 44px; }
+
+/* Compact combat HUD. Keep the carriage and secondary actions opt-in. */
+.p3d-root :is(.p3d-btn.hidden, [hidden], .p3d-stats-pill, .p3d-pool-radius-chip, .p3d-gauge-svg),
+.p3d-root:not(.more-open) .p3d-topbar-right,
+.p3d-root:not([data-view="interior"][data-station="none"][data-phase="playing"]) :is(#car-panel, #airlocks),
+.p3d-root:not([data-station="none"]) :is(.p3d-bottom-hud, .p3d-interior-dock) {
+  display: none;
+}
+.p3d-controls, #airlocks {
+  position: absolute;
+  z-index: 18;
+  display: flex;
+  gap: 5px;
+  right: 10px;
+  top: 8px;
+}
+#airlocks { top: 57px; z-index: 14; }
+.p3d-root .p3d-topbar-right {
+  z-index: 22;
+  top: 56px;
+  right: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(58px, auto));
+  gap: 4px;
+  padding: 6px;
+  background: #0a1727ec;
+  border: 1px solid #45617f;
+  border-radius: 10px;
+}
+.p3d-root .p3d-topbar-right .p3d-btn { animation: none; font-size: 12px; }
+.p3d-root .p3d-storm-banner { top: 8px; }
+.p3d-root .p3d-warn-tray { top: 49px; flex-wrap: wrap; max-width: 46vw; justify-content: center; }
+.p3d-root .p3d-thermal-pill { width: fit-content; padding: 0 0 0 8px; }
+.p3d-root .p3d-metric-pill { font-variant-numeric: tabular-nums; }
+.p3d-root .p3d-mini-bar { width: 28px; }
+.p3d-root .p3d-slot[aria-pressed=true], #bloom[aria-pressed=true] {
+  border-color: #76ebff;
+  box-shadow: inset 0 0 0 2px #76ebff66;
+}
+#airlocks [aria-pressed=true] { border-color: #65d4ff; color: #a5eeff; }
+#item-actions { position: absolute; bottom: calc(100% + 6px); right: 0; display:flex; gap: 4px; }
+#discard { border-color: #ffa179; color: #ffbc96; }
+.p3d-root .p3d-prompt-chip { bottom: 78px; }
+.p3d-root .p3d-interior-dock { bottom: 74px; max-height: calc(100vh - 135px); overflow-y: auto; }
+.p3d-root .p3d-interior-dock button { min-width: 44px; min-height: 44px; }
+@media (max-width: 900px), (max-height: 460px) {
+  .p3d-root .p3d-mini-bar { display: none; }
+  .p3d-root .p3d-prompt-chip { bottom: 63px; }
+  .p3d-root .p3d-interior-dock { bottom: 62px; max-height: calc(100vh - 120px); }
+  .p3d-root .p3d-thermal-pill { gap: 5px; }
+  .p3d-root .p3d-btn { font-size: 12px; }
+}
+#item-actions[hidden], .p3d-root[data-view="interior"][data-station="none"] .p3d-alert-bubble,
+.p3d-root .p3d-feed-bubble span + span { display: none; }
+.p3d-root .p3d-feed-bubble { padding: 3px 6px; opacity: 0.72; }
+#pickup { position: absolute; z-index: 17; left: 170px; bottom: 78px; }
+.p3d-root:not([data-phase="playing"]) #pickup { display: none; }

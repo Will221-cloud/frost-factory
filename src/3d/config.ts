@@ -345,7 +345,7 @@ export const DEFAULT_SNOW_TRAIN_CONFIG: SnowTrainConfig = {
   bomberHeatBurst: 18,
   bomberHeatDrain: 32,
 
-  showStatsHud: true,
+  showStatsHud: false,
 };
 
 export function cloneSnowTrainConfig(src: SnowTrainConfig = DEFAULT_SNOW_TRAIN_CONFIG): SnowTrainConfig {
