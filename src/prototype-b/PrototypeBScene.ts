@@ -251,19 +251,19 @@ export class PrototypeBScene extends Phaser.Scene {
       this.failedTextures.add(file.key);
     });
     const manifest: Array<[string, string]> = [
-      [BASE_SPRITE_KEYS.furnace, '/assets/furnace.png'],
-      [BASE_SPRITE_KEYS.thawer, '/assets/thawer.png'],
-      [BASE_SPRITE_KEYS.splitter, '/assets/sorter.png'],
-      [BASE_SPRITE_KEYS.processor, '/assets/processor.png'],
-      [BASE_SPRITE_KEYS.unload, '/assets/intake.png'],
-      [BASE_SPRITE_KEYS.warehouse, '/assets/warehouse.png'],
-      [BASE_SPRITE_KEYS.recycler, '/assets/recycler.png'],
-      [BASE_SPRITE_KEYS.vent, '/assets/discharge.png'],
-      [BASE_SPRITE_KEYS.floor, '/assets/base-floor.webp'],
-      [BASE_SPRITE_KEYS.iconFrozen, '/assets/icon-frozen.png'],
-      [BASE_SPRITE_KEYS.iconAlloy, '/assets/icon-alloy.png'],
-      [BASE_SPRITE_KEYS.iconHeatExchanger, '/assets/icon-heat-exchanger.png'],
-      [BASE_SPRITE_KEYS.iconSlag, '/assets/icon-slag.png'],
+      [BASE_SPRITE_KEYS.furnace, './assets/furnace.png'],
+      [BASE_SPRITE_KEYS.thawer, './assets/thawer.png'],
+      [BASE_SPRITE_KEYS.splitter, './assets/sorter.png'],
+      [BASE_SPRITE_KEYS.processor, './assets/processor.png'],
+      [BASE_SPRITE_KEYS.unload, './assets/intake.png'],
+      [BASE_SPRITE_KEYS.warehouse, './assets/warehouse.png'],
+      [BASE_SPRITE_KEYS.recycler, './assets/recycler.png'],
+      [BASE_SPRITE_KEYS.vent, './assets/discharge.png'],
+      [BASE_SPRITE_KEYS.floor, './assets/base-floor.webp'],
+      [BASE_SPRITE_KEYS.iconFrozen, './assets/icon-frozen.png'],
+      [BASE_SPRITE_KEYS.iconAlloy, './assets/icon-alloy.png'],
+      [BASE_SPRITE_KEYS.iconHeatExchanger, './assets/icon-heat-exchanger.png'],
+      [BASE_SPRITE_KEYS.iconSlag, './assets/icon-slag.png'],
     ];
     for (const [key, url] of manifest) {
       if (!this.textures.exists(key)) {
@@ -275,7 +275,7 @@ export class PrototypeBScene extends Phaser.Scene {
   private hasSprite(key: string): boolean {
     if (!this.useArtSprites) return false;
     if (this.failedTextures.has(key)) return false;
-    if (!this.textures.exists(key)) return false;
+    if (!this.textures?.exists(key)) return false;
     const tex = this.textures.get(key);
     return Boolean(tex && tex.key !== '__MISSING');
   }

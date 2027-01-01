@@ -18,7 +18,7 @@ export function mountPrototypeB(rootEl: HTMLElement): void {
         <div class="brand pb-brand">
           <span class="brand-badge">原型乙 v0.2</span>
           <h1 class="pb-title">Frost Factory 自動化鏈</h1>
-          <a class="scene-pill pb-entry-link" href="/" title="切換至獨立原型入口">入口</a>
+          <a class="scene-pill pb-entry-link" href="./" title="切換至獨立原型入口">入口</a>
         </div>
 
         <div class="topbar-controls pb-controls">

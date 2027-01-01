@@ -32,7 +32,7 @@ function fmtMinSec(sec: number): string {
 type SliceIconId = 'frozen' | 'alloy' | 'heat-exchanger' | 'slag' | 'ammo' | 'medkit';
 
 function iconImg(id: SliceIconId, cls = 'slice-ico'): string {
-  return `<img class="${cls}" src="/assets/icon-${id}.png" alt="" onerror="this.style.display='none'" />`;
+  return `<img class="${cls}" src="./assets/icon-${id}.png" alt="" onerror="this.style.display='none'" />`;
 }
 
 function productIconId(productId: string): SliceIconId {
@@ -728,7 +728,7 @@ export function mountVerticalSlice(rootEl: HTMLElement): void {
         <header class="topbar pb-topbar">
           <div class="brand pb-brand">
             <span class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b);">切片 v1.3 · 基地</span>
-            <a class="scene-pill pb-entry-link" href="/" title="返回獨立入口">入口</a>
+            <a class="scene-pill pb-entry-link" href="./" title="返回獨立入口">入口</a>
           </div>
 
           <div class="topbar-controls pb-controls">

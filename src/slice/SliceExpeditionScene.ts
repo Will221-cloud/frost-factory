@@ -331,14 +331,14 @@ export class SliceExpeditionScene extends Phaser.Scene {
     });
 
     const manifest: Array<[string, string]> = [
-      [SPRITE_KEYS.player, '/assets/player.png'],
-      [SPRITE_KEYS.crawler, '/assets/crawler.png'],
-      [SPRITE_KEYS.shooter, '/assets/shooter.png'],
-      [SPRITE_KEYS.lootCrate, '/assets/loot-crate.png'],
-      [SPRITE_KEYS.outdoorGround, '/assets/outdoor-ground.webp'],
-      [SPRITE_KEYS.ruinWall, '/assets/ruin-wall.png'],
-      [SPRITE_KEYS.deadTree, '/assets/dead-tree.png'],
-      [SPRITE_KEYS.beacon, '/assets/beacon.png'],
+      [SPRITE_KEYS.player, './assets/player.png'],
+      [SPRITE_KEYS.crawler, './assets/crawler.png'],
+      [SPRITE_KEYS.shooter, './assets/shooter.png'],
+      [SPRITE_KEYS.lootCrate, './assets/loot-crate.png'],
+      [SPRITE_KEYS.outdoorGround, './assets/outdoor-ground.webp'],
+      [SPRITE_KEYS.ruinWall, './assets/ruin-wall.png'],
+      [SPRITE_KEYS.deadTree, './assets/dead-tree.png'],
+      [SPRITE_KEYS.beacon, './assets/beacon.png'],
     ];
     for (const [key, url] of manifest) {
       if (!this.textures.exists(key)) {
@@ -349,7 +349,7 @@ export class SliceExpeditionScene extends Phaser.Scene {
 
   private hasSprite(key: string): boolean {
     if (this.failedTextures.has(key)) return false;
-    if (!this.textures.exists(key)) return false;
+    if (!this.textures?.exists(key)) return false;
     const tex = this.textures.get(key);
     return Boolean(tex && tex.key !== '__MISSING');
   }

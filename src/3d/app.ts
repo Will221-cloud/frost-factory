@@ -279,15 +279,15 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
   let diffModalOpen = false;
 
   // Static pre-baked royalty-free audio assets (ZERO runtime Web Audio API synthesis!)
-  const iceCrackAudio = new Audio('/audio/ice-crack.mp3');
+  const iceCrackAudio = new Audio('./audio/ice-crack.mp3');
   iceCrackAudio.preload = 'auto';
   iceCrackAudio.volume = 0.72;
 
-  const iceMeltAudio = new Audio('/audio/ice-melt.mp3');
+  const iceMeltAudio = new Audio('./audio/ice-melt.mp3');
   iceMeltAudio.preload = 'auto';
   iceMeltAudio.volume = 0.78;
 
-  const hitImpactAudio = new Audio('/audio/hit-impact.wav');
+  const hitImpactAudio = new Audio('./audio/hit-impact.wav');
   hitImpactAudio.preload = 'auto';
   hitImpactAudio.volume = 0.62;
 
@@ -418,7 +418,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
         <button id="p3d-btn-burn" class="p3d-btn" type="button" data-tip-title="🛢 燃燒燃料 [B]" data-tip-desc="消耗 1 桶燃料延長風暴倒數（引擎車廂可強化延時）。"><span>🛢 B</span></button>
         <button id="p3d-btn-scent" class="p3d-btn" type="button" data-tip-title="💨 氣味遮蔽 [V]" data-tip-desc="施放遮蔽霧氣驅散包抄的冰原狼群。"><span>💨 V</span></button>
         <button id="p3d-btn-params" class="p3d-btn" type="button" data-tip-title="⚙ 參數表" data-tip-desc="檢視並即時調整 3D 參數。"><span>⚙</span></button>
-        <a class="p3d-btn" href="/" data-tip-title="↩ 返回入口" data-tip-desc="離開 3D 裝甲雪國列車原型並返回模式入口頁。"><span>↩</span></a>
+        <a class="p3d-btn" href="./" data-tip-title="↩ 返回入口" data-tip-desc="離開 3D 裝甲雪國列車原型並返回模式入口頁。"><span>↩</span></a>
       </div>
 
       <!-- Contextual Key Hint Chip -->
@@ -560,7 +560,7 @@ export function mountPrototype3D(rootEl: HTMLElement): void {
           </div>
           <div id="p3d-settle-detail" class="p3d-settle-detail"></div>
           <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-            <a class="p3d-btn" href="/"><span>↩ 入口</span></a>
+            <a class="p3d-btn" href="./"><span>↩ 入口</span></a>
             <button id="p3d-btn-respawn-recover" class="p3d-btn is-warm hidden" type="button"><span>🧊 回車重生·回收遺落包</span></button>
             <button id="p3d-btn-retreat" class="p3d-btn is-accent hidden" type="button"><span>🚨 緊急撤退→下一站</span></button>
             <button id="p3d-btn-restart" class="p3d-btn is-warm" type="button"><span>↻ 全新遠征</span></button>

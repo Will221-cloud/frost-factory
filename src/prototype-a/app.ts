@@ -46,7 +46,7 @@ export function mountPrototypeA(rootEl: HTMLElement): void {
           <button class="pa-btn ui-interactive" id="pa-btn-params" title="檢視/調整集中參數表">參數表</button>
           <button class="pa-btn ui-interactive" id="pa-btn-stats" title="檢視桌面/手機分開記錄的遙測">遙測</button>
           <button class="pa-btn ui-interactive" id="pa-btn-mute" title="開關音效">🔊</button>
-          <a class="pa-btn ui-interactive" href="/" title="返回獨立入口頁">入口</a>
+          <a class="pa-btn ui-interactive" href="./" title="返回獨立入口頁">入口</a>
         </div>
       </header>
 

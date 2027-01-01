@@ -17,7 +17,7 @@ function renderLauncher(root: HTMLElement): void {
         </div>
 
         <div class="launcher-cards">
-          <a class="launcher-card card-slice" href="/?mode=slice">
+          <a class="launcher-card card-slice" href="./?mode=slice">
             <div class="card-top">
               <span class="badge badge-warn">最新交付 · 整合垂直切片 v1.3</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=slice</span>
@@ -29,7 +29,7 @@ function renderLauncher(root: HTMLElement): void {
             <div class="card-cta">進入整合垂直切片 v1.3 →</div>
           </a>
 
-          <a class="launcher-card card-a" href="/?mode=a">
+          <a class="launcher-card card-a" href="./?mode=a">
             <div class="card-top">
               <span class="badge badge-ok">獨立回歸 · v0.1 原樣保留</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=a</span>
@@ -41,7 +41,7 @@ function renderLauncher(root: HTMLElement): void {
             <div class="card-cta">進入原型甲 v0.1 →</div>
           </a>
 
-          <a class="launcher-card card-b" href="/?mode=b">
+          <a class="launcher-card card-b" href="./?mode=b">
             <div class="card-top">
               <span class="badge badge-ok">獨立回歸 · v0.2 原樣保留</span>
               <span class="mono" style="font-size:11px;color:var(--text-muted);">?mode=b</span>
