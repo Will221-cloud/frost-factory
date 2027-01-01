@@ -10,3 +10,6 @@
 ## 驗收
 - verify-3d 全過、甲6/6、乙9/9 精確、slice15/15、tsc/build 0、844x390 零溢出。
 - 回報 commit/revision。
+
+## 回報方式（必做）
+做完把回報寫進倉庫 REPORT-LATEST.md 並推 commit，內容含 commit、revision、測試結果。秘書會自己讀倉庫驗收，不需人工轉貼。
